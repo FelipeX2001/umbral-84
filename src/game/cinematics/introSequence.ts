@@ -5,6 +5,7 @@ import {
   resetCharacterRigPose,
   setCharacterRigCastShadow,
 } from '../assets/characterLibrary';
+import { setBeamMaterialOpacity } from '../assets/fxShaders';
 import { RetroSynthAudio } from '../audio/synthAudio';
 import { AllyAgent } from '../entities/allyAgent';
 import { Level1PoolScene } from '../levels/level1Pool';
@@ -88,7 +89,7 @@ function aimSharedFlashlight(
   ctx.flashlightBeamCone.position.copy(_tipWorld);
   ctx.flashlightBeamCone.lookAt(ctx.flashlightTarget.position);
   ctx.flashlightBeamCone.scale.set(coneScaleX, coneScaleY, coneScaleZ);
-  (ctx.flashlightBeamCone.material as THREE.MeshBasicMaterial).opacity = beamOpacity;
+  setBeamMaterialOpacity(ctx.flashlightBeamCone.material, beamOpacity * 1.9);
 }
 
 function turnOffSharedFlashlight(ctx: IntroCinematicContext): void {

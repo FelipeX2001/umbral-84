@@ -1,7 +1,8 @@
 import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
-import { LevelId, SavedProgress } from './types';
+import { GameSettings, LevelId, QualityLevel, SavedProgress } from './types';
 
 const STORAGE_KEY = 'umbral84_progress_v1';
+const SETTINGS_STORAGE_KEY = 'umbral84_settings_v1';
 
 const DEFAULT_PROGRESS: SavedProgress = {
   levelId: 'level1_pool',
@@ -11,6 +12,108 @@ const DEFAULT_PROGRESS: SavedProgress = {
   muted: false,
   selectedCat: DEFAULT_PLAYER_CAT,
 };
+
+function isQualityLevel(value: unknown): value is QualityLevel {
+  return value === 'low' || value === 'medium' || value === 'high';
+}
+
+function clamp(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.max(min, Math.min(max, val));
+}
+
+export function detectDefaultQuality(
+  isSoftwareGl: boolean,
+  isTouchDevice: boolean,
+): QualityLevel {
+  if (isSoftwareGl) return 'low';
+  const lowCores =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.hardwareConcurrency === 'number' &&
+    navigator.hardwareConcurrency > 0 &&
+    navigator.hardwareConcurrency <= 4;
+  if (isTouchDevice || lowCores) return 'medium';
+  return 'high';
+}
+
+export function getDefaultSettings(
+  isSoftwareGl = false,
+  isTouchDevice = false,
+): GameSettings {
+  return {
+    quality: detectDefaultQuality(isSoftwareGl, isTouchDevice),
+    qualityAuto: true,
+    musicVolume: 0.8,
+    sfxVolume: 0.9,
+    cameraSensitivity: 1.0,
+    cameraShake: true,
+  };
+}
+
+export function loadSettings(
+  isSoftwareGl: boolean,
+  isTouchDevice: boolean,
+): GameSettings {
+  const defaults = getDefaultSettings(isSoftwareGl, isTouchDevice);
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const savedQuality = isQualityLevel(parsed.quality) ? parsed.quality : defaults.quality;
+    return {
+      quality: isSoftwareGl ? 'low' : savedQuality,
+      qualityAuto:
+        typeof parsed.qualityAuto === 'boolean' ? parsed.qualityAuto : defaults.qualityAuto,
+      musicVolume:
+        typeof parsed.musicVolume === 'number'
+          ? clamp(parsed.musicVolume, 0, 1)
+          : defaults.musicVolume,
+      sfxVolume:
+        typeof parsed.sfxVolume === 'number'
+          ? clamp(parsed.sfxVolume, 0, 1)
+          : defaults.sfxVolume,
+      cameraSensitivity:
+        typeof parsed.cameraSensitivity === 'number'
+          ? clamp(parsed.cameraSensitivity, 0.5, 2.0)
+          : defaults.cameraSensitivity,
+      cameraShake:
+        typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : defaults.cameraShake,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings(
+  patch: Partial<GameSettings>,
+  current: GameSettings,
+): GameSettings {
+  const next: GameSettings = {
+    quality: isQualityLevel(patch.quality) ? patch.quality : current.quality,
+    qualityAuto:
+      typeof patch.qualityAuto === 'boolean' ? patch.qualityAuto : current.qualityAuto,
+    musicVolume:
+      typeof patch.musicVolume === 'number'
+        ? clamp(patch.musicVolume, 0, 1)
+        : current.musicVolume,
+    sfxVolume:
+      typeof patch.sfxVolume === 'number'
+        ? clamp(patch.sfxVolume, 0, 1)
+        : current.sfxVolume,
+    cameraSensitivity:
+      typeof patch.cameraSensitivity === 'number'
+        ? clamp(patch.cameraSensitivity, 0.5, 2.0)
+        : current.cameraSensitivity,
+    cameraShake:
+      typeof patch.cameraShake === 'boolean' ? patch.cameraShake : current.cameraShake,
+  };
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors in private contexts
+  }
+  return next;
+}
 
 export function loadProgress(): SavedProgress {
   try {

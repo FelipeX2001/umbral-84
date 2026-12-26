@@ -6,7 +6,17 @@ import {
   EnemyRig,
   resetCharacterRigPose,
 } from '../assets/characterLibrary';
+import {
+  createSoftSporeMaterial,
+  enhancePoolCausticsMaterial,
+  enhancePoolWaterMaterial,
+  PoolCausticsUniforms,
+  PoolWaterUniforms,
+  setSoftSporeOpacity,
+  setSoftSporePixelRatio,
+} from '../assets/fxShaders';
 import { ProceduralTextureSet } from '../assets/textures';
+import { createPoolPineVariant } from '../assets/trees';
 import { CatModelId } from '../characters';
 
 export class Level1PoolScene {
@@ -38,6 +48,13 @@ export class Level1PoolScene {
 
   private readonly spores: THREE.Points;
   private readonly sporePositions: Float32Array;
+  private readonly sporeCount = 260;
+
+  private readonly waterUniforms: PoolWaterUniforms;
+  private readonly wallCausticUniforms: PoolCausticsUniforms;
+  private readonly floorCausticUniforms: PoolCausticsUniforms;
+  private waterDarkness = 0;
+  private avgLampFactor = 1.0;
 
   private readonly _colorTeal = new THREE.Color(0x0b4c6b);
   private readonly _colorAbyss = new THREE.Color(0x02040a);
@@ -117,6 +134,9 @@ export class Level1PoolScene {
       metalness: 0.1,
     });
 
+    this.wallCausticUniforms = enhancePoolCausticsMaterial(this.tileWallMat, 'umbral84_pool_wall_caustics_v1');
+    this.floorCausticUniforms = enhancePoolCausticsMaterial(this.poolFloorMat, 'umbral84_pool_floor_caustics_v1');
+
     this.poolFloorMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 16), this.poolFloorMat);
     this.poolFloorMesh.rotation.x = -Math.PI / 2;
     this.poolFloorMesh.position.y = -2.4;
@@ -145,6 +165,7 @@ export class Level1PoolScene {
       opacity: 0.82,
       side: THREE.DoubleSide,
     });
+    this.waterUniforms = enhancePoolWaterMaterial(this.waterMat);
     this.waterMesh = new THREE.Mesh(this.waterGeo, this.waterMat);
     this.waterMesh.position.y = this.waterSurfaceY;
     this.waterMesh.receiveShadow = true;
@@ -244,33 +265,52 @@ export class Level1PoolScene {
     shackGroup.add(shackBody, shackRoof, emergFixture, this.emergencyLight);
     this.group.add(shackGroup);
 
-    // Surrounding dark pine silhouette ring (InstancedMesh)
+    // Surrounding dark irregular layered pine silhouette ring (2 procedural InstancedMesh variants)
     const treeCount = 72;
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 4.5, 6);
-    const canopyGeo = new THREE.ConeGeometry(1.7, 6.2, 7);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x111622, roughness: 0.92 });
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0b1622, roughness: 0.9 });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-    const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
-    const dummy = new THREE.Object3D();
+    const pineVariants = [createPoolPineVariant(0), createPoolPineVariant(1)];
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: 0x1d2534,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x16293d,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+
+    const variantBuckets: { x: number; z: number; s: number; rotY: number; idx: number }[][] = [[], []];
     for (let i = 0; i < treeCount; i++) {
       const angle = (i / treeCount) * Math.PI * 2 + (i % 3) * 0.08;
       const dist = 17 + (i % 5) * 3.8;
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
       const s = 0.85 + ((i * 37) % 100) / 160;
-      dummy.position.set(x, 2.25 * s, z);
-      dummy.scale.set(s, s, s);
-      dummy.rotation.y = i * 1.1;
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(x, 6.1 * s, z);
-      dummy.updateMatrix();
-      canopies.setMatrixAt(i, dummy.matrix);
+      variantBuckets[i % 2].push({ x, z, s, rotY: i * 1.1, idx: i });
     }
-    trunks.computeBoundingSphere();
-    canopies.computeBoundingSphere();
-    this.group.add(trunks, canopies);
+
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    for (let v = 0; v < 2; v++) {
+      const list = variantBuckets[v];
+      const trunks = new THREE.InstancedMesh(pineVariants[v].trunk, trunkMat, list.length);
+      const canopies = new THREE.InstancedMesh(pineVariants[v].canopy, canopyMat, list.length);
+      for (let j = 0; j < list.length; j++) {
+        const t = list[j];
+        dummy.position.set(t.x, -0.05, t.z);
+        dummy.scale.set(t.s, t.s, t.s);
+        dummy.rotation.set(0, t.rotY, 0);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(j, dummy.matrix);
+        canopies.setMatrixAt(j, dummy.matrix);
+        const shade = 0.86 + ((t.idx * 29) % 10) * 0.03;
+        tint.setRGB(shade, shade * 1.02, shade * 1.06);
+        canopies.setColorAt(j, tint);
+      }
+      trunks.computeBoundingSphere();
+      canopies.computeBoundingSphere();
+      this.group.add(trunks, canopies);
+    }
 
     // Chosen cat inside a tiltable swim container so horizontal swimming does not distort rig joints
     this.protagonist = this.library.createCatRig(initialCatId, textures.contactShadow, {
@@ -286,8 +326,8 @@ export class Level1PoolScene {
     this.creature.contactShadow.visible = false;
     this.group.add(this.creature.root);
 
-    // Rising dimensional ash / mist particles
-    const sporeCount = 260;
+    // Rising dimensional ash / mist particles (clamped screen size + near-camera fade)
+    const sporeCount = this.sporeCount;
     this.sporePositions = new Float32Array(sporeCount * 3);
     for (let i = 0; i < sporeCount; i++) {
       this.sporePositions[i * 3] = (Math.random() - 0.5) * 20;
@@ -296,13 +336,16 @@ export class Level1PoolScene {
     }
     const sporeGeo = new THREE.BufferGeometry();
     sporeGeo.setAttribute('position', new THREE.BufferAttribute(this.sporePositions, 3));
-    const sporeMat = new THREE.PointsMaterial({
+    const sporeMat = createSoftSporeMaterial({
       map: textures.sporeParticle,
-      size: 0.24,
-      transparent: true,
+      color: 0xc2e7ff,
+      size: 0.22,
       opacity: 0,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      maxPointSize: 14.0,
+      nearFadeStart: 0.9,
+      nearFadeEnd: 2.8,
+      farFadeStart: 22.0,
+      farFadeEnd: 38.0,
     });
     this.spores = new THREE.Points(sporeGeo, sporeMat);
     this.group.add(this.spores);
@@ -334,10 +377,24 @@ export class Level1PoolScene {
     return this.waterSurfaceY - this.protagonist.height * 0.52;
   }
 
+  private syncWaterLightingUniforms(): void {
+    let sum = 0;
+    for (let i = 0; i < this.poolLights.length; i++) {
+      sum += this.poolLights[i].intensity;
+    }
+    this.avgLampFactor = THREE.MathUtils.clamp(sum / (this.poolLights.length * 6.0), 0, 1.4);
+    this.waterUniforms.uLampFactor.value = this.avgLampFactor;
+    this.waterUniforms.uWaterDarkness.value = this.waterDarkness;
+    const caustics = (1 - this.waterDarkness) * (0.25 + 0.75 * Math.min(1, this.avgLampFactor)) * 0.48;
+    this.wallCausticUniforms.uCausticsStrength.value = caustics;
+    this.floorCausticUniforms.uCausticsStrength.value = caustics * 0.92;
+  }
+
   public setLampState(index: number, intensity: number, bulbEmissive: number): void {
     if (index < 0 || index >= this.poolLights.length) return;
     this.poolLights[index].intensity = intensity;
     this.poolBulbMats[index].emissiveIntensity = bulbEmissive;
+    this.syncWaterLightingUniforms();
   }
 
   public setAllLamps(intensity: number, bulbEmissive: number): void {
@@ -345,6 +402,7 @@ export class Level1PoolScene {
       this.poolLights[i].intensity = intensity;
       this.poolBulbMats[i].emissiveIntensity = bulbEmissive;
     }
+    this.syncWaterLightingUniforms();
   }
 
   public setUnderwaterLight(intensity: number): void {
@@ -354,10 +412,12 @@ export class Level1PoolScene {
   public setEmergencyLight(intensity: number, bulbEmissive: number): void {
     this.emergencyLight.intensity = intensity;
     this.emergencyBulbMat.emissiveIntensity = bulbEmissive;
+    this.waterUniforms.uEmergencyIntensity.value = intensity;
   }
 
   public setWaterDarkness(amount: number): void {
     const t = THREE.MathUtils.clamp(amount, 0, 1);
+    this.waterDarkness = t;
     this.waterMat.color.copy(this._colorTeal).lerp(this._colorAbyss, t);
     this.waterMat.opacity = THREE.MathUtils.lerp(0.82, 0.9, t);
 
@@ -368,6 +428,16 @@ export class Level1PoolScene {
 
     // Basin walls darken realistically in tandem
     this.tileWallMat.color.copy(this._colorWhite).lerp(this._colorWallDark, t * 0.85);
+    this.syncWaterLightingUniforms();
+  }
+
+  public setParticlePixelRatio(pixelRatio: number): void {
+    setSoftSporePixelRatio(this.spores.material, pixelRatio);
+  }
+
+  public setParticleQualityScale(ratio: number): void {
+    const count = Math.max(40, Math.round(this.sporeCount * THREE.MathUtils.clamp(ratio, 0.25, 1)));
+    this.spores.geometry.setDrawRange(0, count);
   }
 
   public setDemonGlow(intensity: number): void {
@@ -398,6 +468,11 @@ export class Level1PoolScene {
   }
 
   public updateWater(elapsed: number, churn = 1): void {
+    this.waterUniforms.uTime.value = elapsed;
+    this.waterUniforms.uChurn.value = churn;
+    this.wallCausticUniforms.uTime.value = elapsed;
+    this.floorCausticUniforms.uTime.value = elapsed;
+
     const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
     const amp = Math.max(0.15, churn);
     for (let i = 0; i < pos.count; i++) {
@@ -413,8 +488,7 @@ export class Level1PoolScene {
   }
 
   public updateSpores(dt: number, elapsed: number, opacity: number): void {
-    const sporeMat = this.spores.material as THREE.PointsMaterial;
-    sporeMat.opacity = opacity;
+    setSoftSporeOpacity(this.spores.material, opacity);
     if (opacity > 0.01) {
       const spAttr = this.spores.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < spAttr.count; i++) {
@@ -473,7 +547,7 @@ export class Level1PoolScene {
     (pos.array as Float32Array).set(this.waterBasePositions);
     pos.needsUpdate = true;
     this.waterGeo.computeVertexNormals();
-    (this.spores.material as THREE.PointsMaterial).opacity = 0;
+    setSoftSporeOpacity(this.spores.material, 0);
 
     // Restore protagonist swim container & full rest pose
     this.swimContainer.visible = true;

@@ -8,6 +8,7 @@ import {
   resetCharacterRigPose,
   setCharacterRigCastShadow,
 } from './assets/characterLibrary';
+import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -32,12 +33,32 @@ import {
 import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { Level1PoolScene } from './levels/level1Pool';
-import { Level2ForestScene } from './levels/level2Forest';
+import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
-import { forestGroundHeightAt, hasLineOfSight, resolveForestMovement } from './levels/terrain';
+import {
+  forestGroundHeightAt,
+  hasLineOfSight,
+  resolveCameraObstacleFactor,
+  resolveForestMovement,
+} from './levels/terrain';
+import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
 import { TitleScene } from './scenes/titleScene';
-import { clearCheckpointProgress, loadProgress, saveProgress } from './storage';
-import { GameHudState, GameScreen, InputState, LevelId, SubtitleCue } from './types';
+import {
+  clearCheckpointProgress,
+  loadProgress,
+  loadSettings,
+  saveProgress,
+  saveSettings,
+} from './storage';
+import {
+  GameHudState,
+  GameScreen,
+  GameSettings,
+  InputState,
+  LevelId,
+  QualityLevel,
+  SubtitleCue,
+} from './types';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -81,6 +102,7 @@ export class GameEngine {
   private readonly isSoftwareGl: boolean;
 
   private renderer: THREE.WebGLRenderer;
+  private postProcess: HorrorPostProcess | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextureSet;
@@ -183,7 +205,13 @@ export class GameEngine {
   private readonly batMaxCooldown = BAT_BALANCE.cooldown;
   private readonly batSwingForward = new THREE.Vector3(0, 0, -1);
   private playerAnimPhase = 0;
+  private lastFootstepStep = 0;
+  private enemyAudioTimers = new Map<string, number>();
   private damageFlash = 0;
+  private damageShakeTimer = 0;
+  private cameraShakeEnabled = true;
+  private cameraObstacleFactor = 1.0;
+  private playerNearOpacity = 1.0;
   private dangerLevel = 0;
   private activeCheckpointId: string | null = null;
   private activeCheckpointLabel = 'Guarida del Umbral';
@@ -200,6 +228,12 @@ export class GameEngine {
   private isTouchDevice: boolean;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
+  private readonly _forestBaseSky = new THREE.Color(0x050912);
+  private readonly _forestBaseFog = new THREE.Color(0x060d18);
+  private readonly _lightningRedSky = new THREE.Color(0x3a0c14);
+  private readonly _lightningRedFog = new THREE.Color(0x4a1019);
+  private readonly _camPivot = new THREE.Vector3();
+  private readonly _enemyTrailScratch: ActiveEnemyTrailInput[] = [];
 
   // Input buffers
   private keys = new Set<string>();
@@ -223,6 +257,10 @@ export class GameEngine {
   private lastPointerY = 0;
 
   // Loop & lifecycle
+  private settings: GameSettings;
+  private fpsSampleTime = 0;
+  private fpsSampleFrames = 0;
+  private lowFpsSeconds = 0;
   private disposed = false;
   private isWarmingShaders = false;
   private frameId = 0;
@@ -264,13 +302,19 @@ export class GameEngine {
     }
 
     const saved = loadProgress();
+    this.settings = loadSettings(this.isSoftwareGl, this.isTouchDevice);
+    this.cameraShakeEnabled = this.settings.cameraShake;
     this.selectedCatId = saved.selectedCat;
     this.appliedCatId = saved.selectedCat;
     this.playerName = getCatProfile(this.selectedCatId).name;
     this.allyCatId = getAllyCatId(this.selectedCatId);
     this.allyName = getCatProfile(this.allyCatId).name;
 
-    this.audio = new RetroSynthAudio(saved.muted);
+    this.audio = new RetroSynthAudio(
+      saved.muted,
+      this.settings.musicVolume,
+      this.settings.sfxVolume,
+    );
 
     // 1. Renderer setup with modern PBR pipeline & software-WebGL guard
     this.renderer = new THREE.WebGLRenderer({
@@ -307,6 +351,19 @@ export class GameEngine {
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(62, width / Math.max(1, height), 0.1, 140);
+
+    // 2b. MSAA Post-Processing Composer (never created on software WebGL)
+    if (!this.isSoftwareGl) {
+      this.postProcess = new HorrorPostProcess(
+        this.renderer,
+        this.scene,
+        this.camera,
+        width,
+        height,
+        this.renderer.getPixelRatio(),
+        4,
+      );
+    }
 
     // 3. Procedural textures
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
@@ -367,17 +424,17 @@ export class GameEngine {
     this.level2Scene.group.add(this.flashlight, this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
+    // Apply initial graphics quality tier (pixelRatio, MSAA/bloom post-processing, shadows, particle density)
+    this.applyQualityTier(this.settings.quality);
+
     // Subtle volumetric cone mesh extending from flashlightTip (+Z forward for Mesh.lookAt)
     const coneGeo = new THREE.ConeGeometry(2.3, 14, 18, 1, true);
     coneGeo.translate(0, -7, 0);
     coneGeo.rotateX(-Math.PI / 2);
-    const coneMat = new THREE.MeshBasicMaterial({
+    const coneMat = createVolumetricBeamMaterial({
       color: 0xbae6fd,
-      transparent: true,
-      opacity: 0.07,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.13,
+      waterClip: false,
     });
     this.flashlightBeamCone = new THREE.Mesh(coneGeo, coneMat);
     this.level2Scene.group.add(this.flashlightBeamCone);
@@ -504,7 +561,7 @@ export class GameEngine {
       await compileFn(this.scene, this.camera);
       if (this.disposed) return;
 
-      // 4. Bosque (level2Scene + lair roots + enemies + ally + active flashlight & cone)
+      // 4. Bosque (level2Scene + lair roots + trees + mushrooms + mist + wolf ash + enemies + ally + active flashlight)
       this.setActiveSceneVisibility('level2_forest');
       this.level2Scene.setLairRootsState(true, 0, 1);
       for (const enemy of this.enemies) {
@@ -516,6 +573,11 @@ export class GameEngine {
       this.camera.lookAt(this.cameraLookAtCurrent);
       await compileFn(this.scene, this.camera);
       if (this.disposed) return;
+
+      // 5. Warm up MSAA EffectComposer + Bloom + FilmGrain/Vignette/Chromatic + OutputPass shaders
+      if (this.postProcess?.isEnabled()) {
+        this.postProcess.warmUp();
+      }
     } catch {
       // Non-fatal fallback if compileAsync is interrupted on context loss
     } finally {
@@ -580,13 +642,10 @@ export class GameEngine {
     const selConeGeo = new THREE.ConeGeometry(0.62, 3.6, 14, 1, true);
     selConeGeo.translate(0, -1.8, 0);
     selConeGeo.rotateX(-Math.PI / 2);
-    const selConeMat = new THREE.MeshBasicMaterial({
+    const selConeMat = createVolumetricBeamMaterial({
       color: 0xe0f2fe,
-      transparent: true,
-      opacity: 0.1,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.19,
+      waterClip: false,
     });
     this.selectBeamCone = new THREE.Mesh(selConeGeo, selConeMat);
     this.selectBeamCone.visible = false;
@@ -855,6 +914,31 @@ export class GameEngine {
     );
   }
 
+  private setPlayerNearFade(opacity: number): void {
+    const clamped = THREE.MathUtils.clamp(opacity, 0.16, 1.0);
+    if (Math.abs(clamped - this.playerNearOpacity) < 0.008) return;
+    this.playerNearOpacity = clamped;
+    const faded = clamped < 0.99;
+
+    this.playerRig.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj === this.playerRig.contactShadow) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i];
+        if (!mat) continue;
+        if (mat.userData.__origTransparent === undefined) {
+          mat.userData.__origTransparent = mat.transparent;
+          mat.userData.__origOpacity = mat.opacity;
+        }
+        const origTrans = Boolean(mat.userData.__origTransparent);
+        const origOp = typeof mat.userData.__origOpacity === 'number' ? mat.userData.__origOpacity : 1;
+        mat.transparent = faded || origTrans;
+        mat.opacity = faded ? origOp * clamped : origOp;
+      }
+    });
+  }
+
   private restoreLevel2FromProgress(checkpointId: string | null, savedHasBat: boolean): void {
     this.health = this.maxHealth;
     this.stamina = this.maxStamina;
@@ -875,6 +959,11 @@ export class GameEngine {
     setCharacterRigCastShadow(this.playerRig, false);
 
     this.damageFlash = 0;
+    this.damageShakeTimer = 0;
+    this.cameraObstacleFactor = 1.0;
+    this.setPlayerNearFade(1.0);
+    this.lastFootstepStep = 0;
+    this.enemyAudioTimers.clear();
     this.batCooldown = 0;
     this.batSwingTimer = 0;
     this.batHitEvaluated = false;
@@ -1213,6 +1302,103 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public updateSettings(patch: Partial<GameSettings>): void {
+    this.audio.unlock();
+    const nextPatch: Partial<GameSettings> = { ...patch };
+    if (nextPatch.quality !== undefined) {
+      if (this.isSoftwareGl) {
+        nextPatch.quality = 'low';
+      }
+      if (nextPatch.qualityAuto === undefined) {
+        nextPatch.qualityAuto = false;
+      }
+    }
+
+    const prevQuality = this.settings.quality;
+    const prevPostEnabled = Boolean(this.postProcess?.isEnabled());
+    this.settings = saveSettings(nextPatch, this.settings);
+
+    if (nextPatch.quality !== undefined && this.settings.quality !== prevQuality) {
+      this.applyQualityTier(this.settings.quality);
+      if (!prevPostEnabled && this.postProcess?.isEnabled()) {
+        this.postProcess.warmUp();
+      }
+    }
+    if (nextPatch.musicVolume !== undefined) {
+      this.audio.setMusicVolume(this.settings.musicVolume);
+    }
+    if (nextPatch.sfxVolume !== undefined) {
+      this.audio.setSfxVolume(this.settings.sfxVolume);
+    }
+    if (nextPatch.cameraShake !== undefined) {
+      this.cameraShakeEnabled = this.settings.cameraShake;
+    }
+
+    this.emitHud();
+  }
+
+  private applyQualityTier(quality: QualityLevel): void {
+    const tier: QualityLevel = this.isSoftwareGl ? 'low' : quality;
+    const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
+    let pixelRatio = 1;
+    let particleScale = 0.35;
+    let enablePost = false;
+    let msaaSamples = 2;
+    let bloomScale = 0.55;
+    let moonShadow = false;
+    let flashShadow = false;
+    let selectShadow = false;
+
+    if (tier === 'high') {
+      pixelRatio = Math.min(deviceDpr, 2);
+      particleScale = 1.0;
+      enablePost = !this.isSoftwareGl;
+      msaaSamples = 4;
+      bloomScale = 1.0;
+      moonShadow = !this.isSoftwareGl;
+      flashShadow = !this.isSoftwareGl;
+      selectShadow = !this.isSoftwareGl;
+    } else if (tier === 'medium') {
+      pixelRatio = Math.min(deviceDpr, 1.35);
+      particleScale = 0.68;
+      enablePost = !this.isSoftwareGl;
+      msaaSamples = 2;
+      bloomScale = 0.55;
+      moonShadow = !this.isSoftwareGl;
+      flashShadow = !this.isSoftwareGl && !this.isTouchDevice;
+      selectShadow = !this.isSoftwareGl;
+    }
+
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setPixelRatio(pixelRatio);
+    this.renderer.setSize(w, h, false);
+
+    this.moonLight.castShadow = moonShadow;
+    this.flashlight.castShadow = flashShadow;
+    if (this.selectSpotLight) {
+      this.selectSpotLight.castShadow = selectShadow;
+    }
+
+    if (this.postProcess) {
+      this.postProcess.setEnabled(enablePost);
+      if (enablePost) {
+        this.postProcess.setQualityMode(msaaSamples, bloomScale);
+        this.postProcess.setSize(w, h, pixelRatio);
+      }
+    }
+
+    this.level1Scene.setParticleQualityScale(particleScale);
+    this.level2Scene.setParticleQualityScale(particleScale);
+    this.level1Scene.setParticlePixelRatio(pixelRatio);
+    this.level2Scene.setParticlePixelRatio(pixelRatio);
+
+    this.fpsSampleTime = 0;
+    this.fpsSampleFrames = 0;
+    this.lowFpsSeconds = 0;
+  }
+
   // Mobile / Virtual Controls hooks
   public setVirtualMove(x: number, y: number): void {
     this.virtualMoveX = THREE.MathUtils.clamp(x, -1, 1);
@@ -1224,8 +1410,9 @@ export class GameEngine {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    this.pendingLookX += dx;
-    this.pendingLookY += dy;
+    const sens = this.settings.cameraSensitivity;
+    this.pendingLookX += dx * sens;
+    this.pendingLookY += dy * sens;
   }
 
   public setVirtualFocus(held: boolean): void {
@@ -1266,6 +1453,7 @@ export class GameEngine {
 
   private readonly onReducedMotionChange = (e: MediaQueryListEvent) => {
     this.reducedMotion = e.matches;
+    this.emitHud();
   };
 
   private readonly onResize = () => {
@@ -1277,6 +1465,10 @@ export class GameEngine {
     }
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    const dpr = this.renderer.getPixelRatio();
+    this.postProcess?.setSize(w, h, dpr);
+    this.level1Scene.setParticlePixelRatio(dpr);
+    this.level2Scene.setParticlePixelRatio(dpr);
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
@@ -1519,16 +1711,17 @@ export class GameEngine {
 
   private readonly onMouseMove = (e: MouseEvent) => {
     if (this.screen !== 'playing') return;
+    const sens = this.settings.cameraSensitivity;
     if (document.pointerLockElement === this.renderer.domElement) {
-      this.pendingLookX += e.movementX * 0.0032;
-      this.pendingLookY += e.movementY * 0.0024;
+      this.pendingLookX += e.movementX * 0.0032 * sens;
+      this.pendingLookY += e.movementY * 0.0024 * sens;
     } else if (this.isMouseDragging) {
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.pendingLookX += dx * 0.005;
-      this.pendingLookY += dy * 0.0036;
+      this.pendingLookX += dx * 0.005 * sens;
+      this.pendingLookY += dy * 0.0036 * sens;
     }
   };
 
@@ -1811,7 +2004,7 @@ export class GameEngine {
           this.selectBeamCone.visible = true;
           this.selectBeamCone.position.copy(this._selectTipWorld);
           this.selectBeamCone.lookAt(this._selectBeamTarget);
-          (this.selectBeamCone.material as THREE.MeshBasicMaterial).opacity = 0.095 * w;
+          setBeamMaterialOpacity(this.selectBeamCone.material, 0.18 * w);
         } else {
           this.selectBeamCone.visible = false;
         }
@@ -2095,6 +2288,17 @@ export class GameEngine {
       : 2.0;
     this.playerAnimPhase += dt * animSpeed;
 
+    // Procedural padded cat footsteps synced with stride phase
+    if (isMoving) {
+      const currentStride = Math.floor(this.playerAnimPhase / Math.PI);
+      if (currentStride !== this.lastFootstepStep) {
+        this.lastFootstepStep = currentStride;
+        this.audio.playCatFootstep(isSprinting ? 'sprint' : this.isCrouching ? 'crouch' : 'walk');
+      }
+    } else {
+      this.lastFootstepStep = Math.floor(this.playerAnimPhase / Math.PI);
+    }
+
     animateCatRig(this.playerRig, {
       dt,
       elapsed: this.elapsed,
@@ -2246,8 +2450,10 @@ export class GameEngine {
       this.flashlightBeamCone.lookAt(this.flashlightTarget.position);
       const coneScale = this.flashlightFocused ? 0.65 : 1.05;
       this.flashlightBeamCone.scale.set(coneScale, coneScale, this.flashlightFocused ? 1.35 : 0.95);
-      (this.flashlightBeamCone.material as THREE.MeshBasicMaterial).opacity =
-        (this.flashlightFocused ? 0.14 : 0.06) * lowBatFlicker;
+      setBeamMaterialOpacity(
+        this.flashlightBeamCone.material,
+        (this.flashlightFocused ? 0.24 : 0.115) * lowBatFlicker,
+      );
     }
     if (this.playerRig.flashlightLensMat) {
       this.playerRig.flashlightLensMat.emissiveIntensity = this.flashlightOn
@@ -2261,7 +2467,7 @@ export class GameEngine {
     this.moonLight.position.set(this.playerPos.x + 14, this.playerPos.y + 24, this.playerPos.z + 10);
     this.moonLight.target.position.copy(this.playerPos);
 
-    // 7. Smooth exponential third-person chase camera adapted to cat height
+    // 7. Smooth exponential third-person chase camera with obstacle pull-in, cat near-fade, damage shake & sprint bob
     this.computeChaseCamera(
       this.playerPos,
       this.cameraYaw,
@@ -2273,11 +2479,62 @@ export class GameEngine {
       this._camDesiredLook,
     );
 
+    // Pull chase camera safely inside trees, rocks & shelter without popping
+    const pivotY = catH * 0.72 - crouchDrop * 0.5;
+    this._camPivot.set(this.playerPos.x, this.playerPos.y + pivotY, this.playerPos.z);
+    const targetObsFactor = resolveCameraObstacleFactor(
+      this._camPivot.x,
+      this._camPivot.z,
+      this._camDesiredPos.x,
+      this._camDesiredPos.z,
+      this.level2Scene.obstacles,
+    );
+    const obsSpeed = targetObsFactor < this.cameraObstacleFactor ? 18.0 : 5.5;
+    this.cameraObstacleFactor +=
+      (targetObsFactor - this.cameraObstacleFactor) * (1 - Math.exp(-obsSpeed * dt));
+
+    if (this.cameraObstacleFactor < 0.995) {
+      this._camDesiredPos.lerpVectors(this._camPivot, this._camDesiredPos, this.cameraObstacleFactor);
+      const minGroundY = forestGroundHeightAt(this._camDesiredPos.x, this._camDesiredPos.z) + 0.45;
+      if (this._camDesiredPos.y < minGroundY) {
+        this._camDesiredPos.y = minGroundY;
+      }
+    }
+
     const dampFactor = 1 - Math.exp(-9.5 * dt);
     this.cameraCurrentPos.lerp(this._camDesiredPos, dampFactor);
     this.cameraLookAtCurrent.lerp(this._camDesiredLook, dampFactor);
 
-    this.camera.position.copy(this.cameraCurrentPos);
+    // Smoothly fade the player cat if obstacle avoidance pushes the camera very close
+    const camToCatDist = this.cameraCurrentPos.distanceTo(this._camPivot);
+    const fadeOpacity =
+      camToCatDist < 1.35
+        ? THREE.MathUtils.clamp((camToCatDist - 0.45) / (1.35 - 0.45), 0.18, 1.0)
+        : 1.0;
+    this.setPlayerNearFade(fadeOpacity);
+
+    // Apply brief damage shake and very subtle sprint camera bob (respects option & reduced-motion)
+    let offsetX = 0;
+    let offsetY = 0;
+    const allowMotion = this.cameraShakeEnabled && !this.reducedMotion;
+    if (this.damageShakeTimer > 0) {
+      this.damageShakeTimer = Math.max(0, this.damageShakeTimer - dt);
+      if (allowMotion) {
+        const strength = (this.damageShakeTimer / 0.36) * 0.13;
+        offsetX += Math.sin(this.elapsed * 58) * strength;
+        offsetY += Math.cos(this.elapsed * 67) * strength * 0.85;
+      }
+    }
+    if (allowMotion && isSprinting && isMoving) {
+      offsetY += Math.sin(this.playerAnimPhase * 2.0) * 0.032;
+      offsetX += Math.cos(this.playerAnimPhase) * 0.016;
+    }
+
+    this.camera.position.set(
+      this.cameraCurrentPos.x + offsetX,
+      this.cameraCurrentPos.y + offsetY,
+      this.cameraCurrentPos.z,
+    );
     this.camera.lookAt(this.cameraLookAtCurrent);
 
     // 8. Pickups collection
@@ -2333,6 +2590,7 @@ export class GameEngine {
           selectedCat: this.selectedCatId,
         });
         this.audio.playCheckpoint();
+        this.audio.playCatMeow(this.selectedCatId, 'relief');
         this.showSubtitle(
           {
             speaker: 'Punto de control activado',
@@ -2349,6 +2607,7 @@ export class GameEngine {
       const res = this.ally.triggerDistraction(this.playerPos, this.cameraYaw, this.enemies);
       if (res.success && res.cue) {
         this.audio.playWalkieCue();
+        this.audio.playCatMeow(this.allyCatId, 'warn');
         this.showSubtitle(res.cue, 3.8);
       }
     }
@@ -2365,15 +2624,16 @@ export class GameEngine {
 
     let minEnemyDist = 999;
     let finalEnemyActive = false;
+    let anyEnemyChasing = false;
     const stunConeCos = Math.cos(FLASHLIGHT_BALANCE.stunHalfAngleRad);
     const revealConeCos = Math.cos(PHANTOM_BALANCE.flashlightRevealHalfAngleRad);
 
     for (const enemy of this.enemies) {
       let inFocusedBeam = false;
       let isIlluminatedByLight = false;
+      const ePos = enemy.getPosition();
 
       if (lightActive && enemy.state !== 'defeated') {
-        const ePos = enemy.getPosition();
         this._toEnemy.subVectors(ePos, this._lightOrigin);
         this._toEnemy.y += enemy.rig.height * 0.52;
         const dist = this._toEnemy.length();
@@ -2412,18 +2672,23 @@ export class GameEngine {
       if (res.distanceToPlayer < minEnemyDist) {
         minEnemyDist = res.distanceToPlayer;
       }
+      if (enemy.state === 'chase' || enemy.state === 'attack') {
+        anyEnemyChasing = true;
+      }
       if (
         enemy.id === 'stalker_3' &&
         (enemy.state === 'alert' || enemy.state === 'chase' || enemy.state === 'attack')
       ) {
         finalEnemyActive = true;
       }
+
+      const soundPos = { x: ePos.x, y: ePos.y + enemy.rig.height * 0.5, z: ePos.z };
       if (res.justAlerted) {
-        this.audio.playMonsterGrowl();
+        this.audio.playEnemyAlert(enemy.archetype, soundPos);
       }
       if (res.justStunned) {
         this.enemiesStunnedCount += 1;
-        this.audio.playMonsterStun();
+        this.audio.playMonsterStun(soundPos);
         this.showSubtitle(
           {
             speaker: this.allyName,
@@ -2435,14 +2700,43 @@ export class GameEngine {
           3.4,
         );
       }
+
+      // Periodic spatial locomotion & phantom whisper cues
+      if (enemy.state !== 'defeated' && enemy.state !== 'stunned') {
+        const prevTimer = this.enemyAudioTimers.get(enemy.id) ?? 0.6;
+        const nextTimer = prevTimer - dt;
+        if (nextTimer <= 0) {
+          if (enemy.archetype === 'phantom' && res.distanceToPlayer < 19.5) {
+            const prox = THREE.MathUtils.clamp(1 - res.distanceToPlayer / 19.5, 0.1, 1);
+            this.audio.playPhantomWhisper(soundPos, prox);
+            this.enemyAudioTimers.set(enemy.id, 1.9 + Math.random() * 1.3);
+          } else if (enemy.archetype === 'fast_weak' && res.distanceToPlayer < 18.0) {
+            const chasing = enemy.state === 'chase' || enemy.state === 'attack';
+            this.audio.playEnemyStep('fast_weak', soundPos, chasing);
+            this.enemyAudioTimers.set(enemy.id, chasing ? 0.34 : 0.72);
+          } else if (enemy.archetype === 'slow_heavy' && res.distanceToPlayer < 21.0) {
+            const chasing = enemy.state === 'chase' || enemy.state === 'attack';
+            this.audio.playEnemyStep('slow_heavy', soundPos, chasing);
+            this.enemyAudioTimers.set(enemy.id, chasing ? 0.62 : 1.05);
+          } else {
+            this.enemyAudioTimers.set(enemy.id, 0.8);
+          }
+        } else {
+          this.enemyAudioTimers.set(enemy.id, nextTimer);
+        }
+      }
+
       if (res.didAttackPlayer) {
         this.health = Math.max(0, this.health - res.damage);
         this.damageFlash = 1.0;
+        this.damageShakeTimer = 0.36;
         this.audio.playPlayerHit();
+        this.audio.playCatMeow(this.selectedCatId, 'hurt');
         if (this.health <= 0) {
           this.screen = 'gameover';
           this.clearInputs();
           this.audio.setSilence(false);
+          this.audio.playGameOver();
           this.audio.setMode('paused');
           this.exitPointerLockSafely();
           this.emitHud();
@@ -2478,9 +2772,13 @@ export class GameEngine {
     );
     if (allyOut.triggeredDistraction) {
       this.audio.playWalkieCue();
+      this.audio.playCatMeow(this.allyCatId, 'warn');
     }
     if (allyOut.hintCue && !pacing.cue) {
       this.audio.playWalkieCue();
+      if (allyOut.hintCue.tone === 'warning') {
+        this.audio.playCatMeow(this.allyCatId, 'warn');
+      }
       this.showSubtitle(allyOut.hintCue, 4.6);
     }
 
@@ -2489,17 +2787,58 @@ export class GameEngine {
       this.screen = 'prototype_complete';
       this.clearInputs();
       this.audio.setSilence(false);
-      this.audio.playCheckpoint();
+      this.audio.playPortalVictory();
       this.audio.setMode('title');
       this.exitPointerLockSafely();
       this.emitHud();
       return;
     }
 
-    // 15. Level 2 Atmosphere, Danger Audio & Subtitle Decay
-    this.level2Scene.updateAtmosphere(dt, this.elapsed, this.playerPos);
+    // 15. Level 2 Atmosphere (enemy environmental trails + distant red lightning), Danger Audio & Subtitle Decay
+    this._enemyTrailScratch.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      const pos = e.getPosition();
+      const active = e.state !== 'defeated';
+      const movingFast = e.state === 'chase' || e.state === 'attack' || e.state === 'distracted';
+      this._enemyTrailScratch.push({
+        archetype: e.archetype,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        active,
+        movingFast,
+      });
+    }
+    this.level2Scene.updateAtmosphere(
+      dt,
+      this.elapsed,
+      this.playerPos,
+      this._enemyTrailScratch,
+      this.reducedMotion,
+      () =>
+        this.audio.playDistantThunder({
+          x: this.playerPos.x + 24,
+          y: 18,
+          z: this.playerPos.z - 42,
+        }),
+    );
+
+    // Apply subtle distant crimson sky/fog pulse during red lightning flashes
+    const lFlash = this.level2Scene.getLightningFlash();
+    const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
+    this._forestBaseSky.setHex(mood.skyColor);
+    this._forestBaseFog.setHex(mood.fogColor);
+    if (lFlash > 0.004) {
+      this.sceneBgColor.copy(this._forestBaseSky).lerp(this._lightningRedSky, lFlash * 0.55);
+      this.sceneFog.color.copy(this._forestBaseFog).lerp(this._lightningRedFog, lFlash * 0.45);
+    } else {
+      this.sceneBgColor.copy(this._forestBaseSky);
+      this.sceneFog.color.copy(this._forestBaseFog);
+    }
+
     this.dangerLevel = THREE.MathUtils.clamp(1 - (minEnemyDist - 3) / 16, 0, 1);
-    this.audio.updateAmbience(dt, this.dangerLevel);
+    this.audio.updateAmbience(dt, this.dangerLevel, anyEnemyChasing);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.4);
 
     if (this.subtitleTimer > 0) {
@@ -2559,6 +2898,9 @@ export class GameEngine {
       cinematicFade: this.cinematicFade,
       isTouchDevice: this.isTouchDevice,
       muted: this.audio.isMuted(),
+      postProcessActive: Boolean(this.postProcess?.isEnabled()),
+      settings: { ...this.settings },
+      reducedMotion: this.reducedMotion,
     });
   }
 
@@ -2585,15 +2927,62 @@ export class GameEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private monitorSustainedFps(rawDt: number): void {
+    if (
+      this.isSoftwareGl ||
+      this.isWarmingShaders ||
+      !this.settings.qualityAuto ||
+      this.settings.quality === 'low' ||
+      rawDt > 0.5 ||
+      (this.screen !== 'title' &&
+        this.screen !== 'character_select' &&
+        this.screen !== 'cinematic_pool' &&
+        this.screen !== 'playing')
+    ) {
+      return;
+    }
+
+    this.fpsSampleTime += rawDt;
+    this.fpsSampleFrames += 1;
+    if (this.fpsSampleTime < 1.0) return;
+
+    const fps = this.fpsSampleFrames / this.fpsSampleTime;
+    const threshold = this.settings.quality === 'high' ? 26 : 24;
+    this.fpsSampleTime = 0;
+    this.fpsSampleFrames = 0;
+
+    if (fps < threshold) {
+      this.lowFpsSeconds += 1;
+      if (this.lowFpsSeconds >= 4) {
+        const nextQuality: QualityLevel = this.settings.quality === 'high' ? 'medium' : 'low';
+        this.settings = saveSettings(
+          { quality: nextQuality, qualityAuto: true },
+          this.settings,
+        );
+        this.applyQualityTier(nextQuality);
+        this.emitHud();
+      }
+    } else {
+      this.lowFpsSeconds = 0;
+    }
+  }
+
   private readonly tick = () => {
     if (this.disposed) return;
     const now = performance.now();
-    const dt = Math.min(0.08, Math.max(0.001, (now - this.lastTimestamp) / 1000));
+    const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
+    const dt = Math.min(0.08, rawDt);
     this.lastTimestamp = now;
 
     if (!this.isWarmingShaders) {
       this.updateFrame(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.audio.updateListener(this.camera);
+      if (this.postProcess?.isEnabled()) {
+        this.postProcess.render(this.elapsed, this.dangerLevel, this.reducedMotion);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      this.monitorSustainedFps(rawDt);
     }
 
     this.hudEmitAccum += dt;
@@ -2654,6 +3043,7 @@ export class GameEngine {
       }
     });
 
+    this.postProcess?.dispose();
     this.renderer.dispose();
   }
 }

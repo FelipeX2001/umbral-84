@@ -12,7 +12,7 @@ import {
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
-import { GameHudState } from '../game/types';
+import { GameHudState, GameSettings, QualityLevel } from '../game/types';
 
 interface GameModalsProps {
   hud: GameHudState;
@@ -25,16 +25,23 @@ interface GameModalsProps {
   onRetryCheckpoint: () => void;
   onReturnToTitle: () => void;
   onToggleMute: () => void;
+  onUpdateSettings: (patch: Partial<GameSettings>) => void;
 }
 
-type TitlePanel = 'chapters' | 'controls' | null;
-type TitleMenuId = 'continue' | 'new_story' | 'chapters' | 'controls';
+type TitlePanel = 'chapters' | 'controls' | 'options' | null;
+type TitleMenuId = 'continue' | 'new_story' | 'chapters' | 'controls' | 'options';
 
 interface TitleMenuItem {
   id: TitleMenuId;
   label: string;
   sublabel?: string;
 }
+
+const QUALITY_OPTIONS: { id: QualityLevel; label: string }[] = [
+  { id: 'low', label: 'Baja' },
+  { id: 'medium', label: 'Media' },
+  { id: 'high', label: 'Alta' },
+];
 
 const CHECKPOINT_LABELS: Record<string, string> = {
   cp_arroyo: 'Puesto del Arroyo',
@@ -45,6 +52,179 @@ function getSavedCheckpointLabel(checkpointId: string | null): string {
   if (!checkpointId) return 'Guarida del Umbral';
   return CHECKPOINT_LABELS[checkpointId] ?? checkpointId;
 }
+
+interface OptionsDialogProps {
+  settings: GameSettings;
+  reducedMotion: boolean;
+  onUpdateSettings: (patch: Partial<GameSettings>) => void;
+  onClose: () => void;
+}
+
+const OptionsDialog: React.FC<OptionsDialogProps> = ({
+  settings,
+  reducedMotion,
+  onUpdateSettings,
+  onClose,
+}) => {
+  const musicPct = Math.round(settings.musicVolume * 100);
+  const sfxPct = Math.round(settings.sfxVolume * 100);
+  const sensLabel = `${settings.cameraSensitivity.toFixed(2).replace(/\.?0+$/, '')}x`;
+  const shakeEffective = settings.cameraShake && !reducedMotion;
+
+  return (
+    <div
+      className="pointer-events-auto fixed inset-0 z-40 bg-[#03060d]/82 flex items-center justify-center p-5 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="options-panel-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md bg-[#070d1b] border border-slate-700/75 rounded-xl p-6 space-y-5"
+      >
+        <div className="flex items-center justify-between gap-4">
+          <h2
+            id="options-panel-title"
+            className="font-display text-3xl font-bold tracking-tight text-slate-50"
+          >
+            Opciones
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar opciones"
+            className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 flex items-center justify-center transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          {/* Calidad gráfica */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">Calidad gráfica</span>
+              {settings.qualityAuto && (
+                <span className="text-[11px] text-slate-400">Ajuste automático</span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Calidad gráfica">
+              {QUALITY_OPTIONS.map((opt) => {
+                const active = settings.quality === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ quality: opt.id, qualityAuto: false })}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
+                        : 'bg-slate-900/80 border-slate-700/70 text-slate-300 hover:border-slate-500 hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Volumen de música */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="opt-music-vol" className="font-medium text-slate-300">
+                Volumen de música
+              </label>
+              <span className="font-mono-tabular text-slate-200">{musicPct}%</span>
+            </div>
+            <input
+              id="opt-music-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.musicVolume}
+              onChange={(e) => onUpdateSettings({ musicVolume: Number(e.target.value) })}
+              className="w-full accent-sky-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Volumen de efectos */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="opt-sfx-vol" className="font-medium text-slate-300">
+                Volumen de efectos
+              </label>
+              <span className="font-mono-tabular text-slate-200">{sfxPct}%</span>
+            </div>
+            <input
+              id="opt-sfx-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.sfxVolume}
+              onChange={(e) => onUpdateSettings({ sfxVolume: Number(e.target.value) })}
+              className="w-full accent-sky-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Sensibilidad de cámara */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="opt-cam-sens" className="font-medium text-slate-300">
+                Sensibilidad de cámara
+              </label>
+              <span className="font-mono-tabular text-slate-200">{sensLabel}</span>
+            </div>
+            <input
+              id="opt-cam-sens"
+              type="range"
+              min={0.5}
+              max={2.0}
+              step={0.05}
+              value={settings.cameraSensitivity}
+              onChange={(e) => onUpdateSettings({ cameraSensitivity: Number(e.target.value) })}
+              className="w-full accent-sky-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Sacudida de cámara */}
+          <div className="pt-1 border-t border-slate-800/80 space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-slate-300">Sacudida de cámara</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={shakeEffective}
+                disabled={reducedMotion}
+                onClick={() => onUpdateSettings({ cameraShake: !settings.cameraShake })}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  reducedMotion
+                    ? 'bg-slate-900/50 border-slate-800 text-slate-500 cursor-not-allowed'
+                    : shakeEffective
+                      ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
+                      : 'bg-slate-900/80 border-slate-700/70 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {shakeEffective ? 'Activada' : 'Desactivada'}
+              </button>
+            </div>
+            {reducedMotion && (
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Movimiento reducido del sistema activo: se desactivan la sacudida, los relámpagos y
+                la aberración cromática.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
@@ -57,6 +237,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onRetryCheckpoint,
   onReturnToTitle,
   onToggleMute,
+  onUpdateSettings,
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
@@ -64,6 +245,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<TitlePanel>(null);
+  const [pauseOptionsOpen, setPauseOptionsOpen] = useState(false);
   const [activeMenuIndex, setActiveMenuIndex] = useState(0);
   const [entranceStage, setEntranceStage] = useState<0 | 1 | 2>(2);
   const swipeStartXRef = useRef<number | null>(null);
@@ -81,6 +263,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
       { id: 'new_story', label: 'Nueva historia' },
       { id: 'chapters', label: 'Capítulos' },
       { id: 'controls', label: 'Controles' },
+      { id: 'options', label: 'Opciones' },
     );
     return items;
   }, [hasSavedCheckpoint, savedCheckpointLabel]);
@@ -88,8 +271,23 @@ export const GameModals: React.FC<GameModalsProps> = ({
   useEffect(() => {
     setConfirmResetOpen(false);
     setActivePanel(null);
+    setPauseOptionsOpen(false);
     setActiveMenuIndex(0);
   }, [hud.screen]);
+
+  // Intercept Escape while pause Options modal is open so it closes Options before unpausing
+  useEffect(() => {
+    if (hud.screen !== 'paused' || !pauseOptionsOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setPauseOptionsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc, true);
+    return () => window.removeEventListener('keydown', handleEsc, true);
+  }, [hud.screen, pauseOptionsOpen]);
 
   // Staged cover entrance (< 1.5 s total): 3D scene -> title -> menu; instant on reduced-motion or input
   useEffect(() => {
@@ -144,6 +342,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
         setActivePanel('chapters');
       } else if (id === 'controls') {
         setActivePanel('controls');
+      } else if (id === 'options') {
+        setActivePanel('options');
       }
     },
     [handleStartStoryClick, onStartForestDirect],
@@ -222,7 +422,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </h1>
               <div
                 aria-hidden="true"
-                className="overflow-hidden h-9 sm:h-11 lg:h-14 -mt-0.5 pointer-events-none select-none"
+                className="overflow-hidden h-12 sm:h-16 lg:h-20 -mt-1 pointer-events-none select-none"
               >
                 <span className="block font-display text-7xl sm:text-8xl lg:text-[7.2rem] font-bold tracking-tight leading-[0.84] title-water-reflection">
                   UMBRAL 84
@@ -485,6 +685,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </div>
         )}
 
+        {/* Options panel (Title screen) */}
+        {activePanel === 'options' && (
+          <OptionsDialog
+            settings={hud.settings}
+            reducedMotion={hud.reducedMotion}
+            onUpdateSettings={onUpdateSettings}
+            onClose={() => setActivePanel(null)}
+          />
+        )}
+
         {/* Confirmation dialog before overwriting a saved checkpoint */}
         {confirmResetOpen && (
           <div
@@ -706,6 +916,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setPauseOptionsOpen(true)}
+              className="w-full py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium transition-colors"
+            >
+              Opciones
+            </button>
+            <button
+              type="button"
               onClick={onRetryCheckpoint}
               className="w-full py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium transition-colors"
             >
@@ -720,6 +937,15 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </button>
           </div>
         </div>
+
+        {pauseOptionsOpen && (
+          <OptionsDialog
+            settings={hud.settings}
+            reducedMotion={hud.reducedMotion}
+            onUpdateSettings={onUpdateSettings}
+            onClose={() => setPauseOptionsOpen(false)}
+          />
+        )}
       </div>
     );
   }

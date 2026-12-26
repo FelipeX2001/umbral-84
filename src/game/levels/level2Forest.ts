@@ -8,11 +8,22 @@ import {
   createSilhouetteModel,
   PortalRig,
 } from '../assets/models';
+import { createSoftSporeMaterial, setSoftSporePixelRatio } from '../assets/fxShaders';
 import { ProceduralTextureSet } from '../assets/textures';
+import { createDeadTreeVariant } from '../assets/trees';
 import { RetroSynthAudio } from '../audio/synthAudio';
 import { PACING_BALANCE } from '../balance';
-import { CheckpointData, EnemySpawnConfig, PickupData, SubtitleCue } from '../types';
+import { CheckpointData, EnemyArchetype, EnemySpawnConfig, PickupData, SubtitleCue } from '../types';
 import { CircleObstacle, forestGroundHeightAt, forestPathCenterX } from './terrain';
+
+export interface ActiveEnemyTrailInput {
+  archetype: EnemyArchetype;
+  x: number;
+  y: number;
+  z: number;
+  active: boolean;
+  movingFast: boolean;
+}
 
 export interface ActivePickup {
   data: PickupData;
@@ -26,6 +37,7 @@ export interface ActiveCheckpoint {
 }
 
 export interface FlickerPole {
+  x: number;
   z: number;
   light: THREE.PointLight;
   bulbMat: THREE.MeshStandardMaterial;
@@ -37,6 +49,16 @@ export interface FlickerPole {
 export interface PacingUpdateOutput {
   cue: SubtitleCue | null;
   silenceActive: boolean;
+}
+
+interface GroundMistCard {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseZ: number;
+  heightOffset: number;
+  speedX: number;
+  speedZ: number;
+  phase: number;
 }
 
 export class Level2ForestScene {
@@ -56,6 +78,25 @@ export class Level2ForestScene {
   private flickerPoles: FlickerPole[] = [];
   private spores: THREE.Points;
   private sporeOffsets: Float32Array;
+  private readonly sporeCount = 650;
+
+  // Low ground mist layers hugging the trail
+  private mistCards: GroundMistCard[] = [];
+
+  // Wolf running ash/dust puff ring buffer
+  private wolfAshPoints!: THREE.Points;
+  private readonly wolfAshCount = 96;
+  private wolfAshPositions = new Float32Array(96 * 3);
+  private wolfAshVelocities = new Float32Array(96 * 3);
+  private wolfAshAges = new Float32Array(96);
+  private wolfAshCursor = 0;
+  private wolfAshEmitAccum = 0;
+
+  // Distant red lightning + delayed thunder timer
+  private nextLightningTimer = 11.5;
+  private lightningElapsed = -1;
+  private lightningFlash = 0;
+  private thunderDelayTimer = -1;
 
   // Scripted horror pacing moments
   private silhouetteMesh: THREE.Group;
@@ -106,11 +147,17 @@ export class Level2ForestScene {
     this.buildLairArches();
     this.buildLairRoots();
 
-    // 4. Instanced dead pine trees (natural forest perimeter + scattered woods)
+    // 4. Instanced dead twisted forest trees (3 variants, identical trail positions & collisions)
     this.buildInstancedForest(textures);
 
     // 5. Instanced mossy dark boulders
     this.buildInstancedRocks();
+
+    // 5b. Atmospheric forest floor props: arched roots, bioluminescent mushrooms & low ground mist
+    this.buildGroundRoots(textures);
+    this.buildBioluminescentMushrooms();
+    this.buildGroundMist(textures);
+    this.buildWolfAshTrail(textures);
 
     // 6. Flickering 1980s wooden utility poles along the trail
     this.buildFlickeringPoles();
@@ -173,8 +220,8 @@ export class Level2ForestScene {
     this.silhouetteMesh.visible = false;
     this.group.add(this.silhouetteMesh);
 
-    // 12. Floating dark-dimension spore particles (wrap around player position)
-    const sporeCount = 650;
+    // 12. Floating dark-dimension spore particles (wrap around player position, clamped size + near fade)
+    const sporeCount = this.sporeCount;
     this.sporeOffsets = new Float32Array(sporeCount * 3);
     for (let i = 0; i < sporeCount; i++) {
       this.sporeOffsets[i * 3] = (Math.random() - 0.5) * 44;
@@ -183,14 +230,16 @@ export class Level2ForestScene {
     }
     const sporeGeo = new THREE.BufferGeometry();
     sporeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.sporeOffsets), 3));
-    const sporeMat = new THREE.PointsMaterial({
+    const sporeMat = createSoftSporeMaterial({
       map: textures.sporeParticle,
-      size: 0.22,
       color: 0xa5d8ff,
-      transparent: true,
+      size: 0.21,
       opacity: 0.68,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      maxPointSize: 14.0,
+      nearFadeStart: 0.8,
+      nearFadeEnd: 2.5,
+      farFadeStart: 22.0,
+      farFadeEnd: 40.0,
     });
     this.spores = new THREE.Points(sporeGeo, sporeMat);
     this.spores.frustumCulled = false;
@@ -385,62 +434,246 @@ export class Level2ForestScene {
       }
     }
 
-    const count = treePositions.length;
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.36, 6.2, 7);
-    const lowerConeGeo = new THREE.ConeGeometry(1.75, 4.4, 7);
-    const upperConeGeo = new THREE.ConeGeometry(1.15, 3.8, 7);
+    // 3 dead twisted tree variants placed at the exact same treePositions & collision radii
+    const variants = [
+      createDeadTreeVariant(0),
+      createDeadTreeVariant(1),
+      createDeadTreeVariant(2),
+    ];
 
+    // Readable moonlit weathered bark & sparse dark-blue dead needles so silhouettes separate from fog
     const trunkMat = new THREE.MeshStandardMaterial({
       map: textures.bark,
-      color: 0x262e3d,
-      roughness: 0.92,
+      color: 0x46556b,
+      roughness: 0.9,
       metalness: 0.04,
     });
     const foliageMat = new THREE.MeshStandardMaterial({
-      color: 0x132234,
+      color: 0x2b435c,
       roughness: 0.86,
       metalness: 0.04,
     });
 
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-    const lowerCones = new THREE.InstancedMesh(lowerConeGeo, foliageMat, count);
-    const upperCones = new THREE.InstancedMesh(upperConeGeo, foliageMat, count);
-    trunks.castShadow = true;
-    trunks.receiveShadow = true;
-    lowerCones.castShadow = true;
+    type PlacedTree = {
+      x: number;
+      z: number;
+      scale: number;
+      leanX: number;
+      leanZ: number;
+      index: number;
+    };
+    const buckets: PlacedTree[][] = [[], [], []];
+    for (let i = 0; i < treePositions.length; i++) {
+      const t = treePositions[i];
+      buckets[i % 3].push({ ...t, index: i });
+    }
 
+    const dummy = new THREE.Object3D();
+    const barkTint = new THREE.Color();
+    const foliageTint = new THREE.Color();
+
+    for (let v = 0; v < 3; v++) {
+      const list = buckets[v];
+      if (list.length === 0) continue;
+
+      const barkInst = new THREE.InstancedMesh(variants[v].bark, trunkMat, list.length);
+      const foliageInst = new THREE.InstancedMesh(variants[v].foliage, foliageMat, list.length);
+      barkInst.castShadow = true;
+      barkInst.receiveShadow = true;
+      foliageInst.castShadow = true;
+
+      for (let j = 0; j < list.length; j++) {
+        const t = list[j];
+        const y = forestGroundHeightAt(t.x, t.z);
+
+        dummy.position.set(t.x, y, t.z);
+        dummy.rotation.set(t.leanX, t.index * 1.37, t.leanZ);
+        dummy.scale.set(t.scale, t.scale, t.scale);
+        dummy.updateMatrix();
+        barkInst.setMatrixAt(j, dummy.matrix);
+        foliageInst.setMatrixAt(j, dummy.matrix);
+
+        // Per-instance tint strictly within 0.8 .. 1.2 (never crushing base material to black)
+        const shade = 0.82 + ((t.index * 37) % 10) * 0.038;
+        const coolShift = 0.94 + ((t.index * 17) % 7) * 0.02;
+        barkTint.setRGB(
+          THREE.MathUtils.clamp(shade * 0.96, 0.8, 1.2),
+          THREE.MathUtils.clamp(shade * 0.99, 0.8, 1.2),
+          THREE.MathUtils.clamp(shade * coolShift, 0.8, 1.2),
+        );
+        foliageTint.setRGB(
+          THREE.MathUtils.clamp(shade * 0.92, 0.8, 1.2),
+          THREE.MathUtils.clamp(shade * 1.0, 0.8, 1.2),
+          THREE.MathUtils.clamp(shade * 1.06, 0.8, 1.2),
+        );
+        barkInst.setColorAt(j, barkTint);
+        foliageInst.setColorAt(j, foliageTint);
+      }
+
+      barkInst.computeBoundingSphere();
+      foliageInst.computeBoundingSphere();
+      this.group.add(barkInst, foliageInst);
+    }
+  }
+
+  private buildGroundRoots(textures: ProceduralTextureSet): void {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.9, -0.14, 0),
+      new THREE.Vector3(-0.35, 0.24, 0.16),
+      new THREE.Vector3(0.32, 0.16, -0.12),
+      new THREE.Vector3(0.95, -0.16, 0.05),
+    ]);
+    const rootGeo = new THREE.TubeGeometry(curve, 12, 0.075, 5, false);
+    const rootMat = new THREE.MeshStandardMaterial({
+      map: textures.bark,
+      color: 0x334054,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+
+    const count = 48;
+    const inst = new THREE.InstancedMesh(rootGeo, rootMat, count);
+    inst.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < count; i++) {
+      const z = 4 - i * 2.15;
+      const side = i % 2 === 0 ? -1 : 1;
+      const offset = 2.4 + ((i * 23) % 10) * 0.22;
+      const x = forestPathCenterX(z) + side * offset;
+      const y = forestGroundHeightAt(x, z);
+      const s = 0.75 + ((i * 19) % 10) * 0.075;
+      dummy.position.set(x, y + 0.02, z);
+      dummy.rotation.set(0, side * 0.65 + ((i % 5) - 2) * 0.28, 0);
+      dummy.scale.set(s, s * 0.85, s);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.computeBoundingSphere();
+    this.group.add(inst);
+  }
+
+  private buildBioluminescentMushrooms(): void {
+    const stemGeo = new THREE.CylinderGeometry(0.018, 0.026, 0.14, 5);
+    stemGeo.translate(0, 0.07, 0);
+    const capGeo = new THREE.ConeGeometry(0.085, 0.065, 7);
+    capGeo.translate(0, 0.155, 0);
+
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.7,
+    });
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 1.55,
+      roughness: 0.35,
+      metalness: 0.05,
+    });
+
+    // Place small organic clusters along the trail flanks
+    const clusters = 22;
+    const perCluster = 3;
+    const total = clusters * perCluster;
+    const stems = new THREE.InstancedMesh(stemGeo, stemMat, total);
+    const caps = new THREE.InstancedMesh(capGeo, capMat, total);
     const dummy = new THREE.Object3D();
     const tint = new THREE.Color();
 
-    for (let i = 0; i < count; i++) {
-      const t = treePositions[i];
-      const y = forestGroundHeightAt(t.x, t.z);
+    let idx = 0;
+    for (let c = 0; c < clusters; c++) {
+      const cz = 1.5 - c * 4.55;
+      const side = c % 2 === 0 ? 1 : -1;
+      const cx = forestPathCenterX(cz) + side * (2.55 + ((c * 13) % 7) * 0.26);
+      for (let m = 0; m < perCluster; m++) {
+        const ang = m * 2.15 + c * 0.9;
+        const rad = m === 0 ? 0 : 0.16 + m * 0.08;
+        const x = cx + Math.cos(ang) * rad;
+        const z = cz + Math.sin(ang) * rad;
+        const y = forestGroundHeightAt(x, z);
+        const s = 0.72 + ((idx * 31) % 10) * 0.075;
 
-      dummy.position.set(t.x, y + 3.0 * t.scale, t.z);
-      dummy.rotation.set(t.leanX, i * 1.37, t.leanZ);
-      dummy.scale.set(t.scale, t.scale, t.scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(x, y - 0.01, z);
+        dummy.rotation.set(((idx % 3) - 1) * 0.14, ang, (((idx + 1) % 3) - 1) * 0.12);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        stems.setMatrixAt(idx, dummy.matrix);
+        caps.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(t.x, y + 5.2 * t.scale, t.z);
-      dummy.updateMatrix();
-      lowerCones.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, y + 7.5 * t.scale, t.z);
-      dummy.updateMatrix();
-      upperCones.setMatrixAt(i, dummy.matrix);
-
-      // Subtle per-instance tint variation
-      const shade = 0.78 + (i % 7) * 0.06;
-      tint.setRGB(0.08 * shade, 0.14 * shade, 0.22 * shade);
-      lowerCones.setColorAt(i, tint);
-      upperCones.setColorAt(i, tint);
+        const hueShift = 0.85 + (idx % 5) * 0.07;
+        tint.setRGB(0.84 * hueShift, 1.0 * hueShift, 1.08 * hueShift);
+        caps.setColorAt(idx, tint);
+        idx += 1;
+      }
     }
+    stems.computeBoundingSphere();
+    caps.computeBoundingSphere();
+    this.group.add(stems, caps);
+  }
 
-    trunks.computeBoundingSphere();
-    lowerCones.computeBoundingSphere();
-    upperCones.computeBoundingSphere();
-    this.group.add(trunks, lowerCones, upperCones);
+  private buildGroundMist(textures: ProceduralTextureSet): void {
+    const mistGeo = new THREE.PlaneGeometry(10.5, 10.5);
+    mistGeo.rotateX(-Math.PI / 2);
+
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: textures.softHalo,
+      color: 0x3b6388,
+      transparent: true,
+      opacity: 0.11,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    const cardCount = 34;
+    for (let i = 0; i < cardCount; i++) {
+      const z = 7 - i * 3.25;
+      const sideOffset = ((i % 3) - 1) * 3.1 + Math.sin(i * 1.9) * 1.2;
+      const x = forestPathCenterX(z) + sideOffset;
+      const heightOffset = 0.34 + (i % 4) * 0.24;
+      const y = forestGroundHeightAt(x, z) + heightOffset;
+
+      const mesh = new THREE.Mesh(mistGeo, mistMat);
+      const scale = 0.85 + ((i * 29) % 10) * 0.085;
+      mesh.position.set(x, y, z);
+      mesh.scale.set(scale * 1.25, 1, scale);
+      mesh.rotation.y = i * 0.72;
+      this.group.add(mesh);
+
+      this.mistCards.push({
+        mesh,
+        baseX: x,
+        baseZ: z,
+        heightOffset,
+        speedX: (i % 2 === 0 ? 1 : -1) * (0.22 + (i % 4) * 0.05),
+        speedZ: 0.14 + (i % 3) * 0.04,
+        phase: i * 1.13,
+      });
+    }
+  }
+
+  private buildWolfAshTrail(textures: ProceduralTextureSet): void {
+    for (let i = 0; i < this.wolfAshCount; i++) {
+      this.wolfAshPositions[i * 3] = 0;
+      this.wolfAshPositions[i * 3 + 1] = -999;
+      this.wolfAshPositions[i * 3 + 2] = 0;
+      this.wolfAshAges[i] = 99;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.wolfAshPositions, 3));
+    const mat = createSoftSporeMaterial({
+      map: textures.sporeParticle,
+      color: 0x94a3b8,
+      size: 0.42,
+      opacity: 0.48,
+      maxPointSize: 22.0,
+      nearFadeStart: 0.7,
+      nearFadeEnd: 2.2,
+      farFadeStart: 20.0,
+      farFadeEnd: 36.0,
+    });
+    this.wolfAshPoints = new THREE.Points(geo, mat);
+    this.wolfAshPoints.frustumCulled = false;
+    this.group.add(this.wolfAshPoints);
   }
 
   private buildInstancedRocks(): void {
@@ -525,6 +758,7 @@ export class Level2ForestScene {
       this.obstacles.push({ x, z, radius: 0.35, blocksVision: false });
 
       this.flickerPoles.push({
+        x,
         z,
         light,
         bulbMat,
@@ -664,7 +898,7 @@ export class Level2ForestScene {
           pole.blackoutTimer = PACING_BALANCE.blackoutRestoreDelay;
           pole.light.intensity = 0;
           pole.bulbMat.emissiveIntensity = 0;
-          audio.playPolePowerDown();
+          audio.playPolePowerDown({ x: pole.x, y: 5.0, z: pole.z });
         }
         this.blackoutStepIndex += 1;
       }
@@ -698,8 +932,19 @@ export class Level2ForestScene {
     return { cue, silenceActive: this.silenceActive };
   }
 
-  public updateAtmosphere(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
-    // 1. Flickering utility poles (respecting blackout chain without toggling light.visible)
+  public getLightningFlash(): number {
+    return this.lightningFlash;
+  }
+
+  public updateAtmosphere(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    enemies: ActiveEnemyTrailInput[] = [],
+    reducedMotion = false,
+    onThunder?: () => void,
+  ): void {
+    // 1. Flickering utility poles (demon proximity causes violent flickering/dimming)
     for (let i = 0; i < this.flickerPoles.length; i++) {
       const p = this.flickerPoles[i];
       if (p.blackoutTimer > 0) {
@@ -708,10 +953,28 @@ export class Level2ForestScene {
         p.bulbMat.emissiveIntensity = 0.02;
         continue;
       }
+
+      let demonNearness = 0;
+      for (let e = 0; e < enemies.length; e++) {
+        const enemy = enemies[e];
+        if (!enemy.active || enemy.archetype !== 'slow_heavy') continue;
+        const d = Math.hypot(enemy.x - p.x, enemy.z - p.z);
+        if (d < 13.5) {
+          const factor = 1 - d / 13.5;
+          if (factor > demonNearness) demonNearness = factor;
+        }
+      }
+
       const wave = Math.sin(elapsed * 19 + p.phase) * Math.sin(elapsed * 7.3 + p.phase * 1.7);
-      const mult = wave > -0.42 ? 1.0 : 0.15;
+      let mult = wave > -0.42 ? 1.0 : 0.15;
+      if (demonNearness > 0.01) {
+        const violentWave =
+          Math.sin(elapsed * 52 + p.phase * 3.1) * Math.cos(elapsed * 29 + i * 2.4);
+        const demonMult = violentWave > 0.25 ? 0.85 : 0.04;
+        mult = THREE.MathUtils.lerp(mult, demonMult, Math.min(1, demonNearness * 1.25));
+      }
       p.light.intensity = p.baseIntensity * mult;
-      p.bulbMat.emissiveIntensity = mult > 0.5 ? 2.1 : 0.25;
+      p.bulbMat.emissiveIntensity = mult > 0.45 ? 2.1 : 0.18;
     }
 
     // 2. Gentle floating rotation on uncollected pickups
@@ -730,24 +993,160 @@ export class Level2ForestScene {
     this.portalRig.innerRing.rotation.z -= dt * 1.2;
     this.portalRig.light.intensity = 7.5 + Math.sin(elapsed * 4.2) * 1.8;
 
-    // 4. Drifting dark-dimension spores centered around player
-    this.updateSporesOnly(dt, elapsed, playerPos);
+    // 4. Slow-drifting low ground mist hugging the trail
+    for (let i = 0; i < this.mistCards.length; i++) {
+      const card = this.mistCards[i];
+      const driftX = Math.sin(elapsed * 0.28 + card.phase) * 1.6;
+      const driftZ = Math.cos(elapsed * 0.22 + card.phase * 1.3) * 1.2;
+      const wx = card.baseX + driftX * (card.speedX > 0 ? 1 : -1);
+      const wz = card.baseZ + driftZ;
+      card.mesh.position.set(wx, forestGroundHeightAt(wx, wz) + card.heightOffset, wz);
+      card.mesh.rotation.y += dt * 0.03 * (card.speedX > 0 ? 1 : -1);
+    }
+
+    // 5. Distant red lightning in the horizon + delayed thunder (disabled under prefers-reduced-motion)
+    if (reducedMotion) {
+      this.lightningFlash = 0;
+      this.lightningElapsed = -1;
+      this.thunderDelayTimer = -1;
+    } else {
+      if (this.lightningElapsed >= 0) {
+        this.lightningElapsed += dt;
+        const lt = this.lightningElapsed;
+        // Double-pulse crimson horizon flash (~0.52s total)
+        if (lt < 0.09) {
+          this.lightningFlash = lt / 0.09;
+        } else if (lt < 0.19) {
+          this.lightningFlash = 0.22;
+        } else if (lt < 0.27) {
+          this.lightningFlash = 0.85;
+        } else if (lt < 0.55) {
+          this.lightningFlash = Math.max(0, 0.85 * (1 - (lt - 0.27) / 0.28));
+        } else {
+          this.lightningFlash = 0;
+          this.lightningElapsed = -1;
+        }
+      } else {
+        this.lightningFlash = 0;
+        this.nextLightningTimer -= dt;
+        if (this.nextLightningTimer <= 0) {
+          this.lightningElapsed = 0;
+          this.thunderDelayTimer = 1.55 + Math.random() * 1.05;
+          this.nextLightningTimer = 13.0 + Math.random() * 9.5;
+        }
+      }
+
+      if (this.thunderDelayTimer > 0) {
+        this.thunderDelayTimer -= dt;
+        if (this.thunderDelayTimer <= 0) {
+          this.thunderDelayTimer = -1;
+          onThunder?.();
+        }
+      }
+    }
+
+    // 6. Wolf running ash/dust puffs
+    this.updateWolfAshTrail(dt, enemies);
+
+    // 7. Drifting dark-dimension spores centered around player (frozen inside phantom aura)
+    this.updateSporesOnly(dt, elapsed, playerPos, enemies);
   }
 
-  public updateSporesOnly(dt: number, elapsed: number, focusPos: THREE.Vector3): void {
+  private updateWolfAshTrail(dt: number, enemies: ActiveEnemyTrailInput[]): void {
+    this.wolfAshEmitAccum += dt;
+    const emitInterval = 0.045;
+    if (this.wolfAshEmitAccum >= emitInterval) {
+      for (let e = 0; e < enemies.length; e++) {
+        const enemy = enemies[e];
+        if (!enemy.active || enemy.archetype !== 'fast_weak' || !enemy.movingFast) continue;
+
+        const slot = this.wolfAshCursor;
+        this.wolfAshCursor = (this.wolfAshCursor + 1) % this.wolfAshCount;
+        this.wolfAshPositions[slot * 3] = enemy.x + (Math.random() - 0.5) * 0.45;
+        this.wolfAshPositions[slot * 3 + 1] = enemy.y + 0.12 + Math.random() * 0.18;
+        this.wolfAshPositions[slot * 3 + 2] = enemy.z + (Math.random() - 0.5) * 0.45;
+        this.wolfAshVelocities[slot * 3] = (Math.random() - 0.5) * 0.4;
+        this.wolfAshVelocities[slot * 3 + 1] = 0.42 + Math.random() * 0.35;
+        this.wolfAshVelocities[slot * 3 + 2] = (Math.random() - 0.5) * 0.4;
+        this.wolfAshAges[slot] = 0;
+      }
+      this.wolfAshEmitAccum = 0;
+    }
+
+    let anyUpdated = false;
+    for (let i = 0; i < this.wolfAshCount; i++) {
+      if (this.wolfAshAges[i] > 0.95) continue;
+      anyUpdated = true;
+      this.wolfAshAges[i] += dt;
+      if (this.wolfAshAges[i] > 0.95) {
+        this.wolfAshPositions[i * 3 + 1] = -999;
+      } else {
+        this.wolfAshPositions[i * 3] += this.wolfAshVelocities[i * 3] * dt;
+        this.wolfAshPositions[i * 3 + 1] += this.wolfAshVelocities[i * 3 + 1] * dt;
+        this.wolfAshPositions[i * 3 + 2] += this.wolfAshVelocities[i * 3 + 2] * dt;
+      }
+    }
+    if (anyUpdated) {
+      (this.wolfAshPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  public updateSporesOnly(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    enemies: ActiveEnemyTrailInput[] = [],
+  ): void {
     const spAttr = this.spores.geometry.attributes.position as THREE.BufferAttribute;
+    const freezeRadiusSq = 5.8 * 5.8;
+
     for (let i = 0; i < spAttr.count; i++) {
       const ox = this.sporeOffsets[i * 3];
-      let oy = this.sporeOffsets[i * 3 + 1] + dt * (0.18 + (i % 4) * 0.04);
+      const oyPrev = this.sporeOffsets[i * 3 + 1];
       const oz = this.sporeOffsets[i * 3 + 2];
+
+      const baseWx = focusPos.x + ox;
+      const baseWz = focusPos.z + oz;
+
+      // Check if spore sits inside any active phantom's chilling freeze radius
+      let frozen = false;
+      for (let e = 0; e < enemies.length; e++) {
+        const enemy = enemies[e];
+        if (!enemy.active || enemy.archetype !== 'phantom') continue;
+        const dx = baseWx - enemy.x;
+        const dz = baseWz - enemy.z;
+        if (dx * dx + dz * dz < freezeRadiusSq) {
+          frozen = true;
+          break;
+        }
+      }
+
+      if (frozen) {
+        // Hold spore perfectly motionless in midair
+        continue;
+      }
+
+      let oy = oyPrev + dt * (0.18 + (i % 4) * 0.04);
       if (oy > 8.8) oy = 0.25;
       this.sporeOffsets[i * 3 + 1] = oy;
 
-      const wx = focusPos.x + ox + Math.sin(elapsed * 0.6 + i) * 0.45;
-      const wz = focusPos.z + oz + Math.cos(elapsed * 0.5 + i * 0.7) * 0.45;
+      const wx = baseWx + Math.sin(elapsed * 0.6 + i) * 0.45;
+      const wz = baseWz + Math.cos(elapsed * 0.5 + i * 0.7) * 0.45;
       const wy = forestGroundHeightAt(wx, wz) + oy;
       spAttr.setXYZ(i, wx, wy, wz);
     }
     spAttr.needsUpdate = true;
+  }
+
+  public setParticlePixelRatio(pixelRatio: number): void {
+    setSoftSporePixelRatio(this.spores.material, pixelRatio);
+    setSoftSporePixelRatio(this.wolfAshPoints.material, pixelRatio);
+  }
+
+  public setParticleQualityScale(ratio: number): void {
+    const count = Math.max(120, Math.round(this.sporeCount * THREE.MathUtils.clamp(ratio, 0.25, 1)));
+    this.spores.geometry.setDrawRange(0, count);
+    const ashCount = Math.max(24, Math.round(this.wolfAshCount * THREE.MathUtils.clamp(ratio, 0.25, 1)));
+    this.wolfAshPoints.geometry.setDrawRange(0, ashCount);
   }
 }

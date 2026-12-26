@@ -77,6 +77,17 @@ export interface SubtitleCue {
   tone?: 'normal' | 'ally' | 'warning' | 'system';
 }
 
+export type QualityLevel = 'low' | 'medium' | 'high';
+
+export interface GameSettings {
+  quality: QualityLevel;
+  qualityAuto: boolean;
+  musicVolume: number; // 0 to 1
+  sfxVolume: number; // 0 to 1
+  cameraSensitivity: number; // 0.5 to 2.0
+  cameraShake: boolean;
+}
+
 export interface GameHudState {
   screen: GameScreen;
   levelId: LevelId;
@@ -114,6 +125,9 @@ export interface GameHudState {
   cinematicFade: number; // 0 to 1 black fade overlay
   isTouchDevice: boolean;
   muted: boolean;
+  postProcessActive: boolean;
+  settings: GameSettings;
+  reducedMotion: boolean;
 }
 
 export interface SavedProgress {

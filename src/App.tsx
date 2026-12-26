@@ -17,6 +17,7 @@ import {
   getCatProfile,
 } from './game/characters';
 import { GameEngine } from './game/GameEngine';
+import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
 
 const DEFAULT_ALLY_CAT = getAllyCatId(DEFAULT_PLAYER_CAT);
@@ -58,6 +59,9 @@ const INITIAL_HUD: GameHudState = {
   cinematicFade: 0,
   isTouchDevice: false,
   muted: false,
+  postProcessActive: false,
+  settings: getDefaultSettings(),
+  reducedMotion: false,
 };
 
 interface ModelLoadState {
@@ -184,8 +188,10 @@ export default function App() {
       {/* Dedicated isolated WebGL canvas container (never re-mounted on HUD updates) */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Atmospheric horror vignette */}
-      <div className="fixed inset-0 pointer-events-none z-10 horror-vignette" />
+      {/* Atmospheric CSS vignette fallback (hidden when WebGL post-processing provides vignette) */}
+      {!hud.postProcessActive && (
+        <div className="fixed inset-0 pointer-events-none z-10 horror-vignette" />
+      )}
 
       {/* Frameless Preload Screen matching Title typography & water reflection */}
       {loadState.status !== 'ready' && (
@@ -197,7 +203,7 @@ export default function App() {
               </h1>
               <div
                 aria-hidden="true"
-                className="overflow-hidden h-9 sm:h-11 -mt-0.5 pointer-events-none select-none"
+                className="overflow-hidden h-12 sm:h-16 -mt-1 pointer-events-none select-none"
               >
                 <span className="block font-display text-7xl sm:text-8xl font-bold tracking-tight leading-[0.84] title-water-reflection">
                   UMBRAL 84
@@ -301,6 +307,7 @@ export default function App() {
           onRetryCheckpoint={() => engineRef.current?.retryFromCheckpoint()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
         />
       )}
     </main>

@@ -110,3 +110,55 @@ export function hasLineOfSight(
   }
   return true;
 }
+
+/**
+ * Sweeps the 2D segment from player pivot (ax, az) to desired chase camera (bx, bz)
+ * against all solid obstacles (trees, boulders, ranger shelter) and returns a factor
+ * in [minFactor, 1.0] so the camera pulls smoothly in front of blocking geometry.
+ */
+export function resolveCameraObstacleFactor(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  obstacles: CircleObstacle[],
+  cameraMargin = 0.42,
+  minFactor = 0.18,
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 0.0001) return 1.0;
+
+  let closestT = 1.0;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if (obs.blocksVision === false) continue;
+
+    const r = obs.radius + cameraMargin;
+    const fx = ax - obs.x;
+    const fz = az - obs.z;
+
+    // Solve |f + t*d|^2 = r^2  ->  lenSq * t^2 + 2*(f.d)*t + (f.f - r^2) = 0
+    const b = 2 * (fx * dx + fz * dz);
+    const c = fx * fx + fz * fz - r * r;
+    const disc = b * b - 4 * lenSq * c;
+    if (disc < 0) continue;
+
+    const sqrtDisc = Math.sqrt(disc);
+    const tEnter = (-b - sqrtDisc) / (2 * lenSq);
+    const tExit = (-b + sqrtDisc) / (2 * lenSq);
+
+    // Segment intersects obstacle between pivot (0) and desired camera (1)
+    if (tExit > 0.02 && tEnter < closestT) {
+      const safeT = Math.max(minFactor, tEnter - 0.03);
+      if (safeT < closestT) {
+        closestT = safeT;
+      }
+    }
+  }
+
+  return closestT;
+}
+

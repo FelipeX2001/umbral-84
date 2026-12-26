@@ -6,6 +6,7 @@ import {
   EnemyRig,
   resetCharacterRigPose,
 } from '../assets/characterLibrary';
+import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from '../assets/fxShaders';
 import { RetroSynthAudio } from '../audio/synthAudio';
 import { CatModelId } from '../characters';
 import { Level1PoolScene } from '../levels/level1Pool';
@@ -150,13 +151,11 @@ export class TitleScene {
     const coneGeo = new THREE.ConeGeometry(0.68, 3.4, 14, 1, true);
     coneGeo.translate(0, -1.7, 0);
     coneGeo.rotateX(-Math.PI / 2);
-    const coneMat = new THREE.MeshBasicMaterial({
+    const coneMat = createVolumetricBeamMaterial({
       color: 0xbae6fd,
-      transparent: true,
-      opacity: 0.085,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.16,
+      waterClip: true,
+      waterY: -0.22,
     });
     this.catBeamCone = new THREE.Mesh(coneGeo, coneMat);
     this.group.add(this.catBeamCone);
@@ -360,6 +359,9 @@ export class TitleScene {
       }
     }
 
+    // Silence night crickets while the demon reflection is visible in the water
+    audio.setTitleDemonVisible(this.showingDemon);
+
     // Apply flicker intensity to pool lamps, underwater reflection glow & cold rim
     level1.setAllLamps(5.4 * lampFactor, 0.05 + 2.15 * lampFactor);
     level1.setUnderwaterLight(4.0 * lampFactor);
@@ -441,7 +443,7 @@ export class TitleScene {
     this.catFlashlight.intensity = 15 * (0.3 + 0.7 * lampFactor);
     this.catBeamCone.position.copy(this._tipWorld);
     this.catBeamCone.lookAt(this._beamGoal);
-    (this.catBeamCone.material as THREE.MeshBasicMaterial).opacity = 0.075 * (0.3 + 0.7 * lampFactor);
+    setBeamMaterialOpacity(this.catBeamCone.material, 0.15 * (0.3 + 0.7 * lampFactor));
 
     // 5. Low camera skimming the water with gentle sway, subtle mouse parallax & responsive setViewOffset
     const damp = 1 - Math.exp(-5.0 * dt);

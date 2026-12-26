@@ -1,5 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
@@ -18,6 +27,25 @@ interface GameModalsProps {
   onToggleMute: () => void;
 }
 
+type TitlePanel = 'chapters' | 'controls' | null;
+type TitleMenuId = 'continue' | 'new_story' | 'chapters' | 'controls';
+
+interface TitleMenuItem {
+  id: TitleMenuId;
+  label: string;
+  sublabel?: string;
+}
+
+const CHECKPOINT_LABELS: Record<string, string> = {
+  cp_arroyo: 'Puesto del Arroyo',
+  cp_torres: 'Cruce de las Torres',
+};
+
+function getSavedCheckpointLabel(checkpointId: string | null): string {
+  if (!checkpointId) return 'Guarida del Umbral';
+  return CHECKPOINT_LABELS[checkpointId] ?? checkpointId;
+}
+
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   onStartStory,
@@ -32,136 +60,443 @@ export const GameModals: React.FC<GameModalsProps> = ({
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
+  const savedCheckpointLabel = getSavedCheckpointLabel(saved.checkpointId);
+
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [activePanel, setActivePanel] = useState<TitlePanel>(null);
+  const [activeMenuIndex, setActiveMenuIndex] = useState(0);
+  const [entranceStage, setEntranceStage] = useState<0 | 1 | 2>(2);
   const swipeStartXRef = useRef<number | null>(null);
+
+  const titleMenuItems = useMemo<TitleMenuItem[]>(() => {
+    const items: TitleMenuItem[] = [];
+    if (hasSavedCheckpoint) {
+      items.push({
+        id: 'continue',
+        label: 'Continuar',
+        sublabel: savedCheckpointLabel,
+      });
+    }
+    items.push(
+      { id: 'new_story', label: 'Nueva historia' },
+      { id: 'chapters', label: 'Capítulos' },
+      { id: 'controls', label: 'Controles' },
+    );
+    return items;
+  }, [hasSavedCheckpoint, savedCheckpointLabel]);
 
   useEffect(() => {
     setConfirmResetOpen(false);
+    setActivePanel(null);
+    setActiveMenuIndex(0);
   }, [hud.screen]);
 
-  const handleStartStoryClick = () => {
+  // Staged cover entrance (< 1.5 s total): 3D scene -> title -> menu; instant on reduced-motion or input
+  useEffect(() => {
+    if (hud.screen !== 'title') return;
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced) {
+      setEntranceStage(2);
+      return;
+    }
+
+    setEntranceStage(0);
+    const t1 = window.setTimeout(() => setEntranceStage(1), 300);
+    const t2 = window.setTimeout(() => setEntranceStage(2), 780);
+
+    const completeNow = () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      setEntranceStage(2);
+    };
+
+    window.addEventListener('keydown', completeNow, { once: true });
+    window.addEventListener('pointerdown', completeNow, { once: true });
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('keydown', completeNow);
+      window.removeEventListener('pointerdown', completeNow);
+    };
+  }, [hud.screen]);
+
+  const handleStartStoryClick = useCallback(() => {
     if (hasSavedCheckpoint) {
       setConfirmResetOpen(true);
     } else {
       onStartStory();
     }
-  };
+  }, [hasSavedCheckpoint, onStartStory]);
+
+  const activateTitleMenuItem = useCallback(
+    (id: TitleMenuId) => {
+      if (id === 'continue') {
+        onStartForestDirect(true);
+      } else if (id === 'new_story') {
+        handleStartStoryClick();
+      } else if (id === 'chapters') {
+        setActivePanel('chapters');
+      } else if (id === 'controls') {
+        setActivePanel('controls');
+      }
+    },
+    [handleStartStoryClick, onStartForestDirect],
+  );
+
+  // Keyboard navigation on title screen (Arrows + Enter, Escape closes panels)
+  useEffect(() => {
+    if (hud.screen !== 'title') return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        if (confirmResetOpen) {
+          e.preventDefault();
+          setConfirmResetOpen(false);
+        } else if (activePanel) {
+          e.preventDefault();
+          setActivePanel(null);
+        }
+        return;
+      }
+
+      if (confirmResetOpen || activePanel) return;
+
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        setActiveMenuIndex((prev) => (prev + 1) % titleMenuItems.length);
+      } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        setActiveMenuIndex((prev) => (prev - 1 + titleMenuItems.length) % titleMenuItems.length);
+      } else if (e.code === 'Enter') {
+        e.preventDefault();
+        const item = titleMenuItems[activeMenuIndex];
+        if (item) activateTitleMenuItem(item.id);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    hud.screen,
+    confirmResetOpen,
+    activePanel,
+    activeMenuIndex,
+    titleMenuItems,
+    activateTitleMenuItem,
+  ]);
 
   if (hud.screen === 'title') {
-    return (
-      <div className="fixed inset-0 z-30 bg-gradient-to-t from-[#04070f]/95 via-[#050a15]/78 to-[#04070f]/75 flex flex-col justify-between p-5 sm:p-8 overflow-y-auto">
-        {/* Top utility row */}
-        <div className="flex items-center justify-between gap-4 max-w-5xl w-full mx-auto">
-          <div className="text-xs text-slate-400 flex items-center gap-2">
-            <span>Valdeluna, 1984</span>
-            <span aria-hidden="true">·</span>
-            <span>Prototipo 3D · Niveles 1 y 2</span>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            className="px-3 py-2 rounded-lg bg-[#081020]/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            <span>{hud.muted ? 'Sonido desactivado' : 'Sintetizador activo'}</span>
-          </button>
-        </div>
+    const titleVisible = entranceStage >= 1;
+    const menuVisible = entranceStage >= 2;
 
-        {/* Central Hero Title & Actions */}
-        <div className="max-w-5xl w-full mx-auto my-auto py-6 grid grid-cols-1 lg:grid-cols-12 gap-8 items-end">
-          <div className="lg:col-span-7 space-y-5">
-            <div className="space-y-2">
-              <p className="text-xs font-medium tracking-widest text-red-400">
-                TERROR EN TERCERA PERSONA · MOBILE Y ESCRITORIO
-              </p>
-              <h1 className="font-display text-6xl sm:text-7xl md:text-8xl font-bold tracking-tight text-slate-50 leading-none">
+    return (
+      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-end md:justify-center">
+        {/* Top-right single sound icon button */}
+        <button
+          type="button"
+          onClick={onToggleMute}
+          aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
+          title={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
+          className="pointer-events-auto fixed top-5 right-5 sm:top-7 sm:right-8 z-30 w-10 h-10 rounded-full flex items-center justify-center text-slate-200/85 hover:text-white hover:bg-white/10 transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/80"
+        >
+          {hud.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+        </button>
+
+        {/* Frameless left-aligned desktop / lower-half portrait title & menu */}
+        <div className="w-full px-6 pb-8 sm:px-10 md:pb-0 md:pl-14 lg:pl-20 md:max-w-xl">
+          {/* Title lockup with inverted water reflection */}
+          <div
+            className={`transition-all duration-500 ease-out motion-reduce:transition-none ${
+              titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
+            }`}
+          >
+            <div className="relative select-none">
+              <h1 className="font-display text-7xl sm:text-8xl lg:text-[7.2rem] font-bold tracking-tight leading-[0.84] text-slate-50 title-text-shadow">
                 UMBRAL 84
               </h1>
-            </div>
-
-            <p className="text-sm sm:text-base text-slate-300 max-w-xl leading-relaxed">
-              Una noche en la piscina municipal de Valdeluna, una criatura del fondo te arrastra
-              hacia una dimensión oscura cubierta de niebla y ceniza. Elige tu gato protagonista y,
-              junto a tu compañía fiel, cruza el Bosque Invertido usando la linterna para abrirte
-              paso hasta el portal.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={handleStartStoryClick}
-                className="px-6 py-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              <div
+                aria-hidden="true"
+                className="overflow-hidden h-9 sm:h-11 lg:h-14 -mt-0.5 pointer-events-none select-none"
               >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Iniciar historia (Nivel 1)</span>
-              </button>
-
-              {hasSavedCheckpoint ? (
-                <button
-                  type="button"
-                  onClick={() => onStartForestDirect(true)}
-                  className="px-5 py-3.5 rounded-lg bg-[#0a1426]/95 border border-sky-400/70 hover:bg-slate-800 text-sky-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-                >
-                  Continuar punto de control
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onStartForestDirect(false)}
-                  className="px-5 py-3.5 rounded-lg bg-[#0a1426]/95 border border-slate-600/80 hover:bg-slate-800 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-                >
-                  Ir directo al Bosque (Nivel 2)
-                </button>
-              )}
+                <span className="block font-display text-7xl sm:text-8xl lg:text-[7.2rem] font-bold tracking-tight leading-[0.84] title-water-reflection">
+                  UMBRAL 84
+                </span>
+              </div>
             </div>
+
+            <p className="mt-2 text-sm sm:text-base text-slate-200/90 font-normal title-text-shadow max-w-md">
+              Algo te mira desde el fondo de la piscina.
+            </p>
           </div>
 
-          {/* Campaign Chapter Architecture Preview */}
-          <div className="lg:col-span-5 bg-[#060b16]/90 border border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-3">
-            <h2 className="text-xs font-semibold tracking-wider text-slate-400">
-              ESTRUCTURA DE CAMPAÑA
-            </h2>
-            <div className="divide-y divide-slate-800/80">
-              {ORDERED_LEVELS.map((lvl) => (
-                <div
-                  key={lvl.id}
-                  className="py-2.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3"
+          {/* Frameless vertical text menu (zero boxes) */}
+          <nav
+            aria-label="Menú principal"
+            className={`pointer-events-auto mt-7 sm:mt-9 flex flex-col items-start gap-2.5 sm:gap-3 transition-all duration-500 ease-out motion-reduce:transition-none ${
+              menuVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
+            }`}
+          >
+            {titleMenuItems.map((item, idx) => {
+              const isActive = idx === activeMenuIndex;
+              const isContinue = item.id === 'continue';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseEnter={() => setActiveMenuIndex(idx)}
+                  onFocus={() => setActiveMenuIndex(idx)}
+                  onClick={() => {
+                    setActiveMenuIndex(idx);
+                    activateTitleMenuItem(item.id);
+                  }}
+                  className={`group flex items-start gap-3 text-left py-1 transition-all duration-200 motion-reduce:transition-none focus:outline-none ${
+                    isActive ? 'translate-x-1.5' : 'translate-x-0'
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <p
-                      className={`text-sm font-medium truncate ${
-                        lvl.implemented ? 'text-slate-100' : 'text-slate-400'
+                  <span
+                    aria-hidden="true"
+                    className={`mt-2.5 h-[2px] shrink-0 transition-all duration-200 motion-reduce:transition-none ${
+                      isActive
+                        ? 'w-6 bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.85)]'
+                        : 'w-2.5 bg-slate-400/35 group-hover:bg-slate-300/60'
+                    }`}
+                  />
+                  <span className="flex flex-col">
+                    <span
+                      className={`font-display text-2xl sm:text-3xl font-semibold tracking-wide leading-none title-text-shadow transition-colors duration-200 ${
+                        isActive
+                          ? isContinue
+                            ? 'text-white'
+                            : 'text-slate-50'
+                          : isContinue
+                            ? 'text-slate-200/90 group-hover:text-white'
+                            : 'text-slate-300/75 group-hover:text-slate-100'
                       }`}
                     >
-                      {lvl.title}
-                    </p>
-                    <p className="text-xs text-slate-400 truncate">{lvl.subtitle}</p>
-                  </div>
-                  <span
-                    className={`text-xs font-mono-tabular whitespace-nowrap shrink-0 ${
-                      lvl.implemented ? 'text-sky-400' : 'text-slate-500'
-                    }`}
-                  >
-                    {lvl.implemented ? 'Jugable' : 'Preparado'}
+                      {item.label}
+                    </span>
+                    {item.sublabel && (
+                      <span className="mt-1 text-xs text-sky-300/90 tracking-wide title-text-shadow">
+                        {item.sublabel}
+                      </span>
+                    )}
                   </span>
-                </div>
-              ))}
-            </div>
-          </div>
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        {/* Quiet footer controls hint */}
-        <div className="max-w-5xl w-full mx-auto pt-3 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <span>
-            Escritorio: WASD mover · Mouse apuntar / clic izq. aturdir · E distraer · Espacio bate
-          </span>
-          <span>Móvil: Joystick izquierdo (borde corre) · Arrastrar derecha cámara · Botones táctiles</span>
-        </div>
+        {/* Chapters panel */}
+        {activePanel === 'chapters' && (
+          <div
+            className="pointer-events-auto fixed inset-0 z-40 bg-[#03060d]/82 flex items-center justify-center p-5"
+            onClick={() => setActivePanel(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="chapters-panel-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#070d1b] border border-slate-700/75 rounded-xl p-6 space-y-5"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <h2
+                  id="chapters-panel-title"
+                  className="font-display text-3xl font-bold tracking-tight text-slate-50"
+                >
+                  Capítulos
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel(null)}
+                  aria-label="Cerrar capítulos"
+                  className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 flex items-center justify-center transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-800/80">
+                {ORDERED_LEVELS.map((lvl) => {
+                  const isPool = lvl.id === 'level1_pool';
+                  const isForest = lvl.id === 'level2_forest';
+                  const playable = lvl.implemented;
+
+                  return (
+                    <div
+                      key={lvl.id}
+                      className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <p
+                          className={`text-sm font-semibold truncate ${
+                            playable ? 'text-slate-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {lvl.title}
+                        </p>
+                        <p className="text-xs text-slate-400 truncate mt-0.5">
+                          {playable ? lvl.subtitle : 'Próximamente'}
+                        </p>
+                      </div>
+
+                      {playable ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePanel(null);
+                            if (isPool) {
+                              handleStartStoryClick();
+                            } else if (isForest) {
+                              onStartForestDirect(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-lg bg-slate-800/90 hover:bg-red-600 text-slate-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Jugar</span>
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+                          Próximamente
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Controls panel (Computador & Celular separated) */}
+        {activePanel === 'controls' && (
+          <div
+            className="pointer-events-auto fixed inset-0 z-40 bg-[#03060d]/82 flex items-center justify-center p-5 overflow-y-auto"
+            onClick={() => setActivePanel(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="controls-panel-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-[#070d1b] border border-slate-700/75 rounded-xl p-6 space-y-5"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <h2
+                  id="controls-panel-title"
+                  className="font-display text-3xl font-bold tracking-tight text-slate-50"
+                >
+                  Controles
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel(null)}
+                  aria-label="Cerrar controles"
+                  className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 flex items-center justify-center transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                {/* Computador */}
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-semibold tracking-widest uppercase text-sky-400">
+                    Computador
+                  </h3>
+                  <dl className="space-y-2 text-xs">
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Moverse</dt>
+                      <dd className="text-slate-100 font-medium text-right">WASD</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Correr / Agacharse</dt>
+                      <dd className="text-slate-100 font-medium text-right">Shift / C</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Mirar</dt>
+                      <dd className="text-slate-100 font-medium text-right">Mouse</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Haz intenso (aturdir)</dt>
+                      <dd className="text-slate-100 font-medium text-right">Clic izq. / F</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Linterna on/off</dt>
+                      <dd className="text-slate-100 font-medium text-right">L / T</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Golpear con bate</dt>
+                      <dd className="text-slate-100 font-medium text-right">Clic der. / Espacio</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Pedir distracción</dt>
+                      <dd className="text-slate-100 font-medium text-right">E</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-400">Pausa</dt>
+                      <dd className="text-slate-100 font-medium text-right">Esc</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* Celular */}
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-semibold tracking-widest uppercase text-red-400">
+                    Celular
+                  </h3>
+                  <dl className="space-y-2 text-xs">
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Moverse</dt>
+                      <dd className="text-slate-100 font-medium text-right">Joystick izquierdo</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Correr</dt>
+                      <dd className="text-slate-100 font-medium text-right">Borde del joystick</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Girar cámara</dt>
+                      <dd className="text-slate-100 font-medium text-right">Arrastrar derecha</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Haz intenso</dt>
+                      <dd className="text-slate-100 font-medium text-right">Mantener botón Haz</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Linterna / Agacharse</dt>
+                      <dd className="text-slate-100 font-medium text-right">Botones táctiles</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-400">Bate / Distraer</dt>
+                      <dd className="text-slate-100 font-medium text-right">Botones táctiles</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Confirmation dialog before overwriting a saved checkpoint */}
         {confirmResetOpen && (
-          <div className="fixed inset-0 z-40 bg-[#04070f]/86 flex items-center justify-center p-5">
-            <div className="w-full max-w-sm bg-[#080f1e] border border-slate-700/80 rounded-xl p-6 space-y-5">
+          <div
+            className="pointer-events-auto fixed inset-0 z-40 bg-[#04070f]/86 flex items-center justify-center p-5"
+            onClick={() => setConfirmResetOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#080f1e] border border-slate-700/80 rounded-xl p-6 space-y-5"
+            >
               <div className="space-y-1.5">
                 <p className="text-xs font-semibold tracking-wider text-red-400">
                   PARTIDA GUARDADA
@@ -170,8 +505,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   ¿Reiniciar historia?
                 </h2>
                 <p className="text-sm text-slate-300 leading-relaxed">
-                  Tienes un punto de control guardado. Si empiezas desde el Nivel 1 se borrará tu
-                  progreso actual.
+                  Tienes un punto de control guardado en {savedCheckpointLabel}. Si empiezas una
+                  nueva historia se borrará tu progreso actual.
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row gap-2.5">

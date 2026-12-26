@@ -1,6 +1,6 @@
 {
   "name": "Umbral 84",
-  "description": "Prototipo de videojuego de terror 3D ochentero mobile-first en Three.js con intro cinematográfica en piscina, bosque invertido, linterna aturdidora, aliado IA y sintetizadores procedurales.",
+  "description": "Videojuego de terror 3D ambientado en Valdeluna, 1984. Explora la piscina nocturna y el Bosque Invertido con linterna, aliado IA y sintetizadores procedurales.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

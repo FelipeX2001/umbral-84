@@ -61,7 +61,7 @@ const INITIAL_HUD: GameHudState = {
 };
 
 interface ModelLoadState {
-  status: 'loading' | 'ready' | 'error';
+  status: 'loading_models' | 'warming_shaders' | 'ready' | 'error';
   loaded: number;
   total: number;
   errorMessage: string;
@@ -73,7 +73,7 @@ export default function App() {
   const [library, setLibrary] = useState<CharacterLibrary | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadState, setLoadState] = useState<ModelLoadState>({
-    status: 'loading',
+    status: 'loading_models',
     loaded: 0,
     total: 7,
     errorMessage: '',
@@ -87,7 +87,7 @@ export default function App() {
     let loadedLibrary: CharacterLibrary | null = null;
 
     setLoadState({
-      status: 'loading',
+      status: 'loading_models',
       loaded: 0,
       total: 7,
       errorMessage: '',
@@ -97,7 +97,7 @@ export default function App() {
       if (cancelled) return;
       setLoadState((prev) => ({
         ...prev,
-        status: 'loading',
+        status: 'loading_models',
         loaded: info.loaded,
         total: info.total,
       }));
@@ -111,7 +111,7 @@ export default function App() {
         setLibrary(lib);
         setLoadState((prev) => ({
           ...prev,
-          status: 'ready',
+          status: 'warming_shaders',
           loaded: prev.total,
         }));
       })
@@ -136,24 +136,48 @@ export default function App() {
     };
   }, [loadAttempt]);
 
-  // 2. Construct GameEngine once all 7 models are preloaded
+  // 2. Construct GameEngine once all 7 models are preloaded, then pre-warm all 4 scenes' shaders
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount || !library) return;
 
+    let cancelled = false;
     const engine = new GameEngine(mount, library, (nextHud) => {
       setHud(nextHud);
     });
     engineRef.current = engine;
 
+    engine
+      .warmUpShaders()
+      .catch(() => {
+        // Non-fatal fallback
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setLoadState((prev) =>
+          prev.status === 'error'
+            ? prev
+            : {
+                ...prev,
+                status: 'ready',
+              },
+        );
+      });
+
     return () => {
+      cancelled = true;
       engine.dispose();
       engineRef.current = null;
     };
   }, [library]);
 
   const showTouchControls = touchOverride ?? hud.isTouchDevice;
-  const loadPct = loadState.total > 0 ? Math.min(1, loadState.loaded / loadState.total) : 0;
+  const loadPct =
+    loadState.status === 'warming_shaders'
+      ? 0.96
+      : loadState.total > 0
+        ? Math.min(0.88, (loadState.loaded / loadState.total) * 0.88)
+        : 0;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#050811]">
@@ -163,33 +187,40 @@ export default function App() {
       {/* Atmospheric horror vignette */}
       <div className="fixed inset-0 pointer-events-none z-10 horror-vignette" />
 
-      {/* Preload Screen / Error Retry Overlay (before GameEngine initializes) */}
+      {/* Frameless Preload Screen matching Title typography & water reflection */}
       {loadState.status !== 'ready' && (
-        <div className="fixed inset-0 z-40 bg-[#04070f] flex items-center justify-center p-6">
-          <div className="w-full max-w-sm bg-[#070d1b] border border-slate-800/90 rounded-xl p-6 space-y-5 text-center">
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold tracking-widest text-red-400">
-                VALDELUNA · 1984
-              </p>
-              <h1 className="font-display text-4xl font-bold tracking-tight text-slate-50">
+        <div className="fixed inset-0 z-40 bg-[#040812] flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-full max-w-md flex flex-col items-center">
+            <div className="relative select-none">
+              <h1 className="font-display text-7xl sm:text-8xl font-bold tracking-tight leading-[0.84] text-slate-50 title-text-shadow">
                 UMBRAL 84
               </h1>
+              <div
+                aria-hidden="true"
+                className="overflow-hidden h-9 sm:h-11 -mt-0.5 pointer-events-none select-none"
+              >
+                <span className="block font-display text-7xl sm:text-8xl font-bold tracking-tight leading-[0.84] title-water-reflection">
+                  UMBRAL 84
+                </span>
+              </div>
             </div>
 
-            {loadState.status === 'loading' ? (
-              <div className="space-y-3">
-                <p className="text-xs text-slate-300">
-                  Cargando modelos 3D ({loadState.loaded}/{loadState.total})...
-                </p>
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            {loadState.status !== 'error' ? (
+              <div className="mt-7 w-full max-w-xs space-y-3">
+                <div className="w-full h-[2px] bg-slate-800/90 overflow-hidden">
                   <div
-                    className="h-full bg-sky-400 transition-transform duration-200 origin-left"
+                    className="h-full bg-red-500 transition-transform duration-300 origin-left"
                     style={{ transform: `scaleX(${loadPct})` }}
                   />
                 </div>
+                <p className="text-xs tracking-wide text-slate-400">
+                  {loadState.status === 'warming_shaders'
+                    ? 'Preparando escenas...'
+                    : `Cargando personajes (${loadState.loaded}/${loadState.total})...`}
+                </p>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="mt-7 w-full max-w-xs space-y-4">
                 <p className="text-sm text-red-300 leading-relaxed">
                   {loadState.errorMessage}
                 </p>

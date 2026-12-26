@@ -23,7 +23,7 @@ import {
   getAllyCatId,
   getCatProfile,
 } from './characters';
-import { CinematicPlayer, easeOutCubic } from './cinematics/cinematicPlayer';
+import { CinematicPlayer, easeInOutCubic, easeOutCubic } from './cinematics/cinematicPlayer';
 import {
   createIntroShots,
   IntroCinematicContext,
@@ -35,6 +35,7 @@ import { Level1PoolScene } from './levels/level1Pool';
 import { Level2ForestScene } from './levels/level2Forest';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { forestGroundHeightAt, hasLineOfSight, resolveForestMovement } from './levels/terrain';
+import { TitleScene } from './scenes/titleScene';
 import { clearCheckpointProgress, loadProgress, saveProgress } from './storage';
 import { GameHudState, GameScreen, InputState, LevelId, SubtitleCue } from './types';
 
@@ -92,9 +93,14 @@ export class GameEngine {
   private flashlightTarget: THREE.Object3D;
   private flashlightBeamCone: THREE.Mesh;
 
-  // Level scenes & 3D character selector showcase (staged on the south pool deck)
+  // Reusable scene background & fog (zero per-mode allocations)
+  private readonly sceneBgColor = new THREE.Color(0x050912);
+  private readonly sceneFog = new THREE.FogExp2(0x050912, 0.036);
+
+  // Level scenes, 3D cover scene & 3D character selector showcase (staged on the south pool deck)
   private level1Scene: Level1PoolScene;
   private level2Scene: Level2ForestScene;
+  private titleScene: TitleScene;
   private characterSelectGroup = new THREE.Group();
   private showcaseCats: ShowcaseCatEntry[] = [];
   private selectPickTargets: THREE.Object3D[] = [];
@@ -107,6 +113,21 @@ export class GameEngine {
   private selectCamZ = 12.6;
   private selectLookX = 0;
   private selectedDragYaw = 0;
+
+  // Smooth camera glide from Title diving board -> Character Select south deck
+  private titleToSelectActive = false;
+  private titleToSelectElapsed = 0;
+  private readonly titleToSelectDuration = 0.95;
+  private readonly glideStartPos = new THREE.Vector3();
+  private readonly glideStartLook = new THREE.Vector3();
+  private readonly glideEndPos = new THREE.Vector3();
+  private readonly glideEndLook = new THREE.Vector3();
+  private readonly glideMidPos = new THREE.Vector3();
+  private readonly glideCurPos = new THREE.Vector3();
+  private readonly glideCurLook = new THREE.Vector3();
+  private glideStartFov = 52;
+  private glideStartOffsetX = 0;
+  private glideStartOffsetY = 0;
 
   // Character select pointer drag state
   private selectPointerActive = false;
@@ -203,6 +224,7 @@ export class GameEngine {
 
   // Loop & lifecycle
   private disposed = false;
+  private isWarmingShaders = false;
   private frameId = 0;
   private lastTimestamp = 0;
   private elapsed = 0;
@@ -274,8 +296,8 @@ export class GameEngine {
 
     // 2. Scene, Camera, RoomEnvironment IBL
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x050912);
-    this.scene.fog = new THREE.FogExp2(0x050912, 0.036);
+    this.scene.background = this.sceneBgColor;
+    this.scene.fog = this.sceneFog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -309,16 +331,23 @@ export class GameEngine {
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
-    // 5. Build Level 1, Level 2 & Pool-Deck 3D Character Select Showcase
+    // 5. Build Level 1, Level 2, 3D Title Scene & Pool-Deck 3D Character Select Showcase
     this.level1Scene = new Level1PoolScene(
       this.textures,
       this.library,
       this.selectedCatId,
     );
     this.level2Scene = new Level2ForestScene(this.textures);
+    this.titleScene = new TitleScene(
+      this.library,
+      this.textures.contactShadow,
+      this.selectedCatId,
+      this.isSoftwareGl,
+    );
     this.buildCharacterSelectScene();
     this.scene.add(this.level1Scene.group);
     this.scene.add(this.level2Scene.group);
+    this.scene.add(this.titleScene.group);
     this.scene.add(this.characterSelectGroup);
 
     // 6. Player character (chosen cat) + Flashlight Spotlight + volumetric cone
@@ -404,20 +433,110 @@ export class GameEngine {
     };
     this.introPlayer = new CinematicPlayer(createIntroShots());
 
-    // Show Level 1 atmospheric pool behind the title screen
-    this.setActiveSceneVisibility('level1_pool');
+    // Show 3D cover scene (diving board cat + demon water reflection) on launch
     this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
-
-    // Pre-warm shaders on GPU
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
+    this.setActiveSceneVisibility('title');
+    this.titleScene.update(
+      0.016,
+      this.level1Scene,
+      this.camera,
+      this.audio,
+      width,
+      height,
+      this.reducedMotion,
+    );
 
     this.bindEvents();
     this.emitHud();
 
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame();
+  }
+
+  /**
+   * Pre-warms GPU shaders asynchronously during the loading screen for all 4 scenes
+   * (portada, selección, intro, bosque) with their lights visible so there are zero first-frame hitches.
+   */
+  public async warmUpShaders(): Promise<void> {
+    if (this.disposed || this.isSoftwareGl) return;
+
+    const compileFn =
+      typeof this.renderer.compileAsync === 'function'
+        ? (s: THREE.Scene, c: THREE.Camera) => this.renderer.compileAsync(s, c)
+        : (s: THREE.Scene, c: THREE.Camera) => {
+            this.renderer.compile(s, c);
+            return Promise.resolve();
+          };
+
+    this.isWarmingShaders = true;
+    try {
+      // 1. Portada (titleScene + level1Scene lights)
+      this.setActiveSceneVisibility('title');
+      this.titleScene.update(
+        0.016,
+        this.level1Scene,
+        this.camera,
+        this.audio,
+        this.container.clientWidth || window.innerWidth,
+        this.container.clientHeight || window.innerHeight,
+        this.reducedMotion,
+      );
+      await compileFn(this.scene, this.camera);
+      if (this.disposed) return;
+
+      // 2. Selección (characterSelectGroup + pool backdrop + showcase lights)
+      this.titleScene.leave(this.level1Scene, this.camera);
+      this.setActiveSceneVisibility('character_select');
+      this.selectBeamCone.visible = true;
+      this.camera.position.set(0, 1.06, 12.48);
+      this.camera.lookAt(0, 0.46, 9.25);
+      await compileFn(this.scene, this.camera);
+      if (this.disposed) return;
+
+      // 3. Intro (pool surface + underwater abyss cast)
+      this.setIntroSceneMode('pool');
+      this.level1Scene.setCastVisible(true);
+      this.level1Scene.setAllLamps(7.5, 2.6);
+      this.level1Scene.setUnderwaterLight(5.5);
+      this.level1Scene.setEmergencyLight(4.8, 3.2);
+      this.camera.position.set(6, 2.5, 5);
+      this.camera.lookAt(0, 0, 0);
+      await compileFn(this.scene, this.camera);
+      if (this.disposed) return;
+
+      // 4. Bosque (level2Scene + lair roots + enemies + ally + active flashlight & cone)
+      this.setActiveSceneVisibility('level2_forest');
+      this.level2Scene.setLairRootsState(true, 0, 1);
+      for (const enemy of this.enemies) {
+        enemy.rig.root.visible = true;
+      }
+      this.flashlight.intensity = 24;
+      this.flashlightBeamCone.visible = true;
+      this.camera.position.copy(this.cameraCurrentPos);
+      this.camera.lookAt(this.cameraLookAtCurrent);
+      await compileFn(this.scene, this.camera);
+      if (this.disposed) return;
+    } catch {
+      // Non-fatal fallback if compileAsync is interrupted on context loss
+    } finally {
+      this.isWarmingShaders = false;
+      if (!this.disposed) {
+        this.level2Scene.setLairRootsState(false, 0, 0);
+        this.selectBeamCone.visible = false;
+        this.setActiveSceneVisibility('title');
+        const w = this.container.clientWidth || window.innerWidth;
+        const h = this.container.clientHeight || window.innerHeight;
+        this.titleScene.update(
+          0.016,
+          this.level1Scene,
+          this.camera,
+          this.audio,
+          w,
+          h,
+          this.reducedMotion,
+        );
+      }
+    }
   }
 
   private buildCharacterSelectScene(): void {
@@ -576,6 +695,8 @@ export class GameEngine {
   }
 
   private setIntroSceneMode(mode: IntroSceneMode): void {
+    this.titleToSelectActive = false;
+    this.titleScene.leave(this.level1Scene, this.camera);
     this.characterSelectGroup.visible = false;
     this.setCameraFov(62);
 
@@ -584,8 +705,9 @@ export class GameEngine {
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
       const mood = LEVEL_BLUEPRINTS.level1_pool.environmentMood;
-      this.scene.background = new THREE.Color(mood.skyColor);
-      this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
+      this.sceneBgColor.setHex(mood.skyColor);
+      this.sceneFog.color.setHex(mood.fogColor);
+      this.sceneFog.density = mood.fogDensity;
       this.hemiLight.color.setHex(mood.hemiSkyColor);
       this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
       this.hemiLight.intensity = 0.65;
@@ -595,8 +717,9 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
-      this.scene.background = new THREE.Color(0x02121f);
-      this.scene.fog = new THREE.FogExp2(0x031829, 0.19);
+      this.sceneBgColor.setHex(0x02121f);
+      this.sceneFog.color.setHex(0x031829);
+      this.sceneFog.density = 0.19;
       this.hemiLight.color.setHex(0x0e4d6c);
       this.hemiLight.groundColor.setHex(0x010409);
       this.hemiLight.intensity = 0.55;
@@ -607,8 +730,9 @@ export class GameEngine {
       this.level1Scene.group.visible = false;
       this.level2Scene.group.visible = true;
       const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
-      this.scene.background = new THREE.Color(mood.skyColor);
-      this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
+      this.sceneBgColor.setHex(mood.skyColor);
+      this.sceneFog.color.setHex(mood.fogColor);
+      this.sceneFog.density = mood.fogDensity;
       this.hemiLight.color.setHex(mood.hemiSkyColor);
       this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
       this.hemiLight.intensity = 0.65;
@@ -617,23 +741,54 @@ export class GameEngine {
     }
   }
 
-  private setActiveSceneVisibility(target: LevelId | 'character_select'): void {
+  private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
+    if (target === 'title') {
+      this.titleToSelectActive = false;
+      this.characterSelectGroup.visible = false;
+      this.levelId = 'level1_pool';
+      this.level1Scene.group.visible = true;
+      this.level2Scene.group.visible = false;
+      this.titleScene.setCharacter(this.selectedCatId);
+      this.titleScene.enter(this.level1Scene, this.reducedMotion);
+
+      this.sceneBgColor.setHex(0x050a14);
+      this.sceneFog.color.setHex(0x060d1a);
+      this.sceneFog.density = 0.029;
+      this.hemiLight.color.setHex(0x284b78);
+      this.hemiLight.groundColor.setHex(0x050912);
+      this.hemiLight.intensity = 0.62;
+      this.moonLight.color.setHex(0x90bce8);
+      this.moonLight.intensity = 0.72;
+      this.moonLight.position.set(10, 20, -16);
+      this.moonLight.target.position.set(0, 0, -7);
+      return;
+    }
+
+    if (!this.titleToSelectActive) {
+      this.titleScene.leave(this.level1Scene, this.camera);
+    }
     this.characterSelectGroup.visible = target === 'character_select';
 
     if (target === 'character_select') {
       // Use the Level 1 pool scene as the backdrop with swimmer & demon hidden
       this.level1Scene.group.visible = true;
-      this.level1Scene.reset();
+      if (!this.titleToSelectActive) {
+        this.level1Scene.reset();
+      }
       this.level1Scene.setCastVisible(false);
       this.level1Scene.setAllLamps(4.4, 2.0);
+      this.level1Scene.setUnderwaterLightPosition(0, -1.4, -2);
       this.level1Scene.setUnderwaterLight(4.4);
       this.level1Scene.setEmergencyLight(0.18, 0.25);
       this.level1Scene.setWaterDarkness(0.2);
 
       this.level2Scene.group.visible = false;
-      this.setCameraFov(54);
-      this.scene.background = new THREE.Color(0x050b16);
-      this.scene.fog = new THREE.FogExp2(0x060d1b, 0.028);
+      if (!this.titleToSelectActive) {
+        this.setCameraFov(54);
+      }
+      this.sceneBgColor.setHex(0x050b16);
+      this.sceneFog.color.setHex(0x060d1b);
+      this.sceneFog.density = 0.028;
       this.hemiLight.color.setHex(0x284770);
       this.hemiLight.groundColor.setHex(0x060a14);
       this.hemiLight.intensity = 0.52;
@@ -644,6 +799,7 @@ export class GameEngine {
       return;
     }
 
+    this.titleToSelectActive = false;
     this.setCameraFov(62);
     this.levelId = target;
     this.level1Scene.group.visible = target === 'level1_pool';
@@ -653,8 +809,9 @@ export class GameEngine {
     this.level2Scene.group.visible = target === 'level2_forest';
 
     const mood = LEVEL_BLUEPRINTS[target].environmentMood;
-    this.scene.background = new THREE.Color(mood.skyColor);
-    this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
+    this.sceneBgColor.setHex(mood.skyColor);
+    this.sceneFog.color.setHex(mood.fogColor);
+    this.sceneFog.density = mood.fogDensity;
     this.hemiLight.color.setHex(mood.hemiSkyColor);
     this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
     this.hemiLight.intensity = 0.65;
@@ -802,6 +959,7 @@ export class GameEngine {
   // --- Public UI Controls ---
 
   public openCharacterSelect(): void {
+    const comingFromTitle = this.screen === 'title';
     this.audio.unlock();
     this.audio.setUnderwaterFilter(false);
     this.audio.setMode('title');
@@ -809,16 +967,40 @@ export class GameEngine {
     this.cinematicFade = 0;
     this.selectedDragYaw = 0;
 
-    // Snap camera framing to selected cat on entry
+    // Target camera framing on south pool deck for selected cat
     const entry =
       this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
+    const aspect = this.camera.aspect || 1.6;
+    const isPortrait = aspect < 0.85;
+    const targetCamX = entry && isPortrait ? entry.baseX : 0;
+    const targetLookX = entry && isPortrait ? entry.baseX : 0;
+    const targetCamZ = entry && isPortrait ? entry.baseZ + 3.08 : 12.48;
+    const targetCamY = isPortrait ? 1.08 : 1.06;
+    const targetLookY = isPortrait ? 0.44 : 0.46;
+
     if (entry) {
-      const aspect = this.camera.aspect || 1.6;
-      const isPortrait = aspect < 0.85;
-      this.selectCamX = isPortrait ? entry.baseX : 0;
-      this.selectLookX = isPortrait ? entry.baseX : 0;
-      this.selectCamZ = isPortrait ? entry.baseZ + 3.08 : 12.48;
+      this.selectCamX = targetCamX;
+      this.selectLookX = targetLookX;
+      this.selectCamZ = targetCamZ;
       this.selectHaloMat.color.copy(entry.accentColor);
+    }
+
+    if (comingFromTitle && !this.reducedMotion) {
+      // Smooth continuous camera glide from diving-board cover to south-deck character selector
+      const snap = this.titleScene.getCameraSnapshot();
+      this.glideStartPos.copy(snap.position);
+      this.glideStartLook.copy(snap.lookAt);
+      this.glideEndPos.set(targetCamX, targetCamY, targetCamZ);
+      this.glideEndLook.set(targetLookX, targetLookY, 9.25);
+      // Sweeping arc across the east side of the pool so we never clip through water or characters
+      this.glideMidPos.set(5.4, 2.35, 6.2);
+      this.glideStartFov = snap.fov;
+      this.glideStartOffsetX = snap.viewOffsetXRatio;
+      this.glideStartOffsetY = snap.viewOffsetYRatio;
+      this.titleToSelectElapsed = 0;
+      this.titleToSelectActive = true;
+    } else {
+      this.titleToSelectActive = false;
     }
 
     this.setActiveSceneVisibility('character_select');
@@ -989,7 +1171,12 @@ export class GameEngine {
   public returnToTitle(): void {
     this.clearInputs();
     this.exitPointerLockSafely();
+    this.titleToSelectActive = false;
     this.cinematicFade = 0;
+    this.dangerLevel = 0;
+    this.damageFlash = 0;
+    this.subtitle = null;
+    this.subtitleTimer = 0;
     this.audio.setSilence(false);
     this.audio.setUnderwaterFilter(false);
     this.level2Scene.setLairRootsState(false, 0, 0);
@@ -1000,9 +1187,19 @@ export class GameEngine {
     for (const enemy of this.enemies) {
       enemy.rig.root.visible = true;
     }
-    this.level1Scene.reset();
-    this.level1Scene.setCastVisible(true);
-    this.setActiveSceneVisibility('level1_pool');
+    this.camera.clearViewOffset();
+    this.setActiveSceneVisibility('title');
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.titleScene.update(
+      0.016,
+      this.level1Scene,
+      this.camera,
+      this.audio,
+      w,
+      h,
+      this.reducedMotion,
+    );
     this.screen = 'title';
     this.audio.setMode('title');
     this.emitHud();
@@ -1075,6 +1272,9 @@ export class GameEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / Math.max(1, h);
+    if (this.screen !== 'title' && !this.titleToSelectActive) {
+      this.camera.clearViewOffset();
+    }
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
   };
@@ -1211,6 +1411,15 @@ export class GameEngine {
   };
 
   private readonly onCanvasPointerMove = (e: PointerEvent) => {
+    if (this.screen === 'title') {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const nx = (e.clientX / w) * 2 - 1;
+      const ny = (e.clientY / h) * 2 - 1;
+      this.titleScene.setPointerNormalized(nx, ny);
+      return;
+    }
+
     if (this.screen !== 'character_select' || !this.selectPointerActive) return;
     if (e.pointerId !== this.selectPointerId) return;
 
@@ -1406,8 +1615,53 @@ export class GameEngine {
     this.selectLookX += (desiredLookX - this.selectLookX) * camSmooth;
     this.selectCamZ += (desiredCamZ - this.selectCamZ) * camSmooth;
 
-    this.camera.position.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
-    this.camera.lookAt(this.selectLookX, desiredLookY, 9.25);
+    if (this.titleToSelectActive) {
+      this.titleToSelectElapsed += dt;
+      const rawP = Math.min(1, this.titleToSelectElapsed / this.titleToSelectDuration);
+      const p = easeInOutCubic(rawP);
+
+      // Hide diving-board cat cleanly once the camera swings away from the board
+      if (rawP >= 0.45 && this.titleScene.group.visible) {
+        this.titleScene.group.visible = false;
+      }
+
+      // Smoothly restore pool water opacity from cover (0.5) to selector (0.82)
+      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.5, 0.82, p));
+
+      // Quadratic Bezier glide from diving-board vantage -> mid-pool arc -> south pool deck
+      this.glideEndPos.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
+      this.glideEndLook.set(this.selectLookX, desiredLookY, 9.25);
+
+      const inv = 1 - p;
+      this.glideCurPos.set(
+        inv * inv * this.glideStartPos.x + 2 * inv * p * this.glideMidPos.x + p * p * this.glideEndPos.x,
+        inv * inv * this.glideStartPos.y + 2 * inv * p * this.glideMidPos.y + p * p * this.glideEndPos.y,
+        inv * inv * this.glideStartPos.z + 2 * inv * p * this.glideMidPos.z + p * p * this.glideEndPos.z,
+      );
+      this.glideCurLook.lerpVectors(this.glideStartLook, this.glideEndLook, p);
+
+      const fov = THREE.MathUtils.lerp(this.glideStartFov, 54, p);
+      this.camera.fov = fov;
+
+      const ox = THREE.MathUtils.lerp(this.glideStartOffsetX, 0, p);
+      const oy = THREE.MathUtils.lerp(this.glideStartOffsetY, 0, p);
+      if (rawP >= 1) {
+        this.titleToSelectActive = false;
+        this.titleScene.leave(this.level1Scene, this.camera);
+        this.setCameraFov(54);
+        this.camera.position.copy(this.glideEndPos);
+        this.camera.lookAt(this.glideEndLook);
+      } else {
+        const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+        const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+        this.camera.setViewOffset(w, h, w * ox, h * oy, w, h);
+        this.camera.position.copy(this.glideCurPos);
+        this.camera.lookAt(this.glideCurLook);
+      }
+    } else {
+      this.camera.position.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
+      this.camera.lookAt(this.selectLookX, desiredLookY, 9.25);
+    }
 
     for (let i = 0; i < this.showcaseCats.length; i++) {
       const entry = this.showcaseCats[i];
@@ -1575,16 +1829,18 @@ export class GameEngine {
     this.elapsed += dt;
 
     if (this.screen === 'title') {
-      // Atmospheric slow camera orbit around the night pool on title screen
-      this.level1Scene.updateWater(this.elapsed, 0.7);
-      const angle = this.elapsed * (this.reducedMotion ? 0.04 : 0.14);
-      this.camera.position.set(
-        Math.sin(angle) * 11.5,
-        4.2 + Math.sin(this.elapsed * 0.4) * 0.35,
-        Math.cos(angle) * 11.5,
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.titleScene.update(
+        dt,
+        this.level1Scene,
+        this.camera,
+        this.audio,
+        w,
+        h,
+        this.reducedMotion,
       );
-      this.camera.lookAt(0, 0.3, -1);
-      this.audio.updateAmbience(dt, 0.15);
+      this.audio.updateAmbience(dt, 0.14);
       return;
     }
 
@@ -2335,8 +2591,10 @@ export class GameEngine {
     const dt = Math.min(0.08, Math.max(0.001, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
 
-    this.updateFrame(dt);
-    this.renderer.render(this.scene, this.camera);
+    if (!this.isWarmingShaders) {
+      this.updateFrame(dt);
+      this.renderer.render(this.scene, this.camera);
+    }
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.08) {

@@ -28,7 +28,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     id: 'level2_forest',
     order: 2,
     title: 'Capítulo 2 · Bosque Invertido',
-    subtitle: 'Prototipo jugable',
+    subtitle: 'Jugable',
     implemented: true,
     description:
       'Tras escapar de la guarida en el Umbral, cruza el sendero entre la niebla con la linterna, evita a las criaturas y alcanza la grieta hacia el pueblo.',

@@ -42,6 +42,8 @@ const _camGoalLook = new THREE.Vector3();
 const _shot6EndCamPos = new THREE.Vector3();
 const _shot6EndCamLook = new THREE.Vector3();
 const _curLook = new THREE.Vector3();
+const _shot6BeamDir = new THREE.Vector3();
+const _gameplayBeamDir = new THREE.Vector3();
 
 function aimSharedFlashlight(
   ctx: IntroCinematicContext,
@@ -50,6 +52,11 @@ function aimSharedFlashlight(
   intensity: number,
   angle: number,
   beamOpacity: number,
+  distance = 28,
+  coneScaleX = 1,
+  coneScaleY = 1,
+  coneScaleZ = 1,
+  dirOverride?: THREE.Vector3,
 ): void {
   holderRig.root.updateMatrixWorld(true);
   if (holderRig.flashlightTip) {
@@ -59,22 +66,28 @@ function aimSharedFlashlight(
     _tipWorld.y += holderRig.height * 0.65;
   }
 
-  _beamDir.subVectors(targetWorld, _tipWorld);
-  if (_beamDir.lengthSq() < 0.0001) {
-    _beamDir.set(0, 0, -1);
+  if (dirOverride) {
+    _beamDir.copy(dirOverride).normalize();
   } else {
-    _beamDir.normalize();
+    _beamDir.subVectors(targetWorld, _tipWorld);
+    if (_beamDir.lengthSq() < 0.0001) {
+      _beamDir.set(0, 0, -1);
+    } else {
+      _beamDir.normalize();
+    }
   }
 
+  ctx.flashlight.color.setHex(0xdbeafe);
   ctx.flashlight.position.copy(_tipWorld);
   ctx.flashlightTarget.position.copy(_tipWorld).addScaledVector(_beamDir, 12);
   ctx.flashlight.intensity = intensity;
   ctx.flashlight.angle = angle;
-  ctx.flashlight.distance = 28;
+  ctx.flashlight.distance = distance;
 
   ctx.flashlightBeamCone.visible = intensity > 0.5 && beamOpacity > 0.005;
   ctx.flashlightBeamCone.position.copy(_tipWorld);
   ctx.flashlightBeamCone.lookAt(ctx.flashlightTarget.position);
+  ctx.flashlightBeamCone.scale.set(coneScaleX, coneScaleY, coneScaleZ);
   (ctx.flashlightBeamCone.material as THREE.MeshBasicMaterial).opacity = beamOpacity;
 }
 
@@ -313,8 +326,14 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           rest.tail.rotation.z,
         );
 
-        // Keep demon safely hidden below y = -0.9
-        ctx.level1.hideDemonInAbyss(-2.18, -1.6);
+        // Keep demon safely hidden below y = -0.9; once water is black, hide pool floor & stand demon upright
+        if (darkAmount >= 0.96) {
+          ctx.level1.setPoolFloorVisible(false);
+          ctx.level1.positionDemonUprightSubmerged(-3.45, -1.25);
+        } else {
+          ctx.level1.setPoolFloorVisible(true);
+          ctx.level1.hideDemonInAbyss(-2.18, -1.6);
+        }
         ctx.level1.setDemonGlow(0);
 
         // Slow push-in across darkening pool
@@ -338,10 +357,11 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.setSceneMode('underwater');
         ctx.audio.setUnderwaterFilter(true);
         ctx.level1.setAllLamps(0, 0.04);
-        ctx.level1.setWaterDarkness(0.96);
+        ctx.level1.setWaterDarkness(1.0);
+        ctx.level1.setPoolFloorVisible(false);
         ctx.level1.setUnderwaterLight(1.15);
         ctx.level1.setEmergencyLight(4.8, 3.2);
-        ctx.level1.hideDemonInAbyss(-2.18, -1.25);
+        ctx.level1.positionDemonUprightSubmerged(-3.45, -1.25);
         ctx.level1.setDemonGlow(0);
         ctx.setDanger(0.75);
       },
@@ -368,23 +388,23 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         rig.leftArm.rotation.x = rest.leftArm.rotation.x - 0.4 + Math.sin(globalTime * 5.5) * 0.28;
         rig.rightArm.rotation.x = rest.rightArm.rotation.x - 0.4 - Math.sin(globalTime * 5.5) * 0.28;
 
-        // Demon remains tilted in the black abyss strictly below y = -0.9 while its eyes ignite
-        const demonY = THREE.MathUtils.lerp(-2.18, -1.96, easeInOutCubic(p));
-        ctx.level1.hideDemonInAbyss(demonY, -1.25);
+        // Demon stands upright facing +Z in the black abyss (max Y stays strictly below -0.9)
+        const demonY = THREE.MathUtils.lerp(-3.45, -3.36, easeInOutCubic(p));
+        ctx.level1.positionDemonUprightSubmerged(demonY, -1.25);
         const eyeGlow = smoothstep(0.95, 3.2, t) * 4.4;
         ctx.level1.setDemonGlow(eyeGlow);
 
-        // Underwater camera looks up at silhouetted paws, then tilts down to the glowing eyes below
+        // Underwater camera looks up at silhouetted paws, then tilts down to meet the upright demon's eyes
         ctx.camera.position.set(
-          THREE.MathUtils.lerp(1.45, 0.65, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(-1.58, -1.22, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(2.45, 1.95, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(1.45, 0.55, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(-1.58, -1.32, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(2.45, 2.05, easeInOutCubic(p)),
         );
         const lookTilt = smoothstep(1.35, 3.35, t);
         _curLook.set(
           0,
-          THREE.MathUtils.lerp(-0.22, -1.78, lookTilt),
-          THREE.MathUtils.lerp(0.55, -1.05, lookTilt),
+          THREE.MathUtils.lerp(-0.22, -1.48, lookTilt),
+          THREE.MathUtils.lerp(0.55, -1.25, lookTilt),
         );
         ctx.camera.lookAt(_curLook);
       },
@@ -402,7 +422,9 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.audio.setUnderwaterFilter(false);
         ctx.level1.setAllLamps(0, 0.04);
         ctx.level1.setWaterDarkness(1.0);
+        ctx.level1.setPoolFloorVisible(false);
         ctx.level1.setUnderwaterLight(0.15);
+        ctx.level1.positionDemonUprightSubmerged(-3.36, -1.25);
         ctx.level1.setDemonGlow(4.2);
         ctx.setDanger(1.0);
       },
@@ -446,7 +468,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         const cRest = demon.rest;
 
         if (t < 2.75) {
-          // Demon surges upright with open jaw; protagonist swims desperately toward east ladder
+          // Demon surges upright directly from its Shot 3 position (0, -3.36, -1.25)
           const u = t / 2.75;
           const rise = easeOutCubic(Math.min(1, u * 1.15));
 
@@ -457,14 +479,14 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           ctx.level1.swimContainer.position.set(px, ctx.level1.waterSurfaceY - 0.14, pz);
           animateHorizontalSwim(rig, globalTime, 7.6);
 
-          // Demon rises upright behind and closes in toward protagonist
           const dx = THREE.MathUtils.lerp(0.0, 2.15, easeInOutCubic(u));
-          const dz = THREE.MathUtils.lerp(-1.1, 1.28, easeInOutCubic(u));
-          const dy = THREE.MathUtils.lerp(-1.95, -0.25, rise);
+          const dz = THREE.MathUtils.lerp(-1.25, 1.28, easeInOutCubic(u));
+          const dy = THREE.MathUtils.lerp(-3.36, -0.25, rise);
           demon.root.position.set(dx, dy, dz);
+          const chaseYaw = Math.atan2(px - dx, pz - dz);
           demon.root.rotation.set(
-            THREE.MathUtils.lerp(-Math.PI * 0.48, 0.06, rise),
-            Math.atan2(px - dx, pz - dz),
+            THREE.MathUtils.lerp(0, 0.06, rise),
+            THREE.MathUtils.lerp(0, chaseYaw, easeInOutCubic(u)),
             0,
           );
           demon.jaw.rotation.x = cRest.jaw.rotation.x + 0.68 * rise;
@@ -908,6 +930,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.level2.updateSporesOnly(dt, globalTime, ctx.playerStart);
 
         const playerRig = ctx.getPlayerRig();
+        const aimPitch = THREE.MathUtils.lerp(0.12, 0.24, p);
         animateCatRig(playerRig, {
           dt,
           elapsed: lairElapsed,
@@ -920,7 +943,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           flashlightOn: true,
           flashlightFocused: false,
           aimTwistYaw: 0,
-          aimPitch: 0.24,
+          aimPitch,
         });
         animateCatRig(ctx.ally.rig, {
           dt,
@@ -935,8 +958,42 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           flashlightFocused: false,
         });
 
+        // Smoothly transition flashlight from Shot 6 values to exact gameplay frame-1 values
+        playerRig.root.updateMatrixWorld(true);
+        if (playerRig.flashlightTip) {
+          playerRig.flashlightTip.getWorldPosition(_tipWorld);
+        } else {
+          _tipWorld.copy(playerRig.root.position);
+          _tipWorld.y += playerRig.height * 0.65;
+        }
         _targetPos.set(ctx.playerStart.x, ctx.playerStart.y + 1.0, ctx.playerStart.z - 14);
-        aimSharedFlashlight(ctx, playerRig, _targetPos, 17, 0.56, 0.06);
+        _shot6BeamDir.subVectors(_targetPos, _tipWorld).normalize();
+        _gameplayBeamDir
+          .set(0, -Math.sin(0.24) * 0.42 - 0.04, -1)
+          .normalize();
+        _beamDir.lerpVectors(_shot6BeamDir, _gameplayBeamDir, p).normalize();
+
+        const blendIntensity = THREE.MathUtils.lerp(17, 22, p);
+        const blendAngle = THREE.MathUtils.lerp(0.56, Math.PI / 5.1, p);
+        const blendDistance = THREE.MathUtils.lerp(28, 26, p);
+        const blendConeXY = THREE.MathUtils.lerp(1.0, 1.05, p);
+        const blendConeZ = THREE.MathUtils.lerp(1.0, 0.95, p);
+        if (playerRig.flashlightLensMat) {
+          playerRig.flashlightLensMat.emissiveIntensity = THREE.MathUtils.lerp(3.2, 2.0, p);
+        }
+        aimSharedFlashlight(
+          ctx,
+          playerRig,
+          _targetPos,
+          blendIntensity,
+          blendAngle,
+          0.06,
+          blendDistance,
+          blendConeXY,
+          blendConeXY,
+          blendConeZ,
+          _beamDir,
+        );
 
         // Blend smoothly to the exact gameplay chase camera
         ctx.computeGameplayChaseCamera(_camGoalPos, _camGoalLook);

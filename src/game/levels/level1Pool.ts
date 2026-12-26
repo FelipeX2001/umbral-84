@@ -34,6 +34,7 @@ export class Level1PoolScene {
   private readonly waterBasePositions: Float32Array;
   private readonly tileWallMat: THREE.MeshStandardMaterial;
   private readonly poolFloorMat: THREE.MeshStandardMaterial;
+  private readonly poolFloorMesh: THREE.Mesh;
 
   private readonly spores: THREE.Points;
   private readonly sporePositions: Float32Array;
@@ -116,9 +117,9 @@ export class Level1PoolScene {
       metalness: 0.1,
     });
 
-    const poolFloor = new THREE.Mesh(new THREE.PlaneGeometry(10, 16), this.poolFloorMat);
-    poolFloor.rotation.x = -Math.PI / 2;
-    poolFloor.position.y = -2.4;
+    this.poolFloorMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 16), this.poolFloorMat);
+    this.poolFloorMesh.rotation.x = -Math.PI / 2;
+    this.poolFloorMesh.position.y = -2.4;
     const wallN = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), this.tileWallMat);
     wallN.position.set(0, -1.15, -8);
     const wallS = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), this.tileWallMat);
@@ -130,7 +131,7 @@ export class Level1PoolScene {
     const wallE = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.5), this.tileWallMat);
     wallE.rotation.y = -Math.PI / 2;
     wallE.position.set(5, -1.15, 0);
-    this.group.add(poolFloor, wallN, wallS, wallW, wallE);
+    this.group.add(this.poolFloorMesh, wallN, wallS, wallW, wallE);
 
     // Animated PBR water surface (DoubleSide so it is visible from below in the underwater shot)
     this.waterGeo = new THREE.PlaneGeometry(10, 16, 28, 36);
@@ -426,14 +427,48 @@ export class Level1PoolScene {
     }
   }
 
+  public setPoolFloorVisible(visible: boolean): void {
+    this.poolFloorMesh.visible = visible;
+  }
+
+  public setWaterOpacity(opacity: number): void {
+    this.waterMat.opacity = THREE.MathUtils.clamp(opacity, 0.1, 1.0);
+  }
+
+  public setUnderwaterLightPosition(x: number, y: number, z: number): void {
+    this.underWaterLight.position.set(x, y, z);
+  }
+
+  /**
+   * Stands the 2.42m demon upright beneath the hidden pool floor (root.y = -3.45,
+   * max world Y ~ -1.03 < -0.9), facing +Z straight toward the underwater camera.
+   */
+  public positionDemonUprightSubmerged(y = -3.45, z = -1.25): void {
+    const cRest = this.creature.rest;
+    this.creature.root.position.set(0, y, z);
+    this.creature.root.rotation.set(0, 0, 0);
+    this.creature.torso.position.copy(cRest.torso.position);
+    this.creature.torso.rotation.copy(cRest.torso.rotation);
+    this.creature.head.rotation.copy(cRest.head.rotation);
+    this.creature.leftArm.rotation.copy(cRest.leftArm.rotation);
+    this.creature.rightArm.rotation.copy(cRest.rightArm.rotation);
+    this.creature.leftLeg.rotation.copy(cRest.leftLeg.rotation);
+    this.creature.rightLeg.rotation.copy(cRest.rightLeg.rotation);
+    this.creature.tail.rotation.copy(cRest.tail.rotation);
+    this.creature.jaw.rotation.copy(cRest.jaw.rotation);
+  }
+
   public reset(): void {
-    // Restore pool lights, underwater light, and red emergency lamp
+    // Restore pool lights, underwater light position/intensity, and red emergency lamp
     this.setAllLamps(7.5, 2.6);
+    this.setUnderwaterLightPosition(0, -1.4, -2);
     this.setUnderwaterLight(5.5);
     this.setEmergencyLight(0.2, 0.2);
 
-    // Restore water & pool tiles/floor
+    // Restore pool floor, water opacity, color, flat base wave positions, and spores
+    this.setPoolFloorVisible(true);
     this.setWaterDarkness(0);
+    this.setWaterOpacity(0.82);
     const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
     (pos.array as Float32Array).set(this.waterBasePositions);
     pos.needsUpdate = true;

@@ -674,8 +674,10 @@ export class RetroSynthAudio {
   /**
    * Procedural soft padded cat footsteps scaled by gait (prone = faint crawl, crouch = nearly inaudible, walk = soft, sprint = brisk).
    */
-  public playCatFootstep(pace: 'prone' | 'crouch' | 'walk' | 'sprint'): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
+  public playCatFootstep(pace: 'prone' | 'crouch' | 'walk' | 'sprint', pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
     const now = this.ctx.currentTime;
     const peak = pace === 'prone' ? 0.011 : pace === 'crouch' ? 0.02 : pace === 'walk' ? 0.072 : 0.135;
     const cutoff = pace === 'prone' ? 240 : pace === 'crouch' ? 320 : pace === 'walk' ? 580 : 920;
@@ -696,7 +698,7 @@ export class RetroSynthAudio {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(dest);
     noise.start(now, Math.random() * 1.4, dur + 0.02);
 
     // Subtle padded paw thump (skip when crouching or prone for near-silence)
@@ -709,7 +711,7 @@ export class RetroSynthAudio {
       padGain.gain.setValueAtTime(peak * 0.55, now);
       padGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
       pad.connect(padGain);
-      padGain.connect(this.sfxGain);
+      padGain.connect(dest);
       pad.start(now);
       pad.stop(now + 0.055);
     }
@@ -718,8 +720,10 @@ export class RetroSynthAudio {
   /**
    * Expressive short procedural cat meow with distinct pitch per cat (Ares lowest -> Kira highest).
    */
-  public playCatMeow(catId: CatModelId, mood: 'hurt' | 'warn' | 'relief'): void {
-    if (!this.ctx || !this.sfxGain || this.muted) return;
+  public playCatMeow(catId: CatModelId, mood: 'hurt' | 'warn' | 'relief', pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
     const now = this.ctx.currentTime;
     const base = CAT_MEOW_BASE_HZ[catId] ?? 440;
 
@@ -770,7 +774,7 @@ export class RetroSynthAudio {
     osc.connect(formant);
     osc2.connect(formant);
     formant.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(dest);
 
     osc.start(now);
     osc2.start(now);
@@ -1073,8 +1077,10 @@ export class RetroSynthAudio {
     });
   }
 
-  public playFlashlightClick(on: boolean): void {
-    if (!this.ctx || !this.sfxGain || this.muted) return;
+  public playFlashlightClick(on: boolean, pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -1084,7 +1090,7 @@ export class RetroSynthAudio {
     gain.gain.setValueAtTime(0.14, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(dest);
     osc.start(now);
     osc.stop(now + 0.045);
   }
@@ -1191,8 +1197,10 @@ export class RetroSynthAudio {
     osc.stop(now + 1.25);
   }
 
-  public playSelectTick(): void {
-    if (!this.ctx || !this.sfxGain || this.muted) return;
+  public playSelectTick(pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -1202,7 +1210,7 @@ export class RetroSynthAudio {
     gain.gain.setValueAtTime(0.1, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
     osc.connect(gain);
-    gain.connect(this.sfxGain);
+    gain.connect(dest);
     osc.start(now);
     osc.stop(now + 0.08);
   }

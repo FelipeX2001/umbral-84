@@ -3,6 +3,7 @@ import {
   BatteryCharging,
   ChevronDown,
   ChevronUp,
+  Clock,
   Compass,
   FastForward,
   Flashlight,
@@ -10,11 +11,15 @@ import {
   Heart,
   Pause,
   Radio,
+  Users,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   Wind,
 } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
+import { formatClockMMSS } from '../shared/protocol';
 
 const POSTURE_LABELS: Record<Postura, string> = {
   de_pie: 'De pie',
@@ -292,29 +297,69 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        {/* Center metadata (Desktop/Tablet) */}
-        <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 truncate">
-          <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="text-slate-200 font-medium whitespace-nowrap">
-            Portal a <span className="font-mono-tabular">{hud.portalDistance}m</span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate">Control: {hud.activeCheckpointLabel}</span>
-          {hud.totalBatteries > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap">
-                Pilas <span className="font-mono-tabular">{hud.batteriesCollected}/{hud.totalBatteries}</span>
+        {/* Center metadata (Desktop/Tablet): Multiplayer clock/ping OR Single-player compass */}
+        {hud.multiplayer ? (
+          <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-300">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                hud.multiplayer.remainingSec <= 120
+                  ? 'bg-red-950/75 border-red-500/60 text-red-200'
+                  : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
+              }`}
+              title="Tiempo restante de la partida"
+            >
+              <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
+            </span>
+
+            <span className="hidden sm:inline-flex items-center gap-1 text-slate-300 whitespace-nowrap">
+              <Users className="w-3.5 h-3.5 text-slate-400" />
+              <span className="font-mono-tabular">
+                {hud.multiplayer.connectedCount}/{hud.multiplayer.playerCount}
               </span>
-            </>
-          )}
-        </div>
+            </span>
+
+            {hud.multiplayer.connectionStatus === 'reconnecting' ||
+            hud.multiplayer.connectionStatus === 'unavailable' ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/60 text-amber-200 text-[11px] whitespace-nowrap">
+                <WifiOff className="w-3 h-3 shrink-0" />
+                <span>Reconectando...</span>
+              </span>
+            ) : (
+              hud.multiplayer.pingMs !== null && (
+                <span className="hidden md:inline-flex items-center gap-1 font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                  <Wifi className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>{hud.multiplayer.pingMs} ms</span>
+                </span>
+              )
+            )}
+          </div>
+        ) : (
+          <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 truncate">
+            <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="text-slate-200 font-medium whitespace-nowrap">
+              Portal a <span className="font-mono-tabular">{hud.portalDistance}m</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="truncate">Control: {hud.activeCheckpointLabel}</span>
+            {hud.totalBatteries > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  Pilas <span className="font-mono-tabular">{hud.batteriesCollected}/{hud.totalBatteries}</span>
+                </span>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Right Utility Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="md:hidden text-xs font-mono-tabular text-sky-300 mr-1 whitespace-nowrap">
-            {hud.portalDistance}m
-          </span>
+          {!hud.multiplayer && (
+            <span className="md:hidden text-xs font-mono-tabular text-sky-300 mr-1 whitespace-nowrap">
+              {hud.portalDistance}m
+            </span>
+          )}
           <button
             type="button"
             onClick={onToggleTouchControls}
@@ -466,10 +511,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <span className="whitespace-nowrap text-sky-200">
                     <strong>R</strong> Puerta / Escalera
                   </span>
-                  <span aria-hidden="true" className="text-slate-600">·</span>
-                  <span className="whitespace-nowrap text-slate-400">
-                    <strong className="text-slate-200">1-8</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
-                  </span>
+                  {hud.multiplayer ? (
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span className="whitespace-nowrap text-amber-200">
+                        <strong>M</strong> Maullar
+                      </span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span className="whitespace-nowrap text-slate-400">
+                        <strong className="text-slate-200">P</strong> Datos
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span className="whitespace-nowrap text-slate-400">
+                        <strong className="text-slate-200">1-8</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
+                      </span>
+                    </>
+                  )}
                 </>
               ) : (
                 <>

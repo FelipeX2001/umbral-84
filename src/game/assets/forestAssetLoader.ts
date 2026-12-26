@@ -159,12 +159,37 @@ export async function loadForest3DAssets(
 
   const foliageApplied = new Set<THREE.Material>();
   const foliageMaterials: THREE.Material[] = [];
+  const trackedTextures = new Set<THREE.Texture>();
+  const initialAniso = getAnisotropyForQuality(quality, 8);
+
+  const registerMaterialTextures = (mat: THREE.Material): void => {
+    const std = mat as THREE.MeshStandardMaterial;
+    const candidates = [
+      std.map,
+      std.normalMap,
+      std.roughnessMap,
+      std.metalnessMap,
+      std.emissiveMap,
+      std.alphaMap,
+      (mat as THREE.MeshBasicMaterial).map,
+    ];
+    for (const tex of candidates) {
+      if (tex && !trackedTextures.has(tex)) {
+        trackedTextures.add(tex);
+        if (tex.anisotropy !== initialAniso) {
+          tex.anisotropy = initialAniso;
+          tex.needsUpdate = true;
+        }
+      }
+    }
+  };
 
   const applyFoliageHookIfNeeded = (root: THREE.Object3D): void => {
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
       for (const mat of mats) {
+        registerMaterialTextures(mat);
         if (mat.name === 'follaje' && !foliageApplied.has(mat)) {
           foliageApplied.add(mat);
           // Preserve alphaTest and DoubleSide on foliage before hooking wind shader
@@ -200,19 +225,19 @@ export async function loadForest3DAssets(
 
   // 2. Load repeatable ground textures (SUELO_BOSQUE & SUELO_TIERRA) dynamically
   const suelosMod = await import('./forest3d/suelos');
-  const aniso = getAnisotropyForQuality(quality, 8);
-
   const groundForestTex = configureGroundTexture(
     await textureLoader.loadAsync(suelosMod.SUELO_BOSQUE),
-    aniso,
+    initialAniso,
   );
+  trackedTextures.add(groundForestTex);
   completedSteps += 1;
   report('Cargando textura de senderos...');
 
   const groundDirtTex = configureGroundTexture(
     await textureLoader.loadAsync(suelosMod.SUELO_TIERRA),
-    aniso,
+    initialAniso,
   );
+  trackedTextures.add(groundDirtTex);
   completedSteps += 1;
 
   // 3. Load only the non-natural props actually placed in OBJETOS
@@ -233,13 +258,11 @@ export async function loadForest3DAssets(
 
   const setAnisotropy = (q: QualityLevel, maxHardwareAnisotropy = 8): void => {
     const nextAniso = getAnisotropyForQuality(q, maxHardwareAnisotropy);
-    if (groundForestTex.anisotropy !== nextAniso) {
-      groundForestTex.anisotropy = nextAniso;
-      groundForestTex.needsUpdate = true;
-    }
-    if (groundDirtTex.anisotropy !== nextAniso) {
-      groundDirtTex.anisotropy = nextAniso;
-      groundDirtTex.needsUpdate = true;
+    for (const tex of trackedTextures) {
+      if (tex.anisotropy !== nextAniso) {
+        tex.anisotropy = nextAniso;
+        tex.needsUpdate = true;
+      }
     }
   };
 
@@ -283,6 +306,7 @@ export async function loadForest3DAssets(
     naturalTemplates.clear();
     naturalParts.clear();
     propTemplates.clear();
+    trackedTextures.clear();
   };
 
   return {

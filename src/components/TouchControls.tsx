@@ -46,6 +46,7 @@ interface TouchControlsProps {
   onBatAttack: () => void;
   onAllyDistract: () => void;
   onInteract: () => void;
+  onMeow?: () => void;
 }
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
@@ -61,6 +62,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onBatAttack,
   onAllyDistract,
   onInteract,
+  onMeow,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
@@ -361,23 +363,38 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             <span>{hud.cameraView === 'first_person' ? '1P' : '3P'}</span>
           </button>
 
-          {/* Ally Distract */}
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              if (distractReady) onAllyDistract();
-            }}
-            disabled={!distractReady}
-            className={`min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              distractReady
-                ? 'bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30'
-                : 'bg-[#060b16]/70 border-slate-700/50 text-slate-500'
-            }`}
-          >
-            <Radio className="w-4 h-4" />
-            <span>{distractReady ? 'Distraer' : `${Math.ceil(hud.allyDistractCooldown)}s`}</span>
-          </button>
+          {/* Multiplayer Meow OR Solo Ally Distract */}
+          {hud.multiplayer ? (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onMeow?.();
+              }}
+              className="min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30"
+              aria-label="Maullar"
+            >
+              <Radio className="w-4 h-4" />
+              <span>Maullar</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (distractReady) onAllyDistract();
+              }}
+              disabled={!distractReady}
+              className={`min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                distractReady
+                  ? 'bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30'
+                  : 'bg-[#060b16]/70 border-slate-700/50 text-slate-500'
+              }`}
+            >
+              <Radio className="w-4 h-4" />
+              <span>{distractReady ? 'Distraer' : `${Math.ceil(hud.allyDistractCooldown)}s`}</span>
+            </button>
+          )}
 
           {/* Toggle Flashlight On/Off */}
           <button

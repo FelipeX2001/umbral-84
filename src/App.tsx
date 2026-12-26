@@ -6,7 +6,10 @@ import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
+import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { TouchControls } from './components/TouchControls';
+import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
+import { normalizeRoomCode } from './shared/protocol';
 import {
   CharacterLibrary,
   preloadCharacterModels,
@@ -67,6 +70,7 @@ const INITIAL_HUD: GameHudState = {
   mapLoadingLabel: '',
   interactPrompt: null,
   debugStats: null,
+  multiplayer: null,
 };
 
 interface ModelLoadState {
@@ -89,6 +93,33 @@ export default function App() {
   });
   const [hud, setHud] = useState<GameHudState>(INITIAL_HUD);
   const [touchOverride, setTouchOverride] = useState<boolean | null>(null);
+
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  if (!mpClientRef.current) {
+    mpClientRef.current = new MultiplayerClient();
+  }
+  const mpClient = mpClientRef.current;
+
+  const [mpState, setMpState] = useState<MultiplayerClientState>(() => mpClient.getState());
+  const [mpLobbyOpen, setMpLobbyOpen] = useState<boolean>(false);
+  const [mpInitialMode, setMpInitialMode] = useState<'menu' | 'join'>('menu');
+  const [mpInitialCode, setMpInitialCode] = useState<string>('');
+
+  // Subscribe to MultiplayerClient state & parse ?sala=CODIGO invite link on load
+  useEffect(() => {
+    const unsub = mpClient.subscribeState(setMpState);
+    const params = new URLSearchParams(window.location.search);
+    const inviteCode = normalizeRoomCode(params.get('sala'));
+    if (inviteCode) {
+      setMpInitialCode(inviteCode);
+      setMpInitialMode('join');
+      setMpLobbyOpen(true);
+    }
+    return () => {
+      unsub();
+      mpClient.disconnect();
+    };
+  }, [mpClient]);
 
   // 1. Preload all 7 GLB models BEFORE constructing GameEngine
   useEffect(() => {
@@ -153,6 +184,9 @@ export default function App() {
     let cancelled = false;
     const engine = new GameEngine(mount, library, (nextHud) => {
       setHud(nextHud);
+    });
+    engine.attachMultiplayerClient(mpClient, () => {
+      setMpLobbyOpen(true);
     });
     engineRef.current = engine;
 
@@ -319,6 +353,7 @@ export default function App() {
           onBatAttack={() => engineRef.current?.triggerBatAttack()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
           onInteract={() => engineRef.current?.triggerInteract()}
+          onMeow={() => engineRef.current?.triggerMeow()}
         />
       )}
 
@@ -332,13 +367,40 @@ export default function App() {
           onConfirmCharacterSelect={() => engineRef.current?.confirmCharacterAndStartStory()}
           onStartForestDirect={(fromCp) => engineRef.current?.startLevel2Direct(fromCp)}
           onStartOtherSideTest={() => void engineRef.current?.startOtherSideExploration()}
+          onOpenMultiplayer={() => {
+            mpClient.clearError();
+            setMpInitialMode('menu');
+            setMpInitialCode('');
+            setMpLobbyOpen(true);
+          }}
           onResume={() => engineRef.current?.setPaused(false)}
           onRetryCheckpoint={() => engineRef.current?.retryFromCheckpoint()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}
+          onLeaveMultiplayerRoom={() => {
+            mpClient.leaveRoom();
+            setMpLobbyOpen(false);
+            engineRef.current?.returnToTitle();
+          }}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
+          isMultiplayer={Boolean(mpState.room && mpState.room.phase === 'playing')}
+          multiplayerRoomCode={mpState.room?.code ?? null}
         />
       )}
+
+      {/* Multiplayer Room & Invite Lobby */}
+      {loadState.status === 'ready' &&
+        mpLobbyOpen &&
+        mpState.room?.phase !== 'playing' && (
+          <MultiplayerLobby
+            client={mpClient}
+            mpState={mpState}
+            defaultCatId={hud.playerCatId}
+            initialMode={mpInitialMode}
+            initialJoinCode={mpInitialCode}
+            onClose={() => setMpLobbyOpen(false)}
+          />
+        )}
     </main>
   );
 }

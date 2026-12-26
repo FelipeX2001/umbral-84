@@ -22,15 +22,19 @@ interface GameModalsProps {
   onConfirmCharacterSelect: () => void;
   onStartForestDirect: (fromCheckpoint: boolean) => void;
   onStartOtherSideTest: () => void;
+  onOpenMultiplayer: () => void;
   onResume: () => void;
   onRetryCheckpoint: () => void;
   onReturnToTitle: () => void;
+  onLeaveMultiplayerRoom?: () => void;
   onToggleMute: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
+  isMultiplayer?: boolean;
+  multiplayerRoomCode?: string | null;
 }
 
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
-type TitleMenuId = 'continue' | 'new_story' | 'chapters' | 'controls' | 'options';
+type TitleMenuId = 'continue' | 'new_story' | 'multiplayer' | 'chapters' | 'controls' | 'options';
 
 interface TitleMenuItem {
   id: TitleMenuId;
@@ -269,11 +273,15 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onConfirmCharacterSelect,
   onStartForestDirect,
   onStartOtherSideTest,
+  onOpenMultiplayer,
   onResume,
   onRetryCheckpoint,
   onReturnToTitle,
+  onLeaveMultiplayerRoom,
   onToggleMute,
   onUpdateSettings,
+  isMultiplayer = false,
+  multiplayerRoomCode = null,
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
@@ -297,6 +305,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     }
     items.push(
       { id: 'new_story', label: 'Nueva historia' },
+      { id: 'multiplayer', label: 'Jugar en grupo' },
       { id: 'chapters', label: 'Capítulos' },
       { id: 'controls', label: 'Controles' },
       { id: 'options', label: 'Opciones' },
@@ -374,6 +383,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onStartForestDirect(true);
       } else if (id === 'new_story') {
         handleStartStoryClick();
+      } else if (id === 'multiplayer') {
+        onOpenMultiplayer();
       } else if (id === 'chapters') {
         setActivePanel('chapters');
       } else if (id === 'controls') {
@@ -382,7 +393,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         setActivePanel('options');
       }
     },
-    [handleStartStoryClick, onStartForestDirect],
+    [handleStartStoryClick, onOpenMultiplayer, onStartForestDirect],
   );
 
   // Keyboard navigation on title screen (Arrows + Enter, Escape closes panels)
@@ -704,6 +715,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <dd className="text-slate-100 font-medium text-right">Clic der. / Espacio</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Puerta / Escalera</dt>
+                      <dd className="text-slate-100 font-medium text-right">R</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Maullar (en grupo)</dt>
+                      <dd className="text-slate-100 font-medium text-right">M</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
                       <dt className="text-slate-400">Pedir distracción</dt>
                       <dd className="text-slate-100 font-medium text-right">E</dd>
                     </div>
@@ -961,19 +980,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
       <div className="fixed inset-0 z-30 bg-[#04070f]/86 flex items-center justify-center p-5">
         <div className="w-full max-w-sm bg-[#080f1e] border border-slate-700/80 rounded-xl p-6 space-y-5">
           <div>
-            <p className="text-xs text-slate-400 mb-1">{hud.levelTitle}</p>
-            <h2 className="font-display text-3xl font-bold text-slate-50">Juego en pausa</h2>
+            <p className="text-xs text-slate-400 mb-1">
+              {isMultiplayer && multiplayerRoomCode
+                ? `Sala ${multiplayerRoomCode} · ${hud.levelTitle}`
+                : hud.levelTitle}
+            </p>
+            <h2 className="font-display text-3xl font-bold text-slate-50">
+              {isMultiplayer ? 'Menú (partida en curso)' : 'Juego en pausa'}
+            </h2>
           </div>
 
           <div className="text-xs text-slate-300 space-y-1.5 border-y border-slate-800 py-3">
-            <p>
-              Personaje: <strong className="text-slate-100">{hud.playerName}</strong> y{' '}
-              <strong className="text-sky-300">{hud.allyName}</strong>
-            </p>
-            <p>
-              Último control: <strong className="text-slate-100">{hud.activeCheckpointLabel}</strong>
-            </p>
-            <p>Objetivo: {hud.objectiveText}</p>
+            {isMultiplayer ? (
+              <>
+                <p>
+                  Personaje: <strong className="text-slate-100">{hud.playerName}</strong>
+                </p>
+                <p className="text-amber-300/90">
+                  La partida en grupo continúa en tiempo real mientras este menú está abierto.
+                </p>
+              </>
+            ) : (
+              <>
+                <p>
+                  Personaje: <strong className="text-slate-100">{hud.playerName}</strong> y{' '}
+                  <strong className="text-sky-300">{hud.allyName}</strong>
+                </p>
+                <p>
+                  Último control: <strong className="text-slate-100">{hud.activeCheckpointLabel}</strong>
+                </p>
+                <p>Objetivo: {hud.objectiveText}</p>
+              </>
+            )}
           </div>
 
           <div className="flex flex-col gap-2.5">
@@ -991,19 +1029,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
             >
               Opciones
             </button>
+            {!isMultiplayer && (
+              <button
+                type="button"
+                onClick={onRetryCheckpoint}
+                className="w-full py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium transition-colors"
+              >
+                Reiniciar desde punto de control
+              </button>
+            )}
             <button
               type="button"
-              onClick={onRetryCheckpoint}
-              className="w-full py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium transition-colors"
-            >
-              Reiniciar desde punto de control
-            </button>
-            <button
-              type="button"
-              onClick={onReturnToTitle}
+              onClick={isMultiplayer && onLeaveMultiplayerRoom ? onLeaveMultiplayerRoom : onReturnToTitle}
               className="w-full py-2.5 rounded-lg text-slate-400 hover:text-slate-100 text-sm transition-colors"
             >
-              Volver al menú principal
+              {isMultiplayer ? 'Salir de la sala' : 'Volver al menú principal'}
             </button>
           </div>
         </div>

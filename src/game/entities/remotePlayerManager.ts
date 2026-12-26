@@ -1,0 +1,631 @@
+import * as THREE from 'three';
+import {
+  animateCatRig,
+  CharacterLibrary,
+  CharacterRig,
+  disposeCharacterRig,
+} from '../assets/characterLibrary';
+import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from '../assets/fxShaders';
+import { RetroSynthAudio } from '../audio/synthAudio';
+import { CatModelId, getCatProfile } from '../characters';
+import { WorldAdapter } from '../levels/worldAdapter';
+import { Postura, QualityLevel } from '../types';
+import { RemotePlayerSnapshot } from '../../shared/protocol';
+
+const INTERP_DELAY_MS = 120;
+const MAX_BUFFER_SAMPLES = 24;
+const MAX_REMOTE_FLASHLIGHTS = 4;
+const NAMEPLATE_MAX_DIST = 25;
+const SOFT_PUSH_RADIUS = 0.78;
+const SOFT_PUSH_STRENGTH = 2.6;
+const FOOTSTEP_AUDIBLE_DIST = 24;
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  return normalizeAngle(a + normalizeAngle(b - a) * t);
+}
+
+interface SnapshotSample {
+  ts: number;
+  data: RemotePlayerSnapshot;
+}
+
+interface OriginalMatState {
+  mat: THREE.Material;
+  opacity: number;
+  transparent: boolean;
+  depthWrite: boolean;
+}
+
+interface RemotePlayerActor {
+  id: string;
+  name: string;
+  catId: CatModelId;
+  rig: CharacterRig;
+  matStates: OriginalMatState[];
+  isGhost: boolean;
+  nameplate: THREE.Sprite;
+  nameplateTex: THREE.CanvasTexture;
+  samples: SnapshotSample[];
+  pos: THREE.Vector3;
+  yaw: number;
+  pitch: number;
+  postura: Postura;
+  crouchWeight: number;
+  proneWeight: number;
+  aplastado: number;
+  moveMag: number;
+  isSprinting: boolean;
+  flashlightOn: boolean;
+  flashlightFocused: boolean;
+  animPhase: number;
+  lastFootstepStride: number;
+  connected: boolean;
+  lightSlot: number;
+}
+
+interface PooledFlashlight {
+  spot: THREE.SpotLight;
+  target: THREE.Object3D;
+  beamCone: THREE.Mesh;
+  beamMat: THREE.ShaderMaterial;
+}
+
+function createNameplateSprite(name: string, accentHex: string): {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle dark rounded pill behind crisp text for night readability
+    const label = name.slice(0, 16);
+    ctx.font = '600 24px system-ui, -apple-system, sans-serif';
+    const textW = Math.min(210, Math.ceil(ctx.measureText(label).width));
+    const pillW = textW + 34;
+    const pillH = 38;
+    const x0 = (canvas.width - pillW) * 0.5;
+    const y0 = (canvas.height - pillH) * 0.5;
+
+    ctx.fillStyle = 'rgba(5, 10, 20, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(x0, y0, pillW, pillH, 10);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Accent dot
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.arc(x0 + 14, y0 + pillH * 0.5, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Player name
+    ctx.fillStyle = '#f1f5f9';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(label, x0 + 24, y0 + pillH * 0.5 + 1, 195);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(1.15, 0.29, 1);
+  sprite.renderOrder = 6;
+  return { sprite, texture };
+}
+
+export class RemotePlayerManager {
+  public readonly group = new THREE.Group();
+  private readonly library: CharacterLibrary;
+  private readonly contactShadowTex: THREE.Texture;
+  private readonly isSoftwareGl: boolean;
+  private quality: QualityLevel = 'medium';
+
+  private readonly actors = new Map<string, RemotePlayerActor>();
+  private readonly lightPool: PooledFlashlight[] = [];
+  private readonly beamGeo: THREE.ConeGeometry;
+
+  private readonly _tipWorld = new THREE.Vector3();
+  private readonly _beamTarget = new THREE.Vector3();
+  private readonly _headWorld = new THREE.Vector3();
+
+  constructor(
+    library: CharacterLibrary,
+    contactShadowTex: THREE.Texture,
+    isSoftwareGl: boolean,
+    quality: QualityLevel,
+  ) {
+    this.library = library;
+    this.contactShadowTex = contactShadowTex;
+    this.isSoftwareGl = isSoftwareGl;
+    this.quality = quality;
+    this.group.name = 'remote_players_group';
+
+    // Shared beam geometry pointing along +Z so Mesh.lookAt points it toward target
+    this.beamGeo = new THREE.ConeGeometry(1.05, 8.2, 16, 1, true);
+    this.beamGeo.translate(0, -4.1, 0);
+    this.beamGeo.rotateX(-Math.PI / 2);
+
+    // Fixed pool of 4 remote flashlights (zero add/remove during match)
+    for (let i = 0; i < MAX_REMOTE_FLASHLIGHTS; i++) {
+      const spot = new THREE.SpotLight(0xd9ebff, 0, 22, Math.PI / 5.2, 0.58, 1.4);
+      spot.castShadow = false;
+      spot.shadow.mapSize.set(512, 512);
+      spot.shadow.bias = -0.0005;
+      const target = new THREE.Object3D();
+      spot.target = target;
+
+      const beamMat = createVolumetricBeamMaterial({
+        color: 0xd0e7ff,
+        opacity: 0.08,
+        waterY: -100,
+      });
+      const beamCone = new THREE.Mesh(this.beamGeo, beamMat);
+      beamCone.visible = false;
+      beamCone.renderOrder = 3;
+      beamCone.userData.sharedGeometry = true;
+
+      this.group.add(spot);
+      this.group.add(target);
+      this.group.add(beamCone);
+      this.lightPool.push({ spot, target, beamCone, beamMat });
+    }
+    this.applyQuality(quality);
+  }
+
+  public applyQuality(quality: QualityLevel): void {
+    this.quality = quality;
+    const allowShadows = quality === 'high' && !this.isSoftwareGl;
+    for (const slot of this.lightPool) {
+      slot.spot.castShadow = allowShadows;
+    }
+  }
+
+  public syncFromSnapshot(
+    players: Record<string, RemotePlayerSnapshot>,
+    localPlayerId: string | null,
+    snapshotServerTime: number,
+  ): void {
+    const incomingIds = new Set<string>();
+
+    for (const [pid, snap] of Object.entries(players)) {
+      if (pid === localPlayerId) continue;
+      incomingIds.add(pid);
+
+      let actor = this.actors.get(pid);
+      if (actor && (actor.catId !== snap.catId || actor.name !== snap.name)) {
+        this.removeActor(pid);
+        actor = undefined;
+      }
+
+      if (!actor) {
+        actor = this.createActor(pid, snap, snapshotServerTime);
+        this.actors.set(pid, actor);
+      }
+
+      actor.connected = snap.connected;
+      this.setGhostVisual(actor, !snap.connected);
+
+      const sampleTs = snapshotServerTime;
+      const last = actor.samples[actor.samples.length - 1];
+      if (!last || sampleTs > last.ts) {
+        actor.samples.push({ ts: sampleTs, data: { ...snap } });
+        if (actor.samples.length > MAX_BUFFER_SAMPLES) {
+          actor.samples.shift();
+        }
+      }
+    }
+
+    // Remove players who left or expired
+    for (const pid of Array.from(this.actors.keys())) {
+      if (!incomingIds.has(pid)) {
+        this.removeActor(pid);
+      }
+    }
+  }
+
+  private createActor(
+    id: string,
+    snap: RemotePlayerSnapshot,
+    serverTime: number,
+  ): RemotePlayerActor {
+    const rig = this.library.createCatRig(snap.catId, this.contactShadowTex, {
+      withBat: false,
+      showFlashlight: true,
+    });
+    rig.root.position.set(snap.x, snap.y, snap.z);
+    rig.root.rotation.set(0, snap.yaw, 0);
+
+    // Clone materials per remote rig so ghost opacity never leaks across cats
+    const matStates: OriginalMatState[] = [];
+    const clonedMap = new Map<THREE.Material, THREE.Material>();
+    rig.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj === rig.contactShadow) return;
+      const cloneOne = (m: THREE.Material): THREE.Material => {
+        let copy = clonedMap.get(m);
+        if (!copy) {
+          copy = m.clone();
+          clonedMap.set(m, copy);
+          matStates.push({
+            mat: copy,
+            opacity: copy.opacity,
+            transparent: copy.transparent,
+            depthWrite: copy.depthWrite,
+          });
+        }
+        return copy;
+      };
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map(cloneOne);
+      } else if (obj.material) {
+        obj.material = cloneOne(obj.material);
+      }
+    });
+
+    const profile = getCatProfile(snap.catId);
+    const { sprite, texture } = createNameplateSprite(snap.name, profile.accentHex);
+    sprite.position.set(snap.x, snap.y + rig.height + 0.34, snap.z);
+
+    this.group.add(rig.root);
+    this.group.add(sprite);
+
+    const actor: RemotePlayerActor = {
+      id,
+      name: snap.name,
+      catId: snap.catId,
+      rig,
+      matStates,
+      isGhost: false,
+      nameplate: sprite,
+      nameplateTex: texture,
+      samples: [{ ts: serverTime, data: { ...snap } }],
+      pos: new THREE.Vector3(snap.x, snap.y, snap.z),
+      yaw: snap.yaw,
+      pitch: snap.pitch,
+      postura: snap.postura,
+      crouchWeight: snap.postura === 'agachado' ? 1 : 0,
+      proneWeight: snap.postura === 'acostado' ? 1 : 0,
+      aplastado: snap.aplastado,
+      moveMag: snap.moveMag,
+      isSprinting: snap.isSprinting,
+      flashlightOn: snap.flashlightOn,
+      flashlightFocused: snap.flashlightFocused,
+      animPhase: snap.animPhase,
+      lastFootstepStride: Math.floor(snap.animPhase / Math.PI),
+      connected: snap.connected,
+      lightSlot: -1,
+    };
+
+    this.setGhostVisual(actor, !snap.connected);
+    return actor;
+  }
+
+  private setGhostVisual(actor: RemotePlayerActor, ghost: boolean): void {
+    if (actor.isGhost === ghost) return;
+    actor.isGhost = ghost;
+    for (const entry of actor.matStates) {
+      if (ghost) {
+        entry.mat.transparent = true;
+        entry.mat.opacity = 0.4;
+        entry.mat.depthWrite = false;
+      } else {
+        entry.mat.transparent = entry.transparent;
+        entry.mat.opacity = entry.opacity;
+        entry.mat.depthWrite = entry.depthWrite;
+      }
+      entry.mat.needsUpdate = true;
+    }
+    const spriteMat = actor.nameplate.material as THREE.SpriteMaterial;
+    spriteMat.opacity = ghost ? 0.55 : 0.94;
+  }
+
+  private removeActor(id: string): void {
+    const actor = this.actors.get(id);
+    if (!actor) return;
+    this.group.remove(actor.rig.root);
+    this.group.remove(actor.nameplate);
+    for (const entry of actor.matStates) {
+      entry.mat.dispose();
+    }
+    disposeCharacterRig(actor.rig);
+    actor.nameplateTex.dispose();
+    (actor.nameplate.material as THREE.SpriteMaterial).dispose();
+    this.actors.delete(id);
+  }
+
+  public resetInterpolationAfterTabResume(estimatedServerTime: number): void {
+    for (const actor of this.actors.values()) {
+      if (actor.samples.length > 1) {
+        const latest = actor.samples[actor.samples.length - 1];
+        actor.samples = [{ ts: estimatedServerTime - INTERP_DELAY_MS, data: latest.data }];
+      }
+    }
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    estimatedServerTime: number,
+    cameraPos: THREE.Vector3,
+    world: WorldAdapter,
+    audio: RetroSynthAudio,
+  ): void {
+    const renderTs = estimatedServerTime - INTERP_DELAY_MS;
+
+    // Reset all pooled flashlights each frame before assigning to active remote cats
+    for (let i = 0; i < this.lightPool.length; i++) {
+      this.lightPool[i].spot.intensity = 0;
+      this.lightPool[i].beamCone.visible = false;
+    }
+
+    let slotIdx = 0;
+    for (const actor of this.actors.values()) {
+      // 1. Interpolate snapshot at 120 ms behind server time
+      const samples = actor.samples;
+      if (samples.length > 0 && actor.connected) {
+        // Trim samples older than needed while keeping one bracket sample before renderTs
+        while (samples.length > 2 && samples[1].ts <= renderTs) {
+          samples.shift();
+        }
+
+        let s0 = samples[0];
+        let s1 = samples[samples.length - 1];
+        for (let i = 0; i < samples.length - 1; i++) {
+          if (samples[i].ts <= renderTs && samples[i + 1].ts >= renderTs) {
+            s0 = samples[i];
+            s1 = samples[i + 1];
+            break;
+          }
+        }
+
+        if (renderTs <= s0.ts || s0 === s1) {
+          const d = s0.data;
+          actor.pos.set(d.x, d.y, d.z);
+          actor.yaw = d.yaw;
+          actor.pitch = d.pitch;
+          actor.postura = d.postura;
+          actor.aplastado = d.aplastado;
+          actor.moveMag = d.moveMag;
+          actor.isSprinting = d.isSprinting;
+          actor.flashlightOn = d.flashlightOn;
+          actor.flashlightFocused = d.flashlightFocused;
+          actor.animPhase = d.animPhase;
+        } else if (renderTs >= s1.ts) {
+          const d = s1.data;
+          const catchup = 1 - Math.exp(-14 * dt);
+          actor.pos.x += (d.x - actor.pos.x) * catchup;
+          actor.pos.y += (d.y - actor.pos.y) * catchup;
+          actor.pos.z += (d.z - actor.pos.z) * catchup;
+          actor.yaw = lerpAngle(actor.yaw, d.yaw, catchup);
+          actor.pitch += (d.pitch - actor.pitch) * catchup;
+          actor.postura = d.postura;
+          actor.aplastado = d.aplastado;
+          actor.moveMag = d.moveMag;
+          actor.isSprinting = d.isSprinting;
+          actor.flashlightOn = d.flashlightOn;
+          actor.flashlightFocused = d.flashlightFocused;
+          actor.animPhase = d.animPhase;
+        } else {
+          const span = Math.max(1, s1.ts - s0.ts);
+          const t = THREE.MathUtils.clamp((renderTs - s0.ts) / span, 0, 1);
+          const a = s0.data;
+          const b = s1.data;
+          actor.pos.set(
+            THREE.MathUtils.lerp(a.x, b.x, t),
+            THREE.MathUtils.lerp(a.y, b.y, t),
+            THREE.MathUtils.lerp(a.z, b.z, t),
+          );
+          actor.yaw = lerpAngle(a.yaw, b.yaw, t);
+          actor.pitch = THREE.MathUtils.lerp(a.pitch, b.pitch, t);
+          actor.postura = t < 0.5 ? a.postura : b.postura;
+          actor.aplastado = THREE.MathUtils.lerp(a.aplastado, b.aplastado, t);
+          actor.moveMag = THREE.MathUtils.lerp(a.moveMag, b.moveMag, t);
+          actor.isSprinting = t < 0.5 ? a.isSprinting : b.isSprinting;
+          actor.flashlightOn = t < 0.5 ? a.flashlightOn : b.flashlightOn;
+          actor.flashlightFocused = t < 0.5 ? a.flashlightFocused : b.flashlightFocused;
+          actor.animPhase = THREE.MathUtils.lerp(a.animPhase, b.animPhase, t);
+        }
+      } else if (!actor.connected) {
+        actor.moveMag = 0;
+        actor.isSprinting = false;
+      }
+
+      // Smooth posture blend weights
+      const postureStep = dt / 0.22;
+      const targetCrouch = actor.postura === 'agachado' ? 1 : 0;
+      const targetProne = actor.postura === 'acostado' ? 1 : 0;
+      actor.crouchWeight += THREE.MathUtils.clamp(targetCrouch - actor.crouchWeight, -postureStep, postureStep);
+      actor.proneWeight += THREE.MathUtils.clamp(targetProne - actor.proneWeight, -postureStep, postureStep);
+
+      actor.rig.root.position.copy(actor.pos);
+      actor.rig.root.rotation.set(0, actor.yaw, 0);
+
+      animateCatRig(actor.rig, {
+        dt,
+        elapsed,
+        animPhase: actor.animPhase,
+        moveMag: actor.moveMag,
+        isSprinting: actor.isSprinting,
+        postura: actor.postura,
+        crouchWeight: actor.crouchWeight,
+        proneWeight: actor.proneWeight,
+        aplastado: actor.aplastado,
+        dangerLevel: 0,
+        holdingFlashlight: true,
+        flashlightOn: actor.flashlightOn && actor.connected,
+        flashlightFocused: actor.flashlightFocused && actor.connected,
+        aimTwistYaw: 0,
+        aimPitch: actor.pitch,
+      });
+
+      // Positional footsteps on stride crossings
+      if (actor.connected && actor.moveMag > 0.08) {
+        const stride = Math.floor(actor.animPhase / Math.PI);
+        if (stride !== actor.lastFootstepStride) {
+          actor.lastFootstepStride = stride;
+          const distToCam = cameraPos.distanceTo(actor.pos);
+          if (distToCam <= FOOTSTEP_AUDIBLE_DIST) {
+            const pace = actor.isSprinting
+              ? 'sprint'
+              : actor.postura === 'acostado'
+                ? 'prone'
+                : actor.postura === 'agachado'
+                  ? 'crouch'
+                  : 'walk';
+            audio.playCatFootstep(pace, { x: actor.pos.x, y: actor.pos.y, z: actor.pos.z });
+          }
+        }
+      } else {
+        actor.lastFootstepStride = Math.floor(actor.animPhase / Math.PI);
+      }
+
+      // Nameplate placement, distance (< 25 m), and line-of-sight visibility check
+      const headOffset =
+        actor.postura === 'acostado' ? 0.42 : actor.postura === 'agachado' ? 0.88 : actor.rig.height + 0.28;
+      this._headWorld.set(actor.pos.x, actor.pos.y + headOffset, actor.pos.z);
+      actor.nameplate.position.set(actor.pos.x, actor.pos.y + headOffset + 0.16, actor.pos.z);
+
+      const camDist = cameraPos.distanceTo(this._headWorld);
+      if (camDist <= NAMEPLATE_MAX_DIST && camDist > 0.4) {
+        const visible = world.hasLineOfSight(
+          cameraPos.x,
+          cameraPos.y,
+          cameraPos.z,
+          this._headWorld.x,
+          this._headWorld.y,
+          this._headWorld.z,
+        );
+        actor.nameplate.visible = visible;
+      } else {
+        actor.nameplate.visible = false;
+      }
+
+      // Assign pooled flashlight & soft beam cone
+      if (actor.connected && actor.flashlightOn && slotIdx < this.lightPool.length) {
+        const poolSlot = this.lightPool[slotIdx++];
+        actor.rig.root.updateMatrixWorld(true);
+        if (actor.rig.flashlightTip) {
+          actor.rig.flashlightTip.getWorldPosition(this._tipWorld);
+        } else {
+          this._tipWorld.set(actor.pos.x, actor.pos.y + 0.72, actor.pos.z);
+        }
+
+        const cosP = Math.cos(actor.pitch);
+        const dirX = Math.sin(actor.yaw) * cosP;
+        const dirY = -Math.sin(actor.pitch);
+        const dirZ = Math.cos(actor.yaw) * cosP;
+
+        this._beamTarget.set(
+          this._tipWorld.x + dirX * 10,
+          this._tipWorld.y + dirY * 10,
+          this._tipWorld.z + dirZ * 10,
+        );
+
+        poolSlot.spot.position.copy(this._tipWorld);
+        poolSlot.target.position.copy(this._beamTarget);
+        poolSlot.target.updateMatrixWorld(true);
+        poolSlot.spot.intensity = actor.flashlightFocused ? 22 : 12;
+        poolSlot.spot.angle = actor.flashlightFocused ? Math.PI / 8.5 : Math.PI / 5.0;
+        poolSlot.spot.distance = actor.flashlightFocused ? 26 : 19;
+        poolSlot.spot.castShadow = this.quality === 'high' && !this.isSoftwareGl;
+
+        poolSlot.beamCone.visible = true;
+        poolSlot.beamCone.position.copy(this._tipWorld);
+        poolSlot.beamCone.lookAt(this._beamTarget);
+        poolSlot.beamCone.scale.set(
+          actor.flashlightFocused ? 0.65 : 1.0,
+          actor.flashlightFocused ? 0.65 : 1.0,
+          actor.flashlightFocused ? 1.25 : 0.9,
+        );
+        setBeamMaterialOpacity(poolSlot.beamMat, actor.flashlightFocused ? 0.12 : 0.06);
+      }
+    }
+  }
+
+  /**
+   * Soft separation between local cat and remote cats: gently nudges local player out of direct
+   * overlap without ever becoming a hard blocker in tight doorways.
+   */
+  public applySoftSeparation(
+    localPos: THREE.Vector3,
+    world: WorldAdapter,
+    actorRadius: number,
+    postureHeight: number,
+    dt: number,
+  ): void {
+    let pushX = 0;
+    let pushZ = 0;
+    for (const actor of this.actors.values()) {
+      if (Math.abs(actor.pos.y - localPos.y) > 1.1) continue;
+      const dx = localPos.x - actor.pos.x;
+      const dz = localPos.z - actor.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < SOFT_PUSH_RADIUS && dist > 0.001) {
+        const overlap = (SOFT_PUSH_RADIUS - dist) / SOFT_PUSH_RADIUS;
+        const step = overlap * SOFT_PUSH_STRENGTH * dt;
+        pushX += (dx / dist) * step;
+        pushZ += (dz / dist) * step;
+      }
+    }
+    if (Math.hypot(pushX, pushZ) > 0.0005) {
+      const maxPush = 0.09;
+      const len = Math.hypot(pushX, pushZ);
+      if (len > maxPush) {
+        pushX = (pushX / len) * maxPush;
+        pushZ = (pushZ / len) * maxPush;
+      }
+      const moved = world.moveActor(
+        localPos.x,
+        localPos.z,
+        localPos.y,
+        pushX,
+        pushZ,
+        actorRadius,
+        postureHeight,
+      );
+      localPos.x = moved.x;
+      localPos.z = moved.z;
+    }
+  }
+
+  public clear(): void {
+    for (const pid of Array.from(this.actors.keys())) {
+      this.removeActor(pid);
+    }
+    for (const slot of this.lightPool) {
+      slot.spot.intensity = 0;
+      slot.beamCone.visible = false;
+    }
+  }
+
+  public dispose(): void {
+    this.clear();
+    this.beamGeo.dispose();
+    for (const slot of this.lightPool) {
+      slot.beamMat.dispose();
+    }
+    this.group.clear();
+  }
+}

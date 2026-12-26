@@ -37,11 +37,19 @@ import {
 } from './cinematics/introSequence';
 import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
+import { RemotePlayerManager } from './entities/remotePlayerManager';
 import { Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { Level2OtherSideScene } from './levels/level2OtherSide';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { WorldAdapter } from './levels/worldAdapter';
+import { MultiplayerClient } from './net/multiplayerClient';
+import {
+  DoorSyncState,
+  RemotePlayerSnapshot,
+  RoomSnapshot,
+  SNAPSHOT_HZ,
+} from '../shared/protocol';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
 import { TitleScene } from './scenes/titleScene';
 import {
@@ -184,6 +192,19 @@ export class GameEngine {
   private playerHiddenInFp = false;
   private ally: AllyAgent;
   private enemies: EnemyAgent[] = [];
+  private remotePlayers!: RemotePlayerManager;
+
+  // Online multiplayer session state (El Otro Lado)
+  private mpClient: MultiplayerClient | null = null;
+  private mpUnsubEvents: (() => void) | null = null;
+  private mpOnReturnToLobby: (() => void) | null = null;
+  private isMultiplayer = false;
+  private mpSendAccum = 0;
+  private mpRemainingSec = 0;
+  private mpLastMoveMag = 0;
+  private mpLastSprinting = false;
+  private pendingMeow = false;
+  private meowCooldown = 0;
 
   // Runtime state
   private screen: GameScreen = 'title';
@@ -500,6 +521,14 @@ export class GameEngine {
       this.level2Scene.group.add(agent.rig.root);
       return agent;
     });
+
+    this.remotePlayers = new RemotePlayerManager(
+      this.library,
+      this.textures.contactShadow,
+      this.isSoftwareGl,
+      this.settings.quality,
+    );
+    this.gameplayActorsGroup.add(this.remotePlayers.group);
 
     // 8. Shot-based 42s intro & lair rescue player
     this.introContext = {
@@ -1400,16 +1429,165 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public async startOtherSideExploration(): Promise<void> {
-    this.audio.unlock();
-    this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('forest');
-    this.cinematicFade = 0;
-    this.clearInputs();
+  public attachMultiplayerClient(
+    client: MultiplayerClient,
+    onReturnToLobby: () => void,
+  ): void {
+    this.mpUnsubEvents?.();
+    this.mpClient = client;
+    this.mpOnReturnToLobby = onReturnToLobby;
 
-    const saved = loadProgress();
-    this.applySelectedCharacters(saved.selectedCat);
+    this.mpUnsubEvents = client.addEventListener({
+      onMatchStarted: ({ room, spawns, doors, remainingSec, serverTime }) => {
+        const myId = client.getState().playerId;
+        const mySpawn = (myId && spawns[myId]) || {
+          x: INICIO.x,
+          y: INICIO.y,
+          z: INICIO.z,
+          yaw: INICIO.yaw,
+        };
+        const initialPlayers: Record<string, RemotePlayerSnapshot> = {};
+        for (const p of room.players) {
+          const sp = spawns[p.id] ?? mySpawn;
+          initialPlayers[p.id] = {
+            id: p.id,
+            name: p.name,
+            catId: p.catId,
+            connected: p.connected,
+            ts: serverTime,
+            x: sp.x,
+            y: sp.y,
+            z: sp.z,
+            yaw: sp.yaw,
+            pitch: 0,
+            postura: 'de_pie',
+            cameraView: 'third_person',
+            flashlightOn: true,
+            flashlightFocused: false,
+            animPhase: 0,
+            moveMag: 0,
+            isSprinting: false,
+            aplastado: 0,
+          };
+        }
+        this.mpRemainingSec = remainingSec;
+        void this.startMultiplayerMatch(room, mySpawn, doors, initialPlayers, serverTime);
+      },
 
+      onRejoinedMatch: ({ room, spawn, doors, playersState, serverTime }) => {
+        this.mpRemainingSec = room.remainingSec;
+        const fallbackSpawn = spawn ?? {
+          x: this.playerPos.x || INICIO.x,
+          y: this.playerPos.y || INICIO.y,
+          z: this.playerPos.z || INICIO.z,
+          yaw: this.playerYaw,
+        };
+        if (this.isMultiplayer && this.level2OtherSide?.isLoaded && this.levelId === 'level2_other_side') {
+          // Seamless in-match reconnection without reloading the scene
+          this.playerPos.set(fallbackSpawn.x, fallbackSpawn.y, fallbackSpawn.z);
+          this.playerVelY = 0;
+          for (const d of doors) {
+            this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, false);
+          }
+          this.remotePlayers.syncFromSnapshot(playersState, client.getState().playerId, serverTime);
+          this.remotePlayers.resetInterpolationAfterTabResume(serverTime);
+          this.mpSendAccum = 0;
+          this.showSubtitle(
+            { speaker: 'Conexión', text: 'Reconectado a la sala.', tone: 'system' },
+            2.6,
+          );
+          this.emitHud();
+        } else {
+          void this.startMultiplayerMatch(room, fallbackSpawn, doors, playersState, serverTime);
+        }
+      },
+
+      onWorldSnapshot: ({ serverTime, remainingSec, players, doors }) => {
+        if (!this.isMultiplayer) return;
+        this.mpRemainingSec = remainingSec;
+        this.remotePlayers.syncFromSnapshot(players, client.getState().playerId, serverTime);
+        if (this.level2OtherSide?.isLoaded) {
+          for (const d of doors) {
+            const localDoor = this.level2OtherSide.findDoor(d.objectId, d.nodeName);
+            if (localDoor && localDoor.closed !== d.closed) {
+              this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, false);
+            }
+          }
+        }
+      },
+
+      onDoorUpdated: (door, actorId) => {
+        if (!this.isMultiplayer || !this.level2OtherSide?.isLoaded) return;
+        const applied = this.level2OtherSide.setDoorStateFromServer(
+          door.objectId,
+          door.nodeName,
+          door.closed,
+          false,
+        );
+        if (applied) {
+          const ctrl = this.level2OtherSide.findDoor(door.objectId, door.nodeName);
+          if (ctrl) {
+            if (actorId === client.getState().playerId) {
+              this.audio.playSelectTick();
+            } else {
+              this.audio.playSelectTick({
+                x: ctrl.worldCenter.x,
+                y: ctrl.worldCenter.y,
+                z: ctrl.worldCenter.z,
+              });
+            }
+          }
+        }
+      },
+
+      onPosCorrection: (x, y, z) => {
+        if (!this.isMultiplayer) return;
+        this.playerPos.set(x, y, z);
+        this.playerVelY = 0;
+        this.playerRig.root.position.copy(this.playerPos);
+      },
+
+      onPlayerSound: ({ catId, kind, x, y, z, mood, on }) => {
+        if (!this.isMultiplayer || !this.isInOtherSide()) return;
+        const pos = { x, y, z };
+        if (kind === 'meow') {
+          this.audio.playCatMeow(catId, mood === 'calm' ? 'relief' : 'warn', pos);
+        } else if (kind === 'flashlight') {
+          this.audio.playFlashlightClick(Boolean(on), pos);
+        }
+      },
+
+      onTimeUp: () => {
+        if (!this.isMultiplayer) return;
+        this.exitMultiplayerMatch(true);
+        this.showSubtitle(
+          { speaker: 'El Otro Lado', text: 'Se acabó el tiempo de la partida.', tone: 'warning' },
+          4.5,
+        );
+        this.emitHud();
+      },
+
+      onError: (code, message) => {
+        if (!this.isMultiplayer) return;
+        if (code === 'DOOR_BLOCKED' || code === 'DOOR_TOO_FAR') {
+          this.showSubtitle({ speaker: 'Puerta', text: message, tone: 'system' }, 2.2);
+          this.emitHud();
+        } else if (code === 'RECONNECT_EXPIRED' || code === 'ROOM_NOT_FOUND') {
+          this.exitMultiplayerMatch(true);
+          this.showSubtitle({ speaker: 'Conexión', text: message, tone: 'warning' }, 4.5);
+          this.emitHud();
+        }
+      },
+
+      onStateChange: () => {
+        if (this.isMultiplayer) {
+          this.emitHud();
+        }
+      },
+    });
+  }
+
+  private async ensureOtherSideLoaded(): Promise<boolean> {
     if (!this.level2OtherSide) {
       this.level2OtherSide = new Level2OtherSideScene();
       this.level2OtherSide.setRendererCapabilities(
@@ -1444,11 +1622,110 @@ export class GameEngine {
           5.0,
         );
         this.emitHud();
-        return;
+        return false;
       }
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
     }
+    return true;
+  }
+
+  private async startMultiplayerMatch(
+    room: RoomSnapshot,
+    spawn: { x: number; y: number; z: number; yaw: number },
+    doors: DoorSyncState[],
+    playersState: Record<string, RemotePlayerSnapshot>,
+    serverTime: number,
+  ): Promise<void> {
+    this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
+    this.audio.setMode('forest');
+    this.cinematicFade = 0;
+    this.clearInputs();
+
+    const myId = this.mpClient?.getState().playerId ?? null;
+    const myInfo = room.players.find((p) => p.id === myId);
+    if (myInfo) {
+      this.applySelectedCharacters(myInfo.catId);
+    }
+
+    const loaded = await this.ensureOtherSideLoaded();
+    if (!loaded || !this.level2OtherSide) return;
+
+    this.isMultiplayer = true;
+    this.mpRemainingSec = room.remainingSec;
+    this.mpSendAccum = 0;
+    this.level2OtherSide.setQuality(this.settings.quality);
+    this.remotePlayers.applyQuality(this.settings.quality);
+    this.resetOtherSideState();
+
+    // Hide AI ally whenever real players are in the match
+    this.ally.rig.root.visible = false;
+
+    // Place local cat at server-assigned spawn
+    this.playerPos.set(spawn.x, spawn.y, spawn.z);
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerYaw = spawn.yaw;
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+    this.cameraYaw = 0;
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      0,
+      0,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
+
+    // Apply authoritative doors & remote players
+    for (const d of doors) {
+      this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, true);
+    }
+    this.remotePlayers.clear();
+    this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
+
+    this.setActiveSceneVisibility('level2_other_side');
+    this.screen = 'playing';
+    this.showSubtitle(
+      {
+        speaker: `Sala ${room.code} · El Otro Lado`,
+        text: 'Partida en grupo iniciada. Pulsa M para maullar y R para abrir puertas.',
+        tone: 'system',
+      },
+      4.5,
+    );
+    this.emitHud();
+  }
+
+  private exitMultiplayerMatch(reopenLobby: boolean): void {
+    this.isMultiplayer = false;
+    this.remotePlayers.clear();
+    this.ally.rig.root.visible = true;
+    this.returnToTitle();
+    if (reopenLobby) {
+      this.mpOnReturnToLobby?.();
+    }
+  }
+
+  public async startOtherSideExploration(): Promise<void> {
+    this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
+    this.audio.setMode('forest');
+    this.cinematicFade = 0;
+    this.clearInputs();
+
+    this.isMultiplayer = false;
+    this.remotePlayers.clear();
+    this.ally.rig.root.visible = true;
+
+    const saved = loadProgress();
+    this.applySelectedCharacters(saved.selectedCat);
+
+    const loaded = await this.ensureOtherSideLoaded();
+    if (!loaded || !this.level2OtherSide) return;
 
     this.level2OtherSide.setQuality(this.settings.quality);
     this.resetOtherSideState();
@@ -1725,7 +2002,8 @@ export class GameEngine {
     if (this.screen !== 'playing' && this.screen !== 'paused') return;
     this.screen = paused ? 'paused' : 'playing';
     this.audio.setSilence(false);
-    this.audio.setMode(paused ? 'paused' : 'forest');
+    // In multiplayer, opening the pause overlay never pauses the live match or its audio
+    this.audio.setMode(paused && !this.isMultiplayer ? 'paused' : 'forest');
     if (paused) {
       this.clearInputs();
       this.exitPointerLockSafely();
@@ -1736,6 +2014,9 @@ export class GameEngine {
   public returnToTitle(): void {
     this.clearInputs();
     this.exitPointerLockSafely();
+    this.isMultiplayer = false;
+    this.remotePlayers.clear();
+    this.ally.rig.root.visible = true;
     this.titleToSelectActive = false;
     this.cinematicFade = 0;
     this.dangerLevel = 0;
@@ -1870,6 +2151,7 @@ export class GameEngine {
     this.level1Scene.setParticlePixelRatio(pixelRatio);
     this.level2Scene.setParticlePixelRatio(pixelRatio);
     this.level2OtherSide?.setQuality(quality);
+    this.remotePlayers?.applyQuality(quality);
 
     this.fpsSampleTime = 0;
     this.fpsSampleFrames = 0;
@@ -1963,6 +2245,11 @@ export class GameEngine {
     this.pendingInteract = true;
   }
 
+  public triggerMeow(): void {
+    this.audio.unlock();
+    this.pendingMeow = true;
+  }
+
   private showSubtitle(cue: SubtitleCue, duration = 4.2): void {
     this.subtitle = cue;
     this.subtitleTimer = duration;
@@ -2044,13 +2331,16 @@ export class GameEngine {
     if (e.code === 'KeyR' && !e.repeat) {
       this.pendingInteract = true;
     }
+    if (e.code === 'KeyM' && !e.repeat) {
+      this.pendingMeow = true;
+    }
 
-    // Exploration test tools (ONLY active in El Otro Lado)
+    // Exploration test tools (ONLY active in solo El Otro Lado, disabled in multiplayer)
     if (this.isInOtherSide() && !e.repeat) {
       if (e.code === 'KeyP') {
         this.showDebugStats = !this.showDebugStats;
         this.emitHud();
-      } else if (e.code.startsWith('Digit')) {
+      } else if (!this.isMultiplayer && e.code.startsWith('Digit')) {
         const slot = Number(e.code.slice(5));
         if (slot >= 1 && slot <= 8) {
           this.teleportOtherSideTestPoint(slot);
@@ -2104,16 +2394,26 @@ export class GameEngine {
 
   private readonly onWindowBlur = () => {
     this.clearInputs();
-    if (this.screen === 'playing') {
+    if (this.screen === 'playing' && !this.isMultiplayer) {
       this.setPaused(true);
     }
   };
 
   private readonly onVisibilityChange = () => {
-    if (!document.hidden) return;
-    this.clearInputs();
-    if (this.screen === 'playing') {
-      this.setPaused(true);
+    if (document.hidden) {
+      this.clearInputs();
+      if (this.screen === 'playing' && !this.isMultiplayer) {
+        this.setPaused(true);
+      }
+      return;
+    }
+    // Returning from background tab: reset frame clock & remote interpolation smoothly so nobody speeds up or teleports
+    this.lastTimestamp = performance.now();
+    this.mpSendAccum = 0;
+    if (this.isMultiplayer && this.mpClient) {
+      this.remotePlayers.resetInterpolationAfterTabResume(
+        this.mpClient.getEstimatedServerTime(),
+      );
     }
   };
 
@@ -2664,6 +2964,24 @@ export class GameEngine {
       return;
     }
 
+    // In multiplayer, pause overlay never halts remote players, doors, atmosphere, or network sync
+    if (this.screen === 'paused' && this.isMultiplayer && this.level2OtherSide?.isLoaded) {
+      this.updateMultiplayerLive(dt, 0, false);
+      this.level2OtherSide.updateAtmosphere(
+        dt,
+        this.elapsed,
+        this.playerPos,
+        [],
+        this.reducedMotion,
+      );
+      this.audio.updateAmbience(dt, 0, false);
+      if (this.subtitleTimer > 0) {
+        this.subtitleTimer -= dt;
+        if (this.subtitleTimer <= 0) this.subtitle = null;
+      }
+      return;
+    }
+
     if (this.screen !== 'playing') {
       return;
     }
@@ -2703,10 +3021,25 @@ export class GameEngine {
     this.cameraYaw -= input.lookDeltaX;
     this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + input.lookDeltaY, pitchMin, pitchMax);
 
-    // 2. Flashlight toggle, posture toggles & battery drain
+    // 2. Flashlight toggle, meow call (M), posture toggles & battery drain
     if (input.flashlightTogglePressed) {
       this.flashlightOn = !this.flashlightOn;
       this.audio.playFlashlightClick(this.flashlightOn);
+      if (this.isMultiplayer && this.mpClient) {
+        this.mpClient.sendPlayerSound('flashlight', { on: this.flashlightOn });
+      }
+    }
+
+    this.meowCooldown = Math.max(0, this.meowCooldown - dt);
+    if (this.pendingMeow) {
+      this.pendingMeow = false;
+      if (this.meowCooldown <= 0) {
+        this.meowCooldown = 0.85;
+        this.audio.playCatMeow(this.selectedCatId, 'warn');
+        if (this.isMultiplayer && this.mpClient) {
+          this.mpClient.sendPlayerSound('meow', { mood: 'warn' });
+        }
+      }
     }
 
     this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
@@ -2915,6 +3248,19 @@ export class GameEngine {
       );
     }
 
+    // Soft player-to-player push in multiplayer (prevents overlap without blocking doorways)
+    if (this.isMultiplayer) {
+      this.remotePlayers.applySoftSeparation(
+        this.playerPos,
+        activeWorld,
+        PLAYER_BALANCE.actorRadius,
+        postureHeight,
+        dt,
+      );
+    }
+    this.mpLastMoveMag = moveMag;
+    this.mpLastSprinting = isSprinting;
+
     // Vertical resolution: smooth ramps/steps and gravity fall (no fall damage) in El Otro Lado
     if (isOtherSide) {
       if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
@@ -3004,17 +3350,22 @@ export class GameEngine {
       if (input.interactPressed && nextTarget) {
         if (nextTarget.kind === 'door') {
           const door = otherSide.doors[nextTarget.doorIndex];
-          const res = otherSide.toggleDoor(door, [
-            { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
-            { pos: this.ally.rig.root.position, radius: 0.42 },
-          ]);
-          if (res.blocked) {
-            this.showSubtitle(
-              { speaker: 'Puerta', text: 'No se puede cerrar: hay alguien en el paso', tone: 'system' },
-              2.0,
-            );
-          } else if (res.changed) {
-            this.audio.playSelectTick();
+          if (this.isMultiplayer && this.mpClient) {
+            // Authoritative server door toggle in multiplayer
+            this.mpClient.sendToggleDoor(door.id, door.art.nodo);
+          } else {
+            const res = otherSide.toggleDoor(door, [
+              { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
+              { pos: this.ally.rig.root.position, radius: 0.42 },
+            ]);
+            if (res.blocked) {
+              this.showSubtitle(
+                { speaker: 'Puerta', text: 'No se puede cerrar: hay alguien en el paso', tone: 'system' },
+                2.0,
+              );
+            } else if (res.changed) {
+              this.audio.playSelectTick();
+            }
           }
         } else if (nextTarget.kind === 'ladder' && otherSide.ladder) {
           const dest = nextTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
@@ -3769,33 +4120,38 @@ export class GameEngine {
       this.showSubtitle(pacing.cue, 4.8);
     }
 
-    // 13. Update Ally AI
+    // 13. Update Ally AI (single-player) OR Remote Players + 15 Hz sync (multiplayer)
     const portalPosition = this.getActivePortalPosition();
     const portalDistance = this.playerPos.distanceTo(portalPosition);
-    const allyOut = this.ally.update(
-      dt,
-      this.playerPos,
-      this.cameraYaw,
-      activeEnemies,
-      activeWorld,
-      this.hasBat,
-      this.battery,
-      portalDistance,
-      this.health,
-      this.postura,
-      this.lowCeilingSquish,
-      isOtherSide ? this._allyAvoidBoxes : undefined,
-    );
-    if (allyOut.triggeredDistraction) {
-      this.audio.playWalkieCue();
-      this.audio.playCatMeow(this.allyCatId, 'warn');
-    }
-    if (allyOut.hintCue && !pacing.cue) {
-      this.audio.playWalkieCue();
-      if (allyOut.hintCue.tone === 'warning') {
+    if (this.isMultiplayer) {
+      this.ally.rig.root.visible = false;
+      this.updateMultiplayerLive(dt, this.mpLastMoveMag, this.mpLastSprinting);
+    } else {
+      const allyOut = this.ally.update(
+        dt,
+        this.playerPos,
+        this.cameraYaw,
+        activeEnemies,
+        activeWorld,
+        this.hasBat,
+        this.battery,
+        portalDistance,
+        this.health,
+        this.postura,
+        this.lowCeilingSquish,
+        isOtherSide ? this._allyAvoidBoxes : undefined,
+      );
+      if (allyOut.triggeredDistraction) {
+        this.audio.playWalkieCue();
         this.audio.playCatMeow(this.allyCatId, 'warn');
       }
-      this.showSubtitle(allyOut.hintCue, 4.6);
+      if (allyOut.hintCue && !pacing.cue) {
+        this.audio.playWalkieCue();
+        if (allyOut.hintCue.tone === 'warning') {
+          this.audio.playCatMeow(this.allyCatId, 'warn');
+        }
+        this.showSubtitle(allyOut.hintCue, 4.6);
+      }
     }
 
     // 14. Check Portal Goal Completion (legacy Level 2 completes prototype; test map notifies)
@@ -3877,6 +4233,43 @@ export class GameEngine {
     }
   }
 
+  private updateMultiplayerLive(dt: number, moveMag: number, isSprinting: boolean): void {
+    if (!this.mpClient || !this.level2OtherSide?.isLoaded) return;
+
+    this.remotePlayers.update(
+      dt,
+      this.elapsed,
+      this.mpClient.getEstimatedServerTime(),
+      this.camera.position,
+      this.level2OtherSide.world,
+      this.audio,
+    );
+
+    // Send local state at 15 Hz (never burst while tab is hidden)
+    if (!document.hidden) {
+      this.mpSendAccum += dt;
+      const sendInterval = 1 / SNAPSHOT_HZ;
+      if (this.mpSendAccum >= sendInterval) {
+        this.mpSendAccum = this.mpSendAccum % sendInterval;
+        this.mpClient.sendPlayerState({
+          x: this.playerPos.x,
+          y: this.playerPos.y,
+          z: this.playerPos.z,
+          yaw: this.playerYaw,
+          pitch: this.currentAimPitch,
+          postura: this.postura,
+          cameraView: this.settings.cameraView,
+          flashlightOn: this.flashlightOn && this.battery > 0.5,
+          flashlightFocused: this.flashlightFocused,
+          animPhase: this.playerAnimPhase,
+          moveMag,
+          isSprinting,
+          aplastado: this.lowCeilingSquish,
+        });
+      }
+    }
+  }
+
   private emitHud(): void {
     const bp = LEVEL_BLUEPRINTS[this.levelId];
     const isOtherSide = this.isInOtherSide();
@@ -3954,6 +4347,23 @@ export class GameEngine {
               calls: this.renderer.info.render.calls,
             }
           : null,
+      multiplayer: (() => {
+        if (!this.isMultiplayer || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        const room = st.room;
+        if (!room) return null;
+        const connectedCount = room.players.filter((p) => p.connected).length;
+        const me = room.players.find((p) => p.id === st.playerId);
+        return {
+          roomCode: room.code,
+          remainingSec: this.mpRemainingSec,
+          playerCount: room.players.length,
+          connectedCount,
+          pingMs: st.pingMs,
+          connectionStatus: st.status,
+          isHost: Boolean(me?.isHost),
+        };
+      })(),
     });
   }
 
@@ -4087,6 +4497,9 @@ export class GameEngine {
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
+    this.mpUnsubEvents?.();
+    this.mpUnsubEvents = null;
+    this.remotePlayers.dispose();
     this.audio.dispose();
     this.textures.dispose();
     disposeFirstPersonHandRig(this.fpHandRig);

@@ -420,8 +420,8 @@ export class Level2OtherSideScene {
             const irregular =
               Math.sin(wx * 0.31 + wz * 0.27) * 0.35 +
               Math.cos(wx * 0.67 - wz * 0.51) * 0.22;
-            const inner = 1.9 + irregular;
-            const outer = 3.25 + irregular;
+            const inner = -0.3 + irregular;
+            const outer = 1.0 + irregular;
             const t = THREE.MathUtils.clamp((dPath - inner) / Math.max(0.25, outer - inner), 0, 1);
             const smooth = t * t * (3 - 2 * t);
             pathWeights[idx] = 1 - smooth;
@@ -991,6 +991,34 @@ export class Level2OtherSideScene {
     door.targetValue = nextClosed ? 0 : door.art.reposo;
     this.collision.cerrarPuerta(door.id, door.art.nodo, nextClosed);
     return { changed: true, blocked: false, closed: nextClosed };
+  }
+
+  public findDoor(objectId: string, nodeName: string): DoorController | null {
+    for (let i = 0; i < this.doors.length; i++) {
+      const door = this.doors[i];
+      if (door.id === objectId && door.art.nodo === nodeName) {
+        return door;
+      }
+    }
+    return null;
+  }
+
+  public setDoorStateFromServer(
+    objectId: string,
+    nodeName: string,
+    closed: boolean,
+    snap = false,
+  ): boolean {
+    const door = this.findDoor(objectId, nodeName);
+    if (!door) return false;
+    door.closed = closed;
+    door.targetValue = closed ? 0 : door.art.reposo;
+    if (snap) {
+      door.currentValue = door.targetValue;
+      moverArticulacion(door.node, door.art, door.currentValue);
+    }
+    this.collision.cerrarPuerta(door.id, door.art.nodo, closed);
+    return true;
   }
 
   public setParticleQualityScale(_scale: number): void {

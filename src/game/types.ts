@@ -108,6 +108,16 @@ export interface DebugStats {
   calls: number;
 }
 
+export interface MultiplayerHudInfo {
+  roomCode: string;
+  remainingSec: number;
+  playerCount: number;
+  connectedCount: number;
+  pingMs: number | null;
+  connectionStatus: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
+  isHost: boolean;
+}
+
 export interface GameHudState {
   screen: GameScreen;
   levelId: LevelId;
@@ -153,6 +163,7 @@ export interface GameHudState {
   mapLoadingLabel: string;
   interactPrompt: string | null;
   debugStats: DebugStats | null;
+  multiplayer: MultiplayerHudInfo | null;
 }
 
 export interface SavedProgress {

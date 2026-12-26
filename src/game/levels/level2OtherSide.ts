@@ -19,6 +19,7 @@ import {
   MAPA,
   OBJETOS,
   PORTAL,
+  puntoDe,
   terreno,
 } from '../assets/forest3d/forestLayout';
 
@@ -33,7 +34,7 @@ import { PROP_INFO } from '../assets/forest3d/forestPropInfo';
 import { CON_VERSION_LEJOS, VIENTO } from '../assets/forest3d/naturaleza';
 import { WorldCollision } from '../assets/forest3d/worldCollision';
 import { RetroSynthAudio } from '../audio/synthAudio';
-import { EnemySpawnConfig, QualityLevel } from '../types';
+import { EnemySpawnConfig, Postura, QualityLevel } from '../types';
 import {
   ActiveCheckpoint,
   ActiveEnemyTrailInput,
@@ -54,10 +55,27 @@ export interface DoorController {
   art: Articulacion;
   node: THREE.Object3D;
   worldCenter: THREE.Vector3;
+  closedCenter: THREE.Vector3;
+  hingePos: THREE.Vector3;
   worldBox: THREE.Box3;
+  isFurniture: boolean;
   closed: boolean;
   currentValue: number;
   targetValue: number;
+}
+
+export type HidingSpotKind = 'acostado' | 'agachado' | 'escondite';
+
+export interface HidingSpotController {
+  id: string; // `${objectId}:${pointName}`
+  objectId: string;
+  pointName: string;
+  kind: HidingSpotKind;
+  postura: Postura;
+  actionLabel: string;
+  worldPos: THREE.Vector3;
+  outwardYaw: number;
+  wardrobeDoor: DoorController | null;
 }
 
 export interface LadderController {
@@ -216,6 +234,7 @@ export class Level2OtherSideScene {
   public readonly world: WorldAdapter;
 
   public readonly doors: DoorController[] = [];
+  public readonly hidingSpots: HidingSpotController[] = [];
   public ladder: LadderController | null = null;
   public isLoaded = false;
 
@@ -230,6 +249,8 @@ export class Level2OtherSideScene {
   private lampAnchors: LampAnchor[] = [];
   private pooledLights: THREE.PointLight[] = [];
   private waterMat: THREE.MeshStandardMaterial | null = null;
+  private nightSkyDome: THREE.Mesh | null = null;
+  private nightSkyUniforms: { uTime: { value: number } } | null = null;
   private indoorZones: THREE.Box3[] = [];
   private ownGeometries: THREE.BufferGeometry[] = [];
   private ownMaterials: THREE.Material[] = [];
@@ -282,6 +303,7 @@ export class Level2OtherSideScene {
 
     onProgress?.({ progress: 0.9, label: 'Creando lago y arroyo...' });
     this.buildWater();
+    this.buildNightSkyDome();
 
     onProgress?.({ progress: 0.94, label: 'Colocando casa y lugares...' });
     this.buildPlacedObjects(this.assets);
@@ -569,6 +591,136 @@ export class Level2OtherSideScene {
     this.group.add(streamMesh);
   }
 
+  /**
+   * Procedural night sky dome behind the forest silhouettes: dark-blue gradient, soft crisp stars,
+   * pale moon disc with subtle atmospheric halo, and faint wispy clouds. Adds zero scene lighting.
+   */
+  private buildNightSkyDome(): void {
+    const geo = new THREE.SphereGeometry(240, 32, 20);
+    this.ownGeometries.push(geo);
+
+    const uniforms = {
+      uTime: { value: 0 },
+    };
+    this.nightSkyUniforms = uniforms;
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false,
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float amp = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += amp * valueNoise(p);
+            p = p * 2.03 + vec2(17.1, 9.4);
+            amp *= 0.5;
+          }
+          return v;
+        }
+
+        float starLayer(vec2 uv, float scale, float threshold) {
+          vec2 gv = fract(uv * scale) - 0.5;
+          vec2 id = floor(uv * scale);
+          float rnd = hash21(id);
+          if (rnd < threshold) return 0.0;
+          vec2 jitter = vec2(hash21(id + 13.7) - 0.5, hash21(id + 29.3) - 0.5) * 0.58;
+          float d = length(gv - jitter);
+          float size = mix(0.025, 0.065, fract(rnd * 37.3));
+          float star = smoothstep(size, 0.0, d);
+          float twinkle = 0.78 + 0.22 * sin(uTime * (0.9 + fract(rnd * 19.1) * 1.4) + rnd * 62.8);
+          return star * twinkle * smoothstep(threshold, 1.0, rnd);
+        }
+
+        void main() {
+          vec3 dir = normalize(vDir);
+          float elev = clamp(dir.y, 0.0, 1.0);
+
+          // Deep night blue zenith-to-horizon gradient (subtle so forest stays dark & atmospheric)
+          vec3 horizonCol = vec3(0.032, 0.058, 0.11);
+          vec3 midCol     = vec3(0.015, 0.032, 0.072);
+          vec3 zenithCol  = vec3(0.006, 0.014, 0.036);
+          vec3 col = mix(horizonCol, midCol, smoothstep(0.0, 0.34, elev));
+          col = mix(col, zenithCol, smoothstep(0.28, 0.85, elev));
+
+          // Stars projected onto upper hemisphere (faded near horizon haze)
+          float skyMask = smoothstep(0.04, 0.24, elev);
+          vec2 sphereUv = vec2(atan(dir.z, dir.x) / 6.2831853 + 0.5, acos(clamp(dir.y, -1.0, 1.0)) / 3.1415926);
+          float stars =
+            starLayer(sphereUv, 95.0, 0.925) * 0.9 +
+            starLayer(sphereUv + vec2(0.37, 0.19), 175.0, 0.945) * 0.55;
+
+          // Subtle night moon high over the forest (-Z / +X quadrant)
+          vec3 moonDir = normalize(vec3(0.32, 0.52, -0.79));
+          float moonDot = max(0.0, dot(dir, moonDir));
+          float moonAngle = acos(clamp(moonDot, -1.0, 1.0));
+          float moonDisc = smoothstep(0.036, 0.029, moonAngle);
+          // Subtle lunar maria shading on the disc
+          float maria = fbm(vec2(dot(dir, vec3(0.9, 0.1, 0.3)), dot(dir, vec3(-0.2, 0.85, 0.4))) * 34.0);
+          vec3 moonColor = mix(vec3(0.68, 0.74, 0.84), vec3(0.86, 0.90, 0.96), maria);
+          float moonHalo = exp(-moonAngle * 7.5) * 0.18 + exp(-moonAngle * 2.6) * 0.055;
+
+          // Faint drifting dark-blue night clouds
+          vec2 cloudUv = dir.xz / (elev + 0.24) * 1.45 + vec2(uTime * 0.0045, uTime * 0.0022);
+          float c1 = fbm(cloudUv);
+          float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.0025, 0.0));
+          float cloudDensity = smoothstep(0.50, 0.82, c1 * 0.72 + c2 * 0.28) * smoothstep(0.03, 0.26, elev) * (1.0 - smoothstep(0.75, 0.98, elev) * 0.35);
+          vec3 cloudCol = vec3(0.055, 0.088, 0.145) + vec3(0.07, 0.09, 0.12) * moonHalo * 2.4;
+
+          // Stars fade slightly behind thicker cloud wisps
+          col += vec3(0.78, 0.86, 0.98) * stars * skyMask * (1.0 - cloudDensity * 0.72);
+          col += vec3(0.45, 0.56, 0.74) * moonHalo;
+          col = mix(col, moonColor, moonDisc * (1.0 - cloudDensity * 0.35));
+          col = mix(col, cloudCol, cloudDensity * 0.42);
+
+          // Blend smoothly into dark fog below horizon
+          col = mix(vec3(0.016, 0.026, 0.044), col, smoothstep(-0.08, 0.06, dir.y));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.ownMaterials.push(mat);
+
+    const dome = new THREE.Mesh(geo, mat);
+    dome.name = 'other_side_night_sky';
+    dome.renderOrder = -10;
+    dome.frustumCulled = false;
+    dome.userData.sharedGeometry = true;
+    this.nightSkyDome = dome;
+    this.group.add(dome);
+  }
+
   private buildPlacedObjects(assets: LoadedForestAssets): void {
     const propsGroup = new THREE.Group();
     propsGroup.name = 'other_side_places';
@@ -582,7 +734,7 @@ export class Level2OtherSideScene {
         assets.propTemplates.get(obj.prop) ?? assets.naturalTemplates.get(obj.prop);
       if (!template) continue;
 
-      // Clone hierarchy ONLY (materials & geometries stay shared!)
+      // Clone hierarchy ONLY (materials & geometries stay shared, except piscina_umbral darkened 35%)
       const instance = template.clone(true);
       instance.position.set(obj.x, obj.y, obj.z);
       instance.rotation.set(0, obj.yaw, 0);
@@ -593,12 +745,34 @@ export class Level2OtherSideScene {
         obj.id !== 'piscina' &&
         obj.prop !== 'hongos' &&
         obj.prop !== 'capullo';
+      const isPoolRim = obj.prop === 'piscina_umbral';
 
       instance.traverse((child) => {
         if (child instanceof THREE.Mesh) {
           child.castShadow = castSh;
           child.receiveShadow = true;
           child.userData.sharedGeometry = true;
+
+          // Part C.3: darken pool rim/concrete by 35% so it doesn't look stark white at night
+          if (isPoolRim && child.material) {
+            if (Array.isArray(child.material)) {
+              child.material = child.material.map((m) => {
+                const cloned = m.clone();
+                if ('color' in cloned && cloned.color instanceof THREE.Color) {
+                  cloned.color.multiplyScalar(0.65);
+                }
+                this.ownMaterials.push(cloned);
+                return cloned;
+              });
+            } else {
+              const cloned = child.material.clone();
+              if ('color' in cloned && cloned.color instanceof THREE.Color) {
+                cloned.color.multiplyScalar(0.65);
+              }
+              this.ownMaterials.push(cloned);
+              child.material = cloned;
+            }
+          }
         }
       });
 
@@ -616,17 +790,31 @@ export class Level2OtherSideScene {
         }
       }
 
-      // 2. Doors with bloqueo (interactive via R)
+      // 2. Doors with bloqueo (house/cabin doors) AND furniture doors (puerta_ropero, puerta_armario)
       if (info?.articulaciones) {
         for (const art of info.articulaciones) {
-          if (!art.bloqueo) continue;
+          const isFurniture = art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario';
+          if (!art.bloqueo && !isFurniture) continue;
           const doorNode = findNodeByOriginalName(instance, art.nodo);
           if (!doorNode) continue;
 
-          // Ensure initial visual state is OPEN (rest pose art.reposo)
+          // Measure closed visual bounding box at 0 deg so closedCenter & worldBox are exact
+          moverArticulacion(doorNode, art, 0);
+          instance.updateMatrixWorld(true);
+          const hingePos = doorNode.getWorldPosition(new THREE.Vector3());
+          const closedNodeBox = new THREE.Box3().setFromObject(doorNode);
+          const closedCenter = closedNodeBox.isEmpty()
+            ? hingePos.clone()
+            : closedNodeBox.getCenter(new THREE.Vector3());
+
+          // Restore initial visual state to OPEN (rest pose art.reposo)
           moverArticulacion(doorNode, art, art.reposo);
-          const worldBox = localBoxToWorldBox(obj, art.bloqueo);
-          const worldCenter = worldBox.getCenter(new THREE.Vector3());
+          instance.updateMatrixWorld(true);
+
+          const worldBox = art.bloqueo ? localBoxToWorldBox(obj, art.bloqueo) : closedNodeBox.clone();
+          const worldCenter = art.bloqueo
+            ? worldBox.getCenter(new THREE.Vector3())
+            : closedCenter.clone();
 
           this.doors.push({
             id: obj.id,
@@ -634,7 +822,10 @@ export class Level2OtherSideScene {
             art,
             node: doorNode,
             worldCenter,
+            closedCenter,
+            hingePos,
             worldBox,
+            isFurniture,
             closed: false,
             currentValue: art.reposo,
             targetValue: art.reposo,
@@ -649,6 +840,104 @@ export class Level2OtherSideScene {
           bottomPos: localPointToWorld(obj, info.puntos.escalera_abajo),
           topPos: localPointToWorld(obj, info.puntos.escalera_arriba),
         };
+      }
+
+      // 3b. Hiding spots from PROP_INFO[obj.prop].puntos via puntoDe(obj.id, key)
+      if (info?.puntos) {
+        for (const pointName of Object.keys(info.puntos)) {
+          let kind: HidingSpotKind | null = null;
+          let postura: Postura = 'de_pie';
+          let actionLabel = 'Esconderse';
+          if (pointName.startsWith('acostado_')) {
+            kind = 'acostado';
+            postura = 'acostado';
+            actionLabel = 'Meterse debajo';
+          } else if (pointName.startsWith('agachado_')) {
+            kind = 'agachado';
+            postura = 'agachado';
+            actionLabel = 'Esconderse debajo';
+          } else if (pointName.startsWith('escondite_')) {
+            kind = 'escondite';
+            postura = 'de_pie';
+            actionLabel = 'Esconderse';
+          }
+          if (!kind) continue;
+
+          const worldCoords = puntoDe(obj.id, pointName);
+          if (!worldCoords) continue;
+          const worldPos = new THREE.Vector3(worldCoords.x, worldCoords.y, worldCoords.z);
+
+          // Associate any furniture door within < 1 m of an escondite_N spot
+          let wardrobeDoor: DoorController | null = null;
+          if (kind === 'escondite') {
+            let bestDoorDist = 1.0;
+            for (const door of this.doors) {
+              if (!door.isFurniture || door.id !== obj.id) continue;
+              const dHinge = Math.hypot(
+                door.hingePos.x - worldPos.x,
+                door.hingePos.z - worldPos.z,
+              );
+              const dCenter = Math.hypot(
+                door.closedCenter.x - worldPos.x,
+                door.closedCenter.z - worldPos.z,
+              );
+              const dVert = Math.abs(door.hingePos.y - worldPos.y);
+              const d = Math.min(dHinge, dCenter);
+              if (d < bestDoorDist && dVert < 1.5) {
+                bestDoorDist = d;
+                wardrobeDoor = door;
+              }
+            }
+          }
+
+          // Compute natural outward look yaw (for wardrobes: straight out through the door;
+          // for beds/tables/hollows: clearest open direction via collision check)
+          let outwardYaw = obj.yaw;
+          if (wardrobeDoor) {
+            const dx = wardrobeDoor.closedCenter.x - worldPos.x;
+            const dz = wardrobeDoor.closedCenter.z - worldPos.z;
+            if (dx * dx + dz * dz > 0.001) {
+              outwardYaw = Math.atan2(dx, dz);
+            }
+          } else {
+            let bestScore = -1;
+            for (let k = 0; k < 12; k++) {
+              const ang = obj.yaw + (k / 12) * Math.PI * 2;
+              const sx = Math.sin(ang);
+              const sz = Math.cos(ang);
+              const tx = worldPos.x + sx * 1.15;
+              const tz = worldPos.z + sz * 1.15;
+              const ty = this.collision.pisoEn(tx, tz, worldPos.y + 0.25);
+              if (Math.abs(ty - worldPos.y) > 0.65) continue;
+              let score = 0;
+              if (this.collision.cabe(tx, tz, ty, 0.36, 1.4)) score += 3;
+              else if (this.collision.cabe(tx, tz, ty, 0.36, 0.8)) score += 1.5;
+              // Check slightly further out too
+              const fx = worldPos.x + sx * 1.8;
+              const fz = worldPos.z + sz * 1.8;
+              const fy = this.collision.pisoEn(fx, fz, worldPos.y + 0.25);
+              if (Math.abs(fy - worldPos.y) <= 0.65 && this.collision.cabe(fx, fz, fy, 0.36, 1.4)) {
+                score += 2;
+              }
+              if (score > bestScore) {
+                bestScore = score;
+                outwardYaw = ang;
+              }
+            }
+          }
+
+          this.hidingSpots.push({
+            id: `${obj.id}:${pointName}`,
+            objectId: obj.id,
+            pointName,
+            kind,
+            postura,
+            actionLabel,
+            worldPos,
+            outwardYaw,
+            wardrobeDoor,
+          });
+        }
       }
 
       // 4. Indoor camera pull-in zones (house, cabin, radio shack, cave)
@@ -980,7 +1269,7 @@ export class Level2OtherSideScene {
     actors: { pos: THREE.Vector3; radius: number }[],
   ): { changed: boolean; blocked: boolean; closed: boolean } {
     const nextClosed = !door.closed;
-    if (nextClosed) {
+    if (nextClosed && !door.isFurniture) {
       for (const actor of actors) {
         if (this.isDoorBlockedByActor(door, actor.pos, actor.radius)) {
           return { changed: false, blocked: true, closed: door.closed };
@@ -989,8 +1278,24 @@ export class Level2OtherSideScene {
     }
     door.closed = nextClosed;
     door.targetValue = nextClosed ? 0 : door.art.reposo;
-    this.collision.cerrarPuerta(door.id, door.art.nodo, nextClosed);
+    if (!door.isFurniture) {
+      this.collision.cerrarPuerta(door.id, door.art.nodo, nextClosed);
+    }
     return { changed: true, blocked: false, closed: nextClosed };
+  }
+
+  public setDoorClosed(door: DoorController, closed: boolean, snap = false): boolean {
+    const changed = door.closed !== closed;
+    door.closed = closed;
+    door.targetValue = closed ? 0 : door.art.reposo;
+    if (snap) {
+      door.currentValue = door.targetValue;
+      moverArticulacion(door.node, door.art, door.currentValue);
+    }
+    if (!door.isFurniture) {
+      this.collision.cerrarPuerta(door.id, door.art.nodo, closed);
+    }
+    return changed;
   }
 
   public findDoor(objectId: string, nodeName: string): DoorController | null {
@@ -999,6 +1304,13 @@ export class Level2OtherSideScene {
       if (door.id === objectId && door.art.nodo === nodeName) {
         return door;
       }
+    }
+    return null;
+  }
+
+  public findHidingSpot(spotId: string): HidingSpotController | null {
+    for (let i = 0; i < this.hidingSpots.length; i++) {
+      if (this.hidingSpots[i].id === spotId) return this.hidingSpots[i];
     }
     return null;
   }
@@ -1017,7 +1329,9 @@ export class Level2OtherSideScene {
       door.currentValue = door.targetValue;
       moverArticulacion(door.node, door.art, door.currentValue);
     }
-    this.collision.cerrarPuerta(door.id, door.art.nodo, closed);
+    if (!door.isFurniture) {
+      this.collision.cerrarPuerta(door.id, door.art.nodo, closed);
+    }
     return true;
   }
 
@@ -1063,9 +1377,15 @@ export class Level2OtherSideScene {
       VIENTO.tiempo.value += dt;
     }
 
-    // 2. Subtle night water shimmer
+    // 2. Subtle night water shimmer + night sky dome follows player behind trees
     if (this.waterMat && !reducedMotion) {
       this.waterMat.roughness = 0.13 + Math.sin(elapsed * 1.4) * 0.025;
+    }
+    if (this.nightSkyDome) {
+      this.nightSkyDome.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
+    }
+    if (this.nightSkyUniforms && !reducedMotion) {
+      this.nightSkyUniforms.uTime.value = elapsed;
     }
 
     // 3. Animate doors smoothly
@@ -1184,6 +1504,9 @@ export class Level2OtherSideScene {
     this.lampAnchors.length = 0;
     this.pooledLights.length = 0;
     this.doors.length = 0;
+    this.hidingSpots.length = 0;
+    this.nightSkyDome = null;
+    this.nightSkyUniforms = null;
     this.group.clear();
   }
 }

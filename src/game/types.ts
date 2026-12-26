@@ -162,6 +162,8 @@ export interface GameHudState {
   mapLoadingProgress: number | null;
   mapLoadingLabel: string;
   interactPrompt: string | null;
+  hidingMode: 'none' | 'wardrobe' | 'under';
+  oculto: boolean;
   debugStats: DebugStats | null;
   multiplayer: MultiplayerHudInfo | null;
 }

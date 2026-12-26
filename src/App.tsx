@@ -69,6 +69,8 @@ const INITIAL_HUD: GameHudState = {
   mapLoadingProgress: null,
   mapLoadingLabel: '',
   interactPrompt: null,
+  hidingMode: 'none',
+  oculto: false,
   debugStats: null,
   multiplayer: null,
 };
@@ -283,25 +285,43 @@ export default function App() {
         </div>
       )}
 
-      {/* Dynamic map loading progress bar when entering the new exploration map */}
-      {loadState.status === 'ready' && hud.mapLoadingProgress !== null && (
-        <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-full max-w-xs space-y-3">
-            <h2 className="font-display text-3xl font-bold tracking-tight text-slate-50">
-              EL OTRO LADO
-            </h2>
-            <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
-              <div
-                className="h-full bg-sky-400 transition-transform duration-150 origin-left"
-                style={{ transform: `scaleX(${Math.max(0.03, Math.min(1, hud.mapLoadingProgress))})` }}
-              />
+      {/* Dynamic map loading progress bar (solo OR late-join multiplayer while match is already playing) */}
+      {loadState.status === 'ready' &&
+        hud.mapLoadingProgress !== null &&
+        mpState.room?.phase !== 'loading' && (
+          <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-full max-w-xs space-y-3">
+              <h2 className="font-display text-3xl font-bold tracking-tight text-slate-50">
+                EL OTRO LADO
+              </h2>
+              <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
+                <div
+                  className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                  style={{
+                    transform: `scaleX(${Math.max(0.03, Math.min(1, hud.mapLoadingProgress))})`,
+                  }}
+                />
+              </div>
+              <p className="text-xs tracking-wide text-slate-300">
+                {hud.mapLoadingLabel || 'Cargando mapa...'} ({Math.round(hud.mapLoadingProgress * 100)}%)
+              </p>
+              {mpState.room && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.cancelMultiplayerLoading();
+                    mpClient.leaveRoom();
+                    setMpLobbyOpen(false);
+                    engineRef.current?.returnToTitle();
+                  }}
+                  className="mt-2 py-2 px-4 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors"
+                >
+                  Salir de la sala
+                </button>
+              )}
             </div>
-            <p className="text-xs tracking-wide text-slate-300">
-              {hud.mapLoadingLabel || 'Cargando mapa...'} ({Math.round(hud.mapLoadingProgress * 100)}%)
-            </p>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Red edge flash when hit or in extreme danger */}
       {loadState.status === 'ready' &&
@@ -335,6 +355,7 @@ export default function App() {
           onPause={() => engineRef.current?.setPaused(true)}
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
+          onInteract={() => engineRef.current?.triggerInteract()}
         />
       )}
 
@@ -377,6 +398,7 @@ export default function App() {
           onRetryCheckpoint={() => engineRef.current?.retryFromCheckpoint()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}
           onLeaveMultiplayerRoom={() => {
+            engineRef.current?.cancelMultiplayerLoading();
             mpClient.leaveRoom();
             setMpLobbyOpen(false);
             engineRef.current?.returnToTitle();
@@ -385,12 +407,17 @@ export default function App() {
           onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
           isMultiplayer={Boolean(mpState.room && mpState.room.phase === 'playing')}
           multiplayerRoomCode={mpState.room?.code ?? null}
+          savedMultiplayerCode={mpState.savedSessionCode}
+          onResumeMultiplayerSession={() => {
+            setMpLobbyOpen(true);
+            mpClient.resumeSavedSession();
+          }}
         />
       )}
 
-      {/* Multiplayer Room & Invite Lobby */}
+      {/* Multiplayer Room, Loading Wait Screen & Invite Lobby */}
       {loadState.status === 'ready' &&
-        mpLobbyOpen &&
+        (mpLobbyOpen || mpState.room?.phase === 'loading') &&
         mpState.room?.phase !== 'playing' && (
           <MultiplayerLobby
             client={mpClient}
@@ -398,6 +425,13 @@ export default function App() {
             defaultCatId={hud.playerCatId}
             initialMode={mpInitialMode}
             initialJoinCode={mpInitialCode}
+            mapLoadingProgress={hud.mapLoadingProgress}
+            mapLoadingLabel={hud.mapLoadingLabel}
+            onLeaveRoom={() => {
+              engineRef.current?.cancelMultiplayerLoading();
+              mpClient.leaveRoom();
+              engineRef.current?.returnToTitle();
+            }}
             onClose={() => setMpLobbyOpen(false)}
           />
         )}

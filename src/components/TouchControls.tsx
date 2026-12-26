@@ -1,8 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { DoorOpen, Eye, Flashlight, Footprints, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
-
-const PRONE_HOLD_MS = 360;
 
 const TouchPostureIcon: React.FC<{ postura: Postura }> = ({ postura }) => {
   if (postura === 'agachado') {
@@ -69,9 +67,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const lookPointerId = useRef<number | null>(null);
   const focusPointerId = useRef<number | null>(null);
   const sprintPointerId = useRef<number | null>(null);
-  const posturePointerId = useRef<number | null>(null);
-  const postureHoldTimer = useRef<number | null>(null);
-  const postureLongFired = useRef(false);
   const stickSprintRef = useRef(false);
   const buttonSprintRef = useRef(false);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -81,14 +76,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const maxRadius = 38;
   const edgeSprintThreshold = maxRadius * 0.88;
-
-  useEffect(() => {
-    return () => {
-      if (postureHoldTimer.current !== null) {
-        window.clearTimeout(postureHoldTimer.current);
-      }
-    };
-  }, []);
 
   const syncSprint = () => {
     onSprintChange(stickSprintRef.current || buttonSprintRef.current);
@@ -199,50 +186,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     syncSprint();
   };
 
-  const clearPostureTimer = () => {
-    if (postureHoldTimer.current !== null) {
-      window.clearTimeout(postureHoldTimer.current);
-      postureHoldTimer.current = null;
-    }
-  };
-
-  const handlePostureDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (posturePointerId.current !== null) return;
-    posturePointerId.current = e.pointerId;
-    postureLongFired.current = false;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    clearPostureTimer();
-    postureHoldTimer.current = window.setTimeout(() => {
-      postureHoldTimer.current = null;
-      postureLongFired.current = true;
-      onToggleProne();
-    }, PRONE_HOLD_MS);
-  };
-
-  const handlePostureUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (e.pointerId !== posturePointerId.current) return;
-    posturePointerId.current = null;
-    clearPostureTimer();
-    if (!postureLongFired.current) {
-      onToggleCrouch();
-    }
-    postureLongFired.current = false;
-  };
-
-  const handlePostureCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (e.pointerId !== posturePointerId.current) return;
-    posturePointerId.current = null;
-    clearPostureTimer();
-    postureLongFired.current = false;
-  };
-
   const distractReady = hud.allyDistractCooldown <= 0.1;
   const sprintingVisual = (stickEdgeSprint || buttonSprintActive) && !hud.exhausted;
-  const postureShortLabel =
-    hud.postura === 'acostado' ? 'Acost.' : hud.postura === 'agachado' ? 'Sigilo' : 'Postura';
 
   return (
     <>
@@ -296,10 +241,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               e.stopPropagation();
               onInteract();
             }}
-            className="min-h-12 px-4 rounded-xl bg-sky-950/92 border border-sky-400/75 text-sky-100 text-xs font-semibold flex items-center gap-2 active:bg-sky-700/90 whitespace-nowrap shrink-0 shadow-lg"
+            className="min-h-14 px-5 rounded-xl bg-sky-950/95 border-2 border-sky-400/85 text-sky-50 text-sm font-bold flex items-center gap-2.5 active:bg-sky-700/90 whitespace-nowrap shrink-0 shadow-xl"
             aria-label={hud.interactPrompt}
           >
-            <DoorOpen className="w-4 h-4 text-sky-300" />
+            <DoorOpen className="w-5 h-5 text-sky-300 shrink-0" />
             <span>{hud.interactPrompt}</span>
           </button>
         )}
@@ -325,24 +270,40 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             <span>Correr</span>
           </button>
 
-          {/* Unified Posture Button: short tap = agachado, hold = acostado */}
+          {/* Direct Tap: Agacharse */}
           <button
             type="button"
-            onPointerDown={handlePostureDown}
-            onPointerUp={handlePostureUp}
-            onPointerCancel={handlePostureCancel}
-            onLostPointerCapture={handlePostureCancel}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleCrouch();
+            }}
+            className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              hud.postura === 'agachado'
+                ? 'bg-emerald-950/90 border-emerald-400/75 text-emerald-200'
+                : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
+            }`}
+            aria-label="Agacharse"
+          >
+            <TouchPostureIcon postura="agachado" />
+            <span>Agachar</span>
+          </button>
+
+          {/* Direct Tap: Acostarse */}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleProne();
+            }}
             className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               hud.postura === 'acostado'
                 ? 'bg-teal-950/90 border-teal-400/75 text-teal-200'
-                : hud.postura === 'agachado'
-                  ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-200'
-                  : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
+                : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
             }`}
-            aria-label="Toque corto: agacharse. Mantener: acostarse."
+            aria-label="Acostarse"
           >
-            <TouchPostureIcon postura={hud.postura} />
-            <span>{postureShortLabel}</span>
+            <TouchPostureIcon postura="acostado" />
+            <span>Acostarse</span>
           </button>
 
           {/* Camera View Toggle (1P / 3P) */}
@@ -415,8 +376,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
-          {/* Improvised Bat Attack (visible once picked up, disabled while prone) */}
-          {hud.hasBat && hud.postura !== 'acostado' && (
+          {/* Improvised Bat Attack (visible once picked up, only while standing) */}
+          {hud.hasBat && hud.postura === 'de_pie' && (
             <button
               type="button"
               onPointerDown={(e) => {

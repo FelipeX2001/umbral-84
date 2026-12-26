@@ -71,6 +71,7 @@ interface GameHudProps {
   onPause: () => void;
   onSkipIntro: () => void;
   onAllyDistract: () => void;
+  onInteract: () => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -81,6 +82,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onPause,
   onSkipIntro,
   onAllyDistract,
+  onInteract,
 }) => {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
 
@@ -165,6 +167,34 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="fixed inset-0 pointer-events-none z-20">
+      {/* Wardrobe Slats ("rendijas") Framing Overlay when peeking out from inside a wardrobe */}
+      {hud.hidingMode === 'wardrobe' && (
+        <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden" aria-hidden="true">
+          {/* Dark interior wooden door frame edges */}
+          <div className="absolute inset-x-0 top-0 h-[19vh] bg-gradient-to-b from-[#040302] via-[#090604]/96 to-transparent" />
+          <div className="absolute inset-x-0 bottom-0 h-[21vh] bg-gradient-to-t from-[#040302] via-[#090604]/96 to-transparent" />
+          <div className="absolute inset-y-0 left-0 w-[14vw] bg-gradient-to-r from-[#040302] via-[#0a0705]/95 to-transparent" />
+          <div className="absolute inset-y-0 right-0 w-[14vw] bg-gradient-to-l from-[#040302] via-[#0a0705]/95 to-transparent" />
+          {/* Horizontal louvered wooden slats across top & bottom leaving a clear central peek band */}
+          <div
+            className="absolute inset-x-0 top-[14vh] h-[22vh] opacity-90"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(180deg, rgba(6,4,3,0.94) 0px, rgba(6,4,3,0.94) 15px, rgba(16,11,8,0.22) 15px, rgba(16,11,8,0.0) 27px)',
+            }}
+          />
+          <div
+            className="absolute inset-x-0 bottom-[14vh] h-[22vh] opacity-90"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(180deg, rgba(6,4,3,0.94) 0px, rgba(6,4,3,0.94) 15px, rgba(16,11,8,0.22) 15px, rgba(16,11,8,0.0) 27px)',
+            }}
+          />
+          {/* Subtle vertical center stile shadow */}
+          <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-[3px] bg-[#050302]/45" />
+        </div>
+      )}
+
       {/* Subtle crosshair center aim dot */}
       <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
         <div
@@ -255,21 +285,23 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Current Posture Icon */}
+          {/* Current Posture Icon + Oculto badge */}
           <div
             className={`h-8 px-2 rounded-md border flex items-center gap-1.5 shrink-0 transition-colors ${
-              hud.postura === 'acostado'
-                ? 'bg-teal-950/75 border-teal-400/60 text-teal-200'
-                : hud.postura === 'agachado'
-                  ? 'bg-emerald-950/75 border-emerald-400/60 text-emerald-200'
-                  : 'bg-slate-900/75 border-slate-700/70 text-slate-300'
+              hud.oculto
+                ? 'bg-indigo-950/85 border-indigo-400/70 text-indigo-200'
+                : hud.postura === 'acostado'
+                  ? 'bg-teal-950/75 border-teal-400/60 text-teal-200'
+                  : hud.postura === 'agachado'
+                    ? 'bg-emerald-950/75 border-emerald-400/60 text-emerald-200'
+                    : 'bg-slate-900/75 border-slate-700/70 text-slate-300'
             }`}
-            title={`Postura: ${POSTURE_LABELS[hud.postura]}`}
-            aria-label={`Postura actual: ${POSTURE_LABELS[hud.postura]}`}
+            title={hud.oculto ? 'Oculto (sin linterna)' : `Postura: ${POSTURE_LABELS[hud.postura]}`}
+            aria-label={hud.oculto ? 'Oculto' : `Postura actual: ${POSTURE_LABELS[hud.postura]}`}
           >
             <PostureSilhouetteIcon postura={hud.postura} className="w-4 h-4 shrink-0" />
             <span className="hidden lg:inline text-[11px] font-medium whitespace-nowrap">
-              {POSTURE_LABELS[hud.postura]}
+              {hud.oculto ? 'Oculto' : POSTURE_LABELS[hud.postura]}
             </span>
           </div>
 
@@ -407,14 +439,19 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Contextual Interaction Prompt (Desktop) */}
+      {/* Single Large Contextual Action Button (Desktop: R key or click) */}
       {!showTouchControls && hud.interactPrompt && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-36 z-20 px-3.5 py-1.5 rounded-md bg-[#060b16]/92 border border-sky-400/65 text-xs text-slate-100 flex items-center gap-2 shadow-lg">
-          <kbd className="px-1.5 py-0.5 rounded bg-sky-950/90 border border-sky-400/70 text-sky-200 font-semibold text-[11px]">
+        <button
+          type="button"
+          data-ui-control="true"
+          onClick={onInteract}
+          className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-36 z-20 min-h-12 px-5 py-2.5 rounded-xl bg-[#071122]/94 hover:bg-[#0c1c36] border-2 border-sky-400/80 text-slate-50 text-sm font-semibold flex items-center gap-3 shadow-xl transition-colors"
+        >
+          <kbd className="min-w-7 h-7 px-2 rounded-md bg-sky-500/20 border border-sky-300/80 text-sky-200 font-bold text-xs flex items-center justify-center">
             R
           </kbd>
-          <span className="font-medium whitespace-nowrap">{hud.interactPrompt}</span>
-        </div>
+          <span className="whitespace-nowrap tracking-wide">{hud.interactPrompt}</span>
+        </button>
       )}
 
       {/* Subtitle / Ally Radio Hint Banner */}
@@ -497,7 +534,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <Flashlight className="w-3.5 h-3.5 inline -mt-0.5 text-sky-400" />{' '}
                 {hud.flashlightOn ? 'Encendida' : 'Apagada'}
               </span>
-              {hud.hasBat && hud.postura !== 'acostado' && (
+              {hud.hasBat && hud.postura === 'de_pie' && (
                 <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="whitespace-nowrap text-amber-200">
@@ -509,7 +546,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="whitespace-nowrap text-sky-200">
-                    <strong>R</strong> Puerta / Escalera
+                    <strong>R</strong> Acción / Esconderse
                   </span>
                   {hud.multiplayer ? (
                     <>

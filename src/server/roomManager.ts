@@ -6,17 +6,22 @@ import {
   INICIO,
   MAPA,
   OBJETOS,
+  puntoDe,
   Vegetacion,
 } from '../game/assets/forest3d/forestLayout';
+import { getPropBuffer, PropName } from '../game/assets/forest3d/forestProps';
 import { PROP_INFO } from '../game/assets/forest3d/forestPropInfo';
 import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/worldCollision';
 import {
   ClientMessage,
+  CREATE_ROOM_COOLDOWN_MS,
   DIFFICULTY_PRESETS,
   DifficultyId,
   DoorSyncState,
   EMPTY_ROOM_TTL_MS,
+  LOADING_TIMEOUT_MS,
   MAX_ROOM_PLAYERS,
+  MAX_TOTAL_ROOMS,
   MIN_MATCH_PLAYERS,
   PlayerStateSample,
   PROTOCOL_VERSION,
@@ -47,6 +52,7 @@ interface DoorRecord {
   key: string;
   objectId: string;
   nodeName: string;
+  isFurniture: boolean;
   closed: boolean;
   centerX: number;
   centerY: number;
@@ -57,6 +63,16 @@ interface DoorRecord {
   maxY: number;
   minZ: number;
   maxZ: number;
+}
+
+interface HidingSpotRecord {
+  id: string;
+  objectId: string;
+  pointName: string;
+  x: number;
+  y: number;
+  z: number;
+  wardrobeDoorKey: string | null;
 }
 
 interface LadderLink {
@@ -70,12 +86,14 @@ interface ServerPlayer {
   name: string;
   catId: CatModelId;
   ready: boolean;
+  loaded: boolean;
   joinedAt: number;
   connected: boolean;
   disconnectedAt: number | null;
   sink: ConnectionSink | null;
   lastSeq: number;
   lastStateServerMs: number;
+  hidingSpotId: string | null;
   state: PlayerStateSample;
 }
 
@@ -86,11 +104,15 @@ interface Room {
   hostId: string;
   createdAt: number;
   emptySince: number | null;
+  loadingStartedAt: number | null;
+  loadingDeadlineMs: number | null;
+  lastLoadingSecBroadcast: number;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
   collision: WorldCollision;
   doors: Map<string, DoorRecord>;
+  hidingOccupancy: Map<string, string>; // spotId -> playerId
 }
 
 function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw: number }): PlayerStateSample {
@@ -108,58 +130,183 @@ function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw:
     moveMag: 0,
     isSprinting: false,
     aplastado: 0,
+    oculto: false,
   };
 }
 
-function buildDoorRecordsFromLayout(): Map<string, DoorRecord> {
+/**
+ * Extracts local node translations directly from a GLB binary's JSON chunk without Three.js.
+ * Used on the server to locate furniture door hinges (puerta_ropero, puerta_armario) dynamically.
+ */
+async function readGlbNodeLocalPositions(prop: PropName): Promise<Map<string, [number, number, number]>> {
+  const result = new Map<string, [number, number, number]>();
+  try {
+    const buf = await getPropBuffer(prop);
+    if (!buf || buf.byteLength < 20) return result;
+    const view = new DataView(buf);
+    const jsonLen = view.getUint32(12, true);
+    const jsonBytes = new Uint8Array(buf, 20, jsonLen);
+    const jsonText = new TextDecoder('utf-8').decode(jsonBytes);
+    const gltf = JSON.parse(jsonText) as {
+      nodes?: Array<{ name?: string; translation?: [number, number, number]; children?: number[] }>;
+    };
+    const nodes = gltf.nodes ?? [];
+    const parentOf = new Map<number, number>();
+    nodes.forEach((n, idx) => {
+      if (n.children) {
+        for (const c of n.children) parentOf.set(c, idx);
+      }
+    });
+    const worldPosOf = (idx: number): [number, number, number] => {
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      let cur: number | undefined = idx;
+      let guard = 0;
+      while (cur !== undefined && guard < 20) {
+        const node = nodes[cur];
+        if (node?.translation) {
+          x += node.translation[0];
+          y += node.translation[1];
+          z += node.translation[2];
+        }
+        cur = parentOf.get(cur);
+        guard++;
+      }
+      return [x, y, z];
+    };
+    nodes.forEach((n, idx) => {
+      if (n.name) {
+        result.set(n.name, worldPosOf(idx));
+      }
+    });
+  } catch {
+    // Ignore if prop buffer is unavailable
+  }
+  return result;
+}
+
+function buildDoorRecordsFromLayout(
+  glbNodePosCache: Map<PropName, Map<string, [number, number, number]>>,
+): Map<string, DoorRecord> {
   const doors = new Map<string, DoorRecord>();
   for (const obj of OBJETOS) {
     const info = PROP_INFO[obj.prop];
     if (!info || !info.articulaciones) continue;
     for (const art of info.articulaciones) {
-      if (!art.bloqueo) continue;
-      const b = art.bloqueo;
-      const corners = [
-        localAMundo(obj, b.x0, b.y0, b.z0),
-        localAMundo(obj, b.x1, b.y0, b.z0),
-        localAMundo(obj, b.x0, b.y0, b.z1),
-        localAMundo(obj, b.x1, b.y0, b.z1),
-        localAMundo(obj, b.x0, b.y1, b.z0),
-        localAMundo(obj, b.x1, b.y1, b.z1),
-      ];
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
-      for (const c of corners) {
-        if (c.x < minX) minX = c.x;
-        if (c.x > maxX) maxX = c.x;
-        if (c.y < minY) minY = c.y;
-        if (c.y > maxY) maxY = c.y;
-        if (c.z < minZ) minZ = c.z;
-        if (c.z > maxZ) maxZ = c.z;
-      }
+      const isFurniture = art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario';
+      if (!art.bloqueo && !isFurniture) continue;
       const key = `${obj.id}:${art.nodo}`;
-      doors.set(key, {
-        key,
-        objectId: obj.id,
-        nodeName: art.nodo,
-        closed: false,
-        centerX: (minX + maxX) * 0.5,
-        centerY: (minY + maxY) * 0.5,
-        centerZ: (minZ + maxZ) * 0.5,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        minZ,
-        maxZ,
-      });
+      if (art.bloqueo) {
+        const b = art.bloqueo;
+        const corners = [
+          localAMundo(obj, b.x0, b.y0, b.z0),
+          localAMundo(obj, b.x1, b.y0, b.z0),
+          localAMundo(obj, b.x0, b.y0, b.z1),
+          localAMundo(obj, b.x1, b.y0, b.z1),
+          localAMundo(obj, b.x0, b.y1, b.z0),
+          localAMundo(obj, b.x1, b.y1, b.z1),
+        ];
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (const c of corners) {
+          if (c.x < minX) minX = c.x;
+          if (c.x > maxX) maxX = c.x;
+          if (c.y < minY) minY = c.y;
+          if (c.y > maxY) maxY = c.y;
+          if (c.z < minZ) minZ = c.z;
+          if (c.z > maxZ) maxZ = c.z;
+        }
+        doors.set(key, {
+          key,
+          objectId: obj.id,
+          nodeName: art.nodo,
+          isFurniture: false,
+          closed: false,
+          centerX: (minX + maxX) * 0.5,
+          centerY: (minY + maxY) * 0.5,
+          centerZ: (minZ + maxZ) * 0.5,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          minZ,
+          maxZ,
+        });
+      } else {
+        // Furniture door without bloqueo: resolve world hinge position from cached GLB JSON header
+        const propNodes = glbNodePosCache.get(obj.prop);
+        const localPos = propNodes?.get(art.nodo) ?? [0, 0, 0];
+        const worldPos = localAMundo(obj, localPos[0], localPos[1], localPos[2]);
+        doors.set(key, {
+          key,
+          objectId: obj.id,
+          nodeName: art.nodo,
+          isFurniture: true,
+          closed: false,
+          centerX: worldPos.x,
+          centerY: worldPos.y + 0.9,
+          centerZ: worldPos.z,
+          minX: worldPos.x - 0.5,
+          maxX: worldPos.x + 0.5,
+          minY: worldPos.y,
+          maxY: worldPos.y + 1.9,
+          minZ: worldPos.z - 0.5,
+          maxZ: worldPos.z + 0.5,
+        });
+      }
     }
   }
   return doors;
+}
+
+function extractHidingSpotsFromLayout(
+  doorTemplate: Map<string, DoorRecord>,
+): Map<string, HidingSpotRecord> {
+  const spots = new Map<string, HidingSpotRecord>();
+  for (const obj of OBJETOS) {
+    const puntos = PROP_INFO[obj.prop]?.puntos;
+    if (!puntos) continue;
+    for (const pointName of Object.keys(puntos)) {
+      if (
+        !pointName.startsWith('acostado_') &&
+        !pointName.startsWith('agachado_') &&
+        !pointName.startsWith('escondite_')
+      ) {
+        continue;
+      }
+      const wp = puntoDe(obj.id, pointName);
+      if (!wp) continue;
+      let wardrobeDoorKey: string | null = null;
+      if (pointName.startsWith('escondite_')) {
+        let bestDist = 1.0;
+        for (const door of doorTemplate.values()) {
+          if (!door.isFurniture || door.objectId !== obj.id) continue;
+          const dHoriz = Math.hypot(door.centerX - wp.x, door.centerZ - wp.z);
+          const dVert = Math.abs(door.minY - wp.y);
+          if (dHoriz < bestDist && dVert < 1.5) {
+            bestDist = dHoriz;
+            wardrobeDoorKey = door.key;
+          }
+        }
+      }
+      const id = `${obj.id}:${pointName}`;
+      spots.set(id, {
+        id,
+        objectId: obj.id,
+        pointName,
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        wardrobeDoorKey,
+      });
+    }
+  }
+  return spots;
 }
 
 function extractLadderLinksFromLayout(): LadderLink[] {
@@ -182,14 +329,59 @@ function extractLadderLinksFromLayout(): LadderLink[] {
 export class RoomManager {
   private readonly rooms = new Map<string, Room>();
   private readonly connectionToMembership = new Map<string, { roomCode: string; playerId: string }>();
+  private readonly lastRoomCreateByConn = new Map<string, number>();
   private readonly sharedVegetation: Vegetacion;
   private readonly ladderLinks: LadderLink[];
+  private readonly glbNodePosCache = new Map<PropName, Map<string, [number, number, number]>>();
+  private hidingSpots: Map<string, HidingSpotRecord>;
+  public readonly ready: Promise<void>;
   private snapshotTimer: ReturnType<typeof setInterval> | null = null;
   private lastTickMs = Date.now();
 
   constructor() {
     this.sharedVegetation = generarVegetacion();
     this.ladderLinks = extractLadderLinksFromLayout();
+    const doorTemplate = buildDoorRecordsFromLayout(this.glbNodePosCache);
+    this.hidingSpots = extractHidingSpotsFromLayout(doorTemplate);
+    this.ready = this.preloadFurnitureDoorGeometry();
+  }
+
+  private async preloadFurnitureDoorGeometry(): Promise<void> {
+    const furnitureProps = new Set<PropName>();
+    for (const obj of OBJETOS) {
+      const info = PROP_INFO[obj.prop];
+      if (!info?.articulaciones) continue;
+      for (const art of info.articulaciones) {
+        if (art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario') {
+          furnitureProps.add(obj.prop);
+        }
+      }
+    }
+    await Promise.all(
+      Array.from(furnitureProps).map(async (prop) => {
+        const nodes = await readGlbNodeLocalPositions(prop);
+        this.glbNodePosCache.set(prop, nodes);
+      }),
+    );
+    const updatedTemplate = buildDoorRecordsFromLayout(this.glbNodePosCache);
+    this.hidingSpots = extractHidingSpotsFromLayout(updatedTemplate);
+    for (const room of this.rooms.values()) {
+      for (const [key, fresh] of updatedTemplate.entries()) {
+        if (!fresh.isFurniture) continue;
+        const existing = room.doors.get(key);
+        if (existing) {
+          existing.centerX = fresh.centerX;
+          existing.centerY = fresh.centerY;
+          existing.centerZ = fresh.centerZ;
+          existing.minX = fresh.minX;
+          existing.maxX = fresh.maxX;
+          existing.minY = fresh.minY;
+          existing.maxY = fresh.maxY;
+          existing.minZ = fresh.minZ;
+          existing.maxZ = fresh.maxZ;
+        }
+      }
+    }
   }
 
   public startLoop(): void {
@@ -322,6 +514,14 @@ export class RoomManager {
     return list;
   }
 
+  private serializeHidingSpots(room: Room): Record<string, string> {
+    const map: Record<string, string> = {};
+    for (const [spotId, pid] of room.hidingOccupancy.entries()) {
+      map[spotId] = pid;
+    }
+    return map;
+  }
+
   private serializePlayersState(room: Room): Record<string, RemotePlayerSnapshot> {
     const map: Record<string, RemotePlayerSnapshot> = {};
     for (const p of room.players.values()) {
@@ -337,7 +537,7 @@ export class RoomManager {
     return map;
   }
 
-  private serializeRoom(room: Room): RoomSnapshot {
+  private serializeRoom(room: Room, now = Date.now()): RoomSnapshot {
     const players: RoomPlayerInfo[] = Array.from(room.players.values())
       .sort((a, b) => a.joinedAt - b.joinedAt)
       .map((p) => ({
@@ -345,10 +545,16 @@ export class RoomManager {
         name: p.name,
         catId: p.catId,
         ready: p.ready,
+        loaded: p.loaded,
         isHost: p.id === room.hostId,
         connected: p.connected,
         disconnectedAt: p.disconnectedAt,
       }));
+
+    const loadingRemainingSec =
+      room.phase === 'loading' && room.loadingDeadlineMs !== null
+        ? Math.max(0, Math.ceil((room.loadingDeadlineMs - now) / 1000))
+        : 0;
 
     return {
       code: room.code,
@@ -357,6 +563,7 @@ export class RoomManager {
       maxPlayers: MAX_ROOM_PLAYERS,
       availableCatsCount: CAT_ROSTER.length,
       remainingSec: Math.max(0, Math.ceil(room.remainingSec)),
+      loadingRemainingSec,
       players,
     };
   }
@@ -426,6 +633,7 @@ export class RoomManager {
     const player = room.players.get(playerId);
     if (!player) return;
 
+    this.releasePlayerHidingSpot(room, player, true);
     if (player.sink) {
       this.connectionToMembership.delete(player.sink.id);
     }
@@ -442,6 +650,9 @@ export class RoomManager {
     }
     this.updateEmptyMarker(room, now);
     this.broadcastRoomState(room);
+    if (room.phase === 'loading') {
+      this.maybeTransitionLoadingToPlaying(room, now);
+    }
   }
 
   public handleMessage(sink: ConnectionSink, msg: ClientMessage): void {
@@ -461,12 +672,34 @@ export class RoomManager {
         );
         return;
       }
+
+      const lastCreate = this.lastRoomCreateByConn.get(sink.id);
+      if (lastCreate !== undefined && now - lastCreate < CREATE_ROOM_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((CREATE_ROOM_COOLDOWN_MS - (now - lastCreate)) / 1000));
+        this.sendError(
+          sink,
+          'CREATE_ROOM_COOLDOWN',
+          `Espera ${waitSec} s antes de crear otra sala (máximo 1 cada 5 segundos).`,
+        );
+        return;
+      }
+
+      if (this.rooms.size >= MAX_TOTAL_ROOMS) {
+        this.sendError(
+          sink,
+          'MAX_ROOMS_REACHED',
+          `El servidor alcanzó el límite de ${MAX_TOTAL_ROOMS} salas activas. Intenta más tarde.`,
+        );
+        return;
+      }
+
       this.detachConnectionIfInRoom(sink);
+      this.lastRoomCreateByConn.set(sink.id, now);
 
       const code = this.generateUniqueRoomCode();
       const difficulty: DifficultyId = msg.difficulty ?? 'normal';
       const collision = this.createRoomCollision();
-      const doors = buildDoorRecordsFromLayout();
+      const doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
       const spawns = this.findFreeSpawns(collision, 1);
 
       const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
@@ -479,12 +712,14 @@ export class RoomManager {
         name: msg.name,
         catId,
         ready: false,
+        loaded: false,
         joinedAt: now,
         connected: true,
         disconnectedAt: null,
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
+        hidingSpotId: null,
         state: createInitialPlayerState(spawns[0]),
       };
 
@@ -495,11 +730,15 @@ export class RoomManager {
         hostId: playerId,
         createdAt: now,
         emptySince: null,
+        loadingStartedAt: null,
+        loadingDeadlineMs: null,
+        lastLoadingSecBroadcast: -1,
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
         collision,
         doors,
+        hidingOccupancy: new Map(),
       };
 
       this.rooms.set(code, room);
@@ -510,8 +749,9 @@ export class RoomManager {
         version: PROTOCOL_VERSION,
         playerId,
         reconnectToken,
-        room: this.serializeRoom(room),
+        room: this.serializeRoom(room, now),
         doors: this.serializeDoors(room),
+        hidingSpots: this.serializeHidingSpots(room),
         playersState: this.serializePlayersState(room),
         spawn: spawns[0],
         serverTime: now,
@@ -564,12 +804,14 @@ export class RoomManager {
         name: msg.name,
         catId,
         ready: false,
+        loaded: false,
         joinedAt: now,
         connected: true,
         disconnectedAt: null,
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
+        hidingSpotId: null,
         state: createInitialPlayerState(spawn),
       };
 
@@ -585,6 +827,7 @@ export class RoomManager {
         reconnectToken,
         room: this.serializeRoom(room),
         doors: this.serializeDoors(room),
+        hidingSpots: this.serializeHidingSpots(room),
         playersState: this.serializePlayersState(room),
         spawn,
         serverTime: now,
@@ -630,6 +873,9 @@ export class RoomManager {
       found.connected = true;
       found.disconnectedAt = null;
       found.lastStateServerMs = now;
+      if (room.phase === 'loading') {
+        found.loaded = false;
+      }
       room.emptySince = null;
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId: found.id });
 
@@ -638,8 +884,9 @@ export class RoomManager {
         version: PROTOCOL_VERSION,
         playerId: found.id,
         reconnectToken: found.reconnectToken,
-        room: this.serializeRoom(room),
+        room: this.serializeRoom(room, now),
         doors: this.serializeDoors(room),
+        hidingSpots: this.serializeHidingSpots(room),
         playersState: this.serializePlayersState(room),
         spawn: {
           x: found.state.x,
@@ -734,12 +981,53 @@ export class RoomManager {
           return;
         }
 
-        this.startMatch(room, now);
+        this.beginLoadingPhase(room, now);
+        return;
+      }
+
+      case 'map_loaded': {
+        if (room.phase === 'loading') {
+          if (!player.loaded) {
+            player.loaded = true;
+            this.broadcastRoomState(room);
+          }
+          this.maybeTransitionLoadingToPlaying(room, now);
+          return;
+        }
+        if (room.phase === 'playing') {
+          // Late loader or page-reload reconnector: send FRESH current doors, players, and clock
+          const wasLoaded = player.loaded;
+          player.loaded = true;
+          player.lastStateServerMs = now;
+          player.lastSeq = 0;
+          if (!wasLoaded) {
+            this.broadcastRoomState(room);
+          }
+          const currentSpawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+          for (const p of room.players.values()) {
+            currentSpawns[p.id] = {
+              x: p.state.x,
+              y: p.state.y,
+              z: p.state.z,
+              yaw: p.state.yaw,
+            };
+          }
+          player.sink?.send({
+            type: 'match_started',
+            room: this.serializeRoom(room, now),
+            spawns: currentSpawns,
+            doors: this.serializeDoors(room),
+            hidingSpots: this.serializeHidingSpots(room),
+            playersState: this.serializePlayersState(room),
+            remainingSec: Math.ceil(room.remainingSec),
+            serverTime: now,
+          });
+        }
         return;
       }
 
       case 'player_state': {
-        if (room.phase !== 'playing') return;
+        if (room.phase !== 'playing' || !player.loaded) return;
         if (msg.seq < player.lastSeq) return;
         player.lastSeq = msg.seq;
         this.applyPlayerStateUpdate(room, player, msg.state, now);
@@ -747,13 +1035,25 @@ export class RoomManager {
       }
 
       case 'toggle_door': {
-        if (room.phase !== 'playing') return;
+        if (room.phase !== 'playing' || !player.loaded) return;
         this.handleToggleDoor(room, player, msg.objectId, msg.nodeName);
         return;
       }
 
+      case 'enter_hiding': {
+        if (room.phase !== 'playing' || !player.loaded) return;
+        this.handleEnterHiding(room, player, msg.spotId);
+        return;
+      }
+
+      case 'exit_hiding': {
+        if (room.phase !== 'playing' || !player.loaded) return;
+        this.releasePlayerHidingSpot(room, player, true);
+        return;
+      }
+
       case 'player_sound': {
-        if (room.phase !== 'playing') return;
+        if (room.phase !== 'playing' || !player.loaded) return;
         this.broadcastToRoom(
           room,
           {
@@ -774,15 +1074,21 @@ export class RoomManager {
     }
   }
 
-  private startMatch(room: Room, now: number): void {
-    room.phase = 'playing';
-    room.matchStartedAt = now;
+  private beginLoadingPhase(room: Room, now: number): void {
+    room.phase = 'loading';
+    room.matchStartedAt = null;
+    room.loadingStartedAt = now;
+    room.loadingDeadlineMs = now + LOADING_TIMEOUT_MS;
+    room.lastLoadingSecBroadcast = Math.ceil(LOADING_TIMEOUT_MS / 1000);
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
 
-    // Reset all doors to open at match start
+    // Reset all doors and hiding spots to open/free before players load in
+    room.hidingOccupancy.clear();
     for (const door of room.doors.values()) {
       door.closed = false;
-      room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
+      if (!door.isFurniture) {
+        room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
+      }
     }
 
     const orderedPlayers = Array.from(room.players.values()).sort((a, b) => a.joinedAt - b.joinedAt);
@@ -792,19 +1098,80 @@ export class RoomManager {
     orderedPlayers.forEach((p, idx) => {
       const sp = spawnList[idx] ?? spawnList[0];
       p.state = createInitialPlayerState(sp);
+      p.hidingSpotId = null;
       p.lastStateServerMs = now;
       p.lastSeq = 0;
+      p.loaded = false;
       spawns[p.id] = sp;
     });
 
     this.broadcastToRoom(room, {
-      type: 'match_started',
-      room: this.serializeRoom(room),
+      type: 'match_loading',
+      room: this.serializeRoom(room, now),
       spawns,
       doors: this.serializeDoors(room),
-      remainingSec: room.remainingSec,
       serverTime: now,
     });
+  }
+
+  private maybeTransitionLoadingToPlaying(room: Room, now: number): void {
+    if (room.phase !== 'loading') return;
+    const connected = Array.from(room.players.values()).filter((p) => p.connected);
+    if (connected.length === 0) return;
+    if (connected.every((p) => p.loaded)) {
+      this.transitionLoadingToPlaying(room, now);
+    }
+  }
+
+  private transitionLoadingToPlaying(room: Room, now: number): void {
+    if (room.phase !== 'loading') return;
+    room.phase = 'playing';
+    room.matchStartedAt = now;
+    room.loadingStartedAt = null;
+    room.loadingDeadlineMs = null;
+    room.lastLoadingSecBroadcast = -1;
+    room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+
+    const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    for (const p of room.players.values()) {
+      p.lastStateServerMs = now;
+      p.lastSeq = 0;
+      spawns[p.id] = {
+        x: p.state.x,
+        y: p.state.y,
+        z: p.state.z,
+        yaw: p.state.yaw,
+      };
+    }
+
+    const serializedRoom = this.serializeRoom(room, now);
+    const serializedDoors = this.serializeDoors(room);
+    const serializedHiding = this.serializeHidingSpots(room);
+    const serializedPlayers = this.serializePlayersState(room);
+
+    // Players who already finished loading enter immediately; slow loaders will receive
+    // fresh doors & playersState when their map_loaded arrives.
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.sink) continue;
+      if (p.loaded) {
+        p.sink.send({
+          type: 'match_started',
+          room: serializedRoom,
+          spawns,
+          doors: serializedDoors,
+          hidingSpots: serializedHiding,
+          playersState: serializedPlayers,
+          remainingSec: Math.ceil(room.remainingSec),
+          serverTime: now,
+        });
+      } else {
+        p.sink.send({
+          type: 'room_state',
+          room: serializedRoom,
+          serverTime: now,
+        });
+      }
+    }
   }
 
   private isValidLadderTransition(
@@ -856,6 +1223,13 @@ export class RoomManager {
       return;
     }
 
+    // Skip tight collision slide while player is actively gliding into or inside a hiding spot
+    if (player.hidingSpotId !== null) {
+      player.state = next;
+      player.lastStateServerMs = now;
+      return;
+    }
+
     // Validate posture/space loosely against authoritative collision (only reject hard penetration into closed doors/walls)
     const alto = POSTURAS[next.postura].alto;
     const fitsAtNext = room.collision.cabe(next.x, next.z, next.y, PLAYER_COLLISION_RADIUS * 0.65, alto * 0.85);
@@ -894,6 +1268,7 @@ export class RoomManager {
   }
 
   private isPlayerBlockingDoor(door: DoorRecord, p: ServerPlayer): boolean {
+    if (!p.connected) return false;
     const sx = p.state.x;
     const sy = p.state.y;
     const sz = p.state.z;
@@ -930,7 +1305,7 @@ export class RoomManager {
     }
 
     const nextClosed = !door.closed;
-    if (nextClosed) {
+    if (nextClosed && !door.isFurniture) {
       for (const p of room.players.values()) {
         if (this.isPlayerBlockingDoor(door, p)) {
           if (actor.sink) {
@@ -942,7 +1317,9 @@ export class RoomManager {
     }
 
     door.closed = nextClosed;
-    room.collision.cerrarPuerta(door.objectId, door.nodeName, nextClosed);
+    if (!door.isFurniture) {
+      room.collision.cerrarPuerta(door.objectId, door.nodeName, nextClosed);
+    }
 
     this.broadcastToRoom(room, {
       type: 'door_updated',
@@ -956,7 +1333,102 @@ export class RoomManager {
     });
   }
 
+  private handleEnterHiding(room: Room, actor: ServerPlayer, spotId: string): void {
+    const spot = this.hidingSpots.get(spotId);
+    if (!spot) return;
+
+    const currentOccupant = room.hidingOccupancy.get(spotId);
+    if (currentOccupant && currentOccupant !== actor.id) {
+      const occupantPlayer = room.players.get(currentOccupant);
+      if (occupantPlayer && occupantPlayer.connected) {
+        if (actor.sink) {
+          this.sendError(actor.sink, 'HIDING_OCCUPIED', 'Ese escondite ya está ocupado.');
+        }
+        return;
+      }
+      // Stale occupant cleared automatically
+      room.hidingOccupancy.delete(spotId);
+    }
+
+    const dist = Math.hypot(
+      actor.state.x - spot.x,
+      actor.state.y - spot.y,
+      actor.state.z - spot.z,
+    );
+    if (dist > 2.6) {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'HIDING_TOO_FAR', 'Acércate más para esconderte ahí.');
+      }
+      return;
+    }
+
+    if (actor.hidingSpotId && actor.hidingSpotId !== spotId) {
+      this.releasePlayerHidingSpot(room, actor, true);
+    }
+
+    room.hidingOccupancy.set(spotId, actor.id);
+    actor.hidingSpotId = spotId;
+
+    this.broadcastToRoom(room, {
+      type: 'hiding_updated',
+      spotId,
+      occupiedBy: actor.id,
+    });
+
+    // If hiding inside a wardrobe with an associated furniture door, close it automatically
+    if (spot.wardrobeDoorKey) {
+      const door = room.doors.get(spot.wardrobeDoorKey);
+      if (door && !door.closed) {
+        door.closed = true;
+        this.broadcastToRoom(room, {
+          type: 'door_updated',
+          door: {
+            key: door.key,
+            objectId: door.objectId,
+            nodeName: door.nodeName,
+            closed: true,
+          },
+          actorId: actor.id,
+        });
+      }
+    }
+  }
+
+  private releasePlayerHidingSpot(room: Room, player: ServerPlayer, openWardrobeDoor: boolean): void {
+    const spotId = player.hidingSpotId;
+    if (!spotId) return;
+    player.hidingSpotId = null;
+    if (room.hidingOccupancy.get(spotId) === player.id) {
+      room.hidingOccupancy.delete(spotId);
+      this.broadcastToRoom(room, {
+        type: 'hiding_updated',
+        spotId,
+        occupiedBy: null,
+      });
+    }
+    if (openWardrobeDoor) {
+      const spot = this.hidingSpots.get(spotId);
+      if (spot?.wardrobeDoorKey) {
+        const door = room.doors.get(spot.wardrobeDoorKey);
+        if (door && door.closed) {
+          door.closed = false;
+          this.broadcastToRoom(room, {
+            type: 'door_updated',
+            door: {
+              key: door.key,
+              objectId: door.objectId,
+              nodeName: door.nodeName,
+              closed: false,
+            },
+            actorId: player.id,
+          });
+        }
+      }
+    }
+  }
+
   public handleDisconnect(sink: ConnectionSink): void {
+    this.lastRoomCreateByConn.delete(sink.id);
     const membership = this.connectionToMembership.get(sink.id);
     if (!membership) return;
     this.connectionToMembership.delete(sink.id);
@@ -967,16 +1439,21 @@ export class RoomManager {
     if (!player) return;
 
     const now = Date.now();
+    this.releasePlayerHidingSpot(room, player, true);
     player.connected = false;
     player.disconnectedAt = now;
     player.sink = null;
     // Stop remote ghost movement immediately
     player.state.moveMag = 0;
     player.state.isSprinting = false;
+    player.state.oculto = false;
 
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
     this.broadcastRoomState(room);
+    if (room.phase === 'loading') {
+      this.maybeTransitionLoadingToPlaying(room, now);
+    }
   }
 
   private tick(now: number): void {
@@ -1009,7 +1486,21 @@ export class RoomManager {
         this.broadcastRoomState(room);
       }
 
-      // 3. Advance match clock and broadcast 15 Hz world snapshot
+      // 3. Loading phase timeout (max 60 s) & 1 Hz countdown broadcast
+      if (room.phase === 'loading') {
+        if (room.loadingDeadlineMs !== null && now >= room.loadingDeadlineMs) {
+          this.transitionLoadingToPlaying(room, now);
+        } else if (room.loadingDeadlineMs !== null) {
+          const secLeft = Math.max(0, Math.ceil((room.loadingDeadlineMs - now) / 1000));
+          if (secLeft !== room.lastLoadingSecBroadcast) {
+            room.lastLoadingSecBroadcast = secLeft;
+            this.broadcastRoomState(room);
+          }
+        }
+        continue;
+      }
+
+      // 4. Advance match clock and broadcast 15 Hz world snapshot (without doors)
       if (room.phase === 'playing') {
         room.remainingSec = Math.max(0, room.remainingSec - dtSec);
 
@@ -1017,17 +1508,25 @@ export class RoomManager {
           // Time up -> return room to lobby
           room.phase = 'lobby';
           room.matchStartedAt = null;
+          room.loadingStartedAt = null;
+          room.loadingDeadlineMs = null;
+          room.lastLoadingSecBroadcast = -1;
           room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+          room.hidingOccupancy.clear();
           for (const p of room.players.values()) {
             p.ready = false;
+            p.loaded = false;
+            p.hidingSpotId = null;
           }
           for (const d of room.doors.values()) {
             d.closed = false;
-            room.collision.cerrarPuerta(d.objectId, d.nodeName, false);
+            if (!d.isFurniture) {
+              room.collision.cerrarPuerta(d.objectId, d.nodeName, false);
+            }
           }
           this.broadcastToRoom(room, {
             type: 'time_up',
-            room: this.serializeRoom(room),
+            room: this.serializeRoom(room, now),
             serverTime: now,
           });
           continue;
@@ -1038,9 +1537,12 @@ export class RoomManager {
           serverTime: now,
           remainingSec: Math.ceil(room.remainingSec),
           players: this.serializePlayersState(room),
-          doors: this.serializeDoors(room),
         };
-        this.broadcastToRoom(room, snapshot);
+        for (const p of room.players.values()) {
+          if (p.connected && p.loaded && p.sink) {
+            p.sink.send(snapshot);
+          }
+        }
       }
     }
   }

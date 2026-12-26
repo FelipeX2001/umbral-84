@@ -47,6 +47,9 @@ interface MultiplayerLobbyProps {
   defaultCatId: CatModelId;
   initialMode: 'menu' | 'join';
   initialJoinCode: string;
+  mapLoadingProgress: number | null;
+  mapLoadingLabel: string;
+  onLeaveRoom: () => void;
   onClose: () => void;
 }
 
@@ -58,6 +61,9 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   defaultCatId,
   initialMode,
   initialJoinCode,
+  mapLoadingProgress,
+  mapLoadingLabel,
+  onLeaveRoom,
   onClose,
 }) => {
   const [view, setView] = useState<'menu' | 'join'>(initialMode);
@@ -142,7 +148,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   const handleLeaveAndClose = () => {
-    client.leaveRoom();
+    onLeaveRoom();
     onClose();
   };
 
@@ -167,7 +173,13 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               id="mp-lobby-title"
               className="font-display text-3xl font-bold tracking-tight text-slate-50 mt-0.5"
             >
-              {room ? `Sala ${room.code}` : view === 'join' ? 'Unirme con código' : 'Jugar en grupo'}
+              {room
+                ? room.phase === 'loading'
+                  ? `Cargando partida · ${room.code}`
+                  : `Sala ${room.code}`
+                : view === 'join'
+                  ? 'Unirme con código'
+                  : 'Jugar en grupo'}
             </h2>
           </div>
 
@@ -222,6 +234,36 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         {/* VIEW 1: Menu (Crear sala / Unirme con código) */}
         {!room && view === 'menu' && (
           <div className="space-y-4">
+            {mpState.savedSessionCode && (
+              <div className="rounded-lg bg-sky-950/60 border border-sky-500/50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-sky-200">
+                    Tienes una sesión activa en la sala {mpState.savedSessionCode}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Tu cupo se conserva hasta 60 segundos tras recargar.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => client.resumeSavedSession()}
+                    className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold transition-colors"
+                  >
+                    Volver a la partida
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => client.discardSavedSession()}
+                    className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-400 text-xs transition-colors"
+                  >
+                    Descartar
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label htmlFor="mp-name-input" className="text-xs font-medium text-slate-300">
                 Tu nombre (máx. 16 caracteres)
@@ -331,8 +373,106 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           </form>
         )}
 
-        {/* VIEW 3: Active Room Waiting Lobby */}
-        {room && (
+        {/* VIEW 3A: Loading Phase (downloading map & waiting for all connected players) */}
+        {room && room.phase === 'loading' && (
+          <div className="space-y-5">
+            <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="font-semibold text-sky-200">
+                  {mapLoadingProgress !== null
+                    ? mapLoadingLabel || 'Cargando El Otro Lado...'
+                    : 'Mapa cargado · Esperando al resto del grupo'}
+                </span>
+                <span className="font-mono-tabular text-slate-300">
+                  {mapLoadingProgress !== null
+                    ? `${Math.round(mapLoadingProgress * 100)}%`
+                    : '100%'}
+                </span>
+              </div>
+
+              <div className="w-full h-1.5 bg-slate-800/90 overflow-hidden rounded-full">
+                <div
+                  className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                  style={{
+                    transform: `scaleX(${
+                      mapLoadingProgress !== null
+                        ? Math.max(0.04, Math.min(1, mapLoadingProgress))
+                        : 1
+                    })`,
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>El reloj de la partida empezará cuando todos estén listos.</span>
+                <span className="font-mono-tabular text-amber-300">
+                  Inicio máx. en {room.loadingRemainingSec} s
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300">Estado de carga</span>
+                <span className="text-[11px] text-slate-400">
+                  {room.players.filter((p) => p.connected && p.loaded).length}/
+                  {room.players.filter((p) => p.connected).length} listos
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">
+                {room.players.map((p) => {
+                  const cat = getCatProfile(p.catId);
+                  const isMe = p.id === mpState.playerId;
+                  return (
+                    <div
+                      key={p.id}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0 border border-white/25"
+                          style={{ backgroundColor: cat.accentHex }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                            <span className="truncate">{p.name}</span>
+                            {isMe && <span className="text-[10px] text-sky-400">(tú)</span>}
+                          </div>
+                          <p className="text-[11px] text-slate-400 truncate">{cat.name}</p>
+                        </div>
+                      </div>
+
+                      <div className="text-xs shrink-0">
+                        {!p.connected ? (
+                          <span className="text-amber-400">Desconectado</span>
+                        ) : p.loaded ? (
+                          <span className="text-emerald-400 font-semibold">Listo</span>
+                        ) : (
+                          <span className="text-sky-300">Cargando mapa...</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleLeaveAndClose}
+                className="py-2.5 px-4 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Salir de la sala</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 3B: Active Room Waiting Lobby */}
+        {room && room.phase === 'lobby' && (
           <div className="space-y-5">
             {/* Code & invite copy bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-950/85 border border-slate-800 px-4 py-3">

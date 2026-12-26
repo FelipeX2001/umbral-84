@@ -40,7 +40,7 @@ import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
 import { Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
-import { Level2OtherSideScene } from './levels/level2OtherSide';
+import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient } from './net/multiplayerClient';
@@ -60,6 +60,7 @@ import {
   saveSettings,
 } from './storage';
 import {
+  CameraViewMode,
   GameHudState,
   GameScreen,
   GameSettings,
@@ -199,6 +200,10 @@ export class GameEngine {
   private mpUnsubEvents: (() => void) | null = null;
   private mpOnReturnToLobby: (() => void) | null = null;
   private isMultiplayer = false;
+  private mpLoadSeq = 0;
+  private mpLoadingActive = false;
+  private soloLoadingActive = false;
+  private otherSideLoadPromise: Promise<boolean> | null = null;
   private mpSendAccum = 0;
   private mpRemainingSec = 0;
   private mpLastMoveMag = 0;
@@ -228,7 +233,18 @@ export class GameEngine {
   private crouchWeight = 0;
   private proneWeight = 0;
   private lowCeilingSquish = 0; // 0..1; auto-driven in low-ceiling spaces like under beds
+  private visualWallPullback = 0; // Smooth visual-only pullback for 4-legged cat near walls
   private postureBlockedCueCooldown = 0;
+  private oculto = false;
+  private hidingState: 'none' | 'entering' | 'hidden' = 'none';
+  private activeHidingSpot: HidingSpotController | null = null;
+  private readonly hidingGlideStartPos = new THREE.Vector3();
+  private hidingGlideStartYaw = 0;
+  private hidingGlideT = 0;
+  private hidingExitHoldTimer = 0;
+  private hidingCameraMode: 'none' | 'wardrobe' | 'under' = 'none';
+  private showedHidingTip = false;
+  private readonly mpHidingOccupancy = new Map<string, string>(); // spotId -> playerId
   private battery: number = FLASHLIGHT_BALANCE.maxBattery;
   private readonly maxBattery = FLASHLIGHT_BALANCE.maxBattery;
   private flashlightOn = true;
@@ -270,6 +286,8 @@ export class GameEngine {
   private readonly _lightningRedSky = new THREE.Color(0x3a0c14);
   private readonly _lightningRedFog = new THREE.Color(0x4a1019);
   private readonly _camPivot = new THREE.Vector3();
+  private readonly _camForwardDir = new THREE.Vector3();
+  private readonly _toInteractTarget = new THREE.Vector3();
   private readonly _enemyTrailScratch: ActiveEnemyTrailInput[] = [];
 
   // Input buffers
@@ -291,6 +309,8 @@ export class GameEngine {
   private activeInteractPrompt: string | null = null;
   private activeInteractTarget:
     | { kind: 'door'; doorIndex: number }
+    | { kind: 'hiding'; spotIndex: number }
+    | { kind: 'exit_hiding' }
     | { kind: 'ladder'; goUp: boolean }
     | null = null;
   private showDebugStats = false;
@@ -815,7 +835,7 @@ export class GameEngine {
     this.playerRig.root.position.copy(prevPos);
     this.playerRig.root.rotation.copy(prevRot);
     if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = this.hasBat && this.postura !== 'acostado';
+      this.playerRig.batMesh.visible = this.hasBat && this.postura === 'de_pie';
     }
     if (this.playerHiddenInFp) {
       setCharacterRigFirstPersonHidden(this.playerRig, true);
@@ -1180,6 +1200,8 @@ export class GameEngine {
     this.crouchWeight = 0;
     this.proneWeight = 0;
     this.lowCeilingSquish = 0;
+    this.visualWallPullback = 0;
+    this.resetHidingState();
     this.playerVelY = 0;
     this.postureBlockedCueCooldown = 0;
     this.activeInteractPrompt = null;
@@ -1438,44 +1460,34 @@ export class GameEngine {
     this.mpOnReturnToLobby = onReturnToLobby;
 
     this.mpUnsubEvents = client.addEventListener({
-      onMatchStarted: ({ room, spawns, doors, remainingSec, serverTime }) => {
-        const myId = client.getState().playerId;
+      onMatchLoading: ({ room }) => {
+        void this.preloadMultiplayerMap(room);
+      },
+
+      onMatchStarted: ({ room, spawns, doors, hidingSpots, playersState, remainingSec, serverTime }) => {
+        const curState = client.getState();
+        if (!curState.room || curState.room.code !== room.code) return;
+        const myId = curState.playerId;
         const mySpawn = (myId && spawns[myId]) || {
           x: INICIO.x,
           y: INICIO.y,
           z: INICIO.z,
           yaw: INICIO.yaw,
         };
-        const initialPlayers: Record<string, RemotePlayerSnapshot> = {};
-        for (const p of room.players) {
-          const sp = spawns[p.id] ?? mySpawn;
-          initialPlayers[p.id] = {
-            id: p.id,
-            name: p.name,
-            catId: p.catId,
-            connected: p.connected,
-            ts: serverTime,
-            x: sp.x,
-            y: sp.y,
-            z: sp.z,
-            yaw: sp.yaw,
-            pitch: 0,
-            postura: 'de_pie',
-            cameraView: 'third_person',
-            flashlightOn: true,
-            flashlightFocused: false,
-            animPhase: 0,
-            moveMag: 0,
-            isSprinting: false,
-            aplastado: 0,
-          };
-        }
         this.mpRemainingSec = remainingSec;
-        void this.startMultiplayerMatch(room, mySpawn, doors, initialPlayers, serverTime);
+        this.mpHidingOccupancy.clear();
+        for (const [spotId, pid] of Object.entries(hidingSpots)) {
+          this.mpHidingOccupancy.set(spotId, pid);
+        }
+        void this.startMultiplayerMatch(room, mySpawn, doors, playersState, serverTime);
       },
 
-      onRejoinedMatch: ({ room, spawn, doors, playersState, serverTime }) => {
+      onRejoinedMatch: ({ room, spawn, doors, hidingSpots, playersState, serverTime }) => {
         this.mpRemainingSec = room.remainingSec;
+        this.mpHidingOccupancy.clear();
+        for (const [spotId, pid] of Object.entries(hidingSpots)) {
+          this.mpHidingOccupancy.set(spotId, pid);
+        }
         const fallbackSpawn = spawn ?? {
           x: this.playerPos.x || INICIO.x,
           y: this.playerPos.y || INICIO.y,
@@ -1484,6 +1496,7 @@ export class GameEngine {
         };
         if (this.isMultiplayer && this.level2OtherSide?.isLoaded && this.levelId === 'level2_other_side') {
           // Seamless in-match reconnection without reloading the scene
+          this.resetHidingState();
           this.playerPos.set(fallbackSpawn.x, fallbackSpawn.y, fallbackSpawn.z);
           this.playerVelY = 0;
           for (const d of doors) {
@@ -1498,22 +1511,15 @@ export class GameEngine {
           );
           this.emitHud();
         } else {
-          void this.startMultiplayerMatch(room, fallbackSpawn, doors, playersState, serverTime);
+          // Page reload or late join: load map first, then request fresh current state via map_loaded
+          void this.preloadMultiplayerMap(room);
         }
       },
 
-      onWorldSnapshot: ({ serverTime, remainingSec, players, doors }) => {
+      onWorldSnapshot: ({ serverTime, remainingSec, players }) => {
         if (!this.isMultiplayer) return;
         this.mpRemainingSec = remainingSec;
         this.remotePlayers.syncFromSnapshot(players, client.getState().playerId, serverTime);
-        if (this.level2OtherSide?.isLoaded) {
-          for (const d of doors) {
-            const localDoor = this.level2OtherSide.findDoor(d.objectId, d.nodeName);
-            if (localDoor && localDoor.closed !== d.closed) {
-              this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, false);
-            }
-          }
-        }
       },
 
       onDoorUpdated: (door, actorId) => {
@@ -1528,15 +1534,35 @@ export class GameEngine {
           const ctrl = this.level2OtherSide.findDoor(door.objectId, door.nodeName);
           if (ctrl) {
             if (actorId === client.getState().playerId) {
-              this.audio.playSelectTick();
+              this.audio.playDoorSound(door.closed, ctrl.isFurniture);
             } else {
-              this.audio.playSelectTick({
+              this.audio.playDoorSound(door.closed, ctrl.isFurniture, {
                 x: ctrl.worldCenter.x,
                 y: ctrl.worldCenter.y,
                 z: ctrl.worldCenter.z,
               });
             }
           }
+        }
+      },
+
+      onHidingUpdated: (spotId, occupiedBy) => {
+        if (!this.isMultiplayer) return;
+        const myId = client.getState().playerId;
+        if (occupiedBy) {
+          this.mpHidingOccupancy.set(spotId, occupiedBy);
+          // If server assigned this spot to someone else while we were optimistically entering it, abort cleanly
+          if (this.activeHidingSpot?.id === spotId && occupiedBy !== myId) {
+            this.playerPos.copy(this.hidingGlideStartPos);
+            this.playerYaw = this.hidingGlideStartYaw;
+            this.resetHidingState();
+            this.showSubtitle(
+              { speaker: 'Escondite', text: 'Ese escondite ya está ocupado.', tone: 'system' },
+              2.2,
+            );
+          }
+        } else {
+          this.mpHidingOccupancy.delete(spotId);
         }
       },
 
@@ -1568,9 +1594,17 @@ export class GameEngine {
       },
 
       onError: (code, message) => {
-        if (!this.isMultiplayer) return;
+        if (!this.isMultiplayer && !this.mpLoadingActive) return;
         if (code === 'DOOR_BLOCKED' || code === 'DOOR_TOO_FAR') {
           this.showSubtitle({ speaker: 'Puerta', text: message, tone: 'system' }, 2.2);
+          this.emitHud();
+        } else if (code === 'HIDING_OCCUPIED' || code === 'HIDING_TOO_FAR') {
+          if (this.hidingState !== 'none') {
+            this.playerPos.copy(this.hidingGlideStartPos);
+            this.playerYaw = this.hidingGlideStartYaw;
+            this.resetHidingState();
+          }
+          this.showSubtitle({ speaker: 'Escondite', text: message, tone: 'system' }, 2.2);
           this.emitHud();
         } else if (code === 'RECONNECT_EXPIRED' || code === 'ROOM_NOT_FOUND') {
           this.exitMultiplayerMatch(true);
@@ -1587,6 +1621,17 @@ export class GameEngine {
     });
   }
 
+  public cancelMultiplayerLoading(): void {
+    this.mpLoadSeq += 1;
+    this.mpLoadingActive = false;
+    if (!this.soloLoadingActive) {
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+    }
+    this.isMultiplayer = false;
+    this.emitHud();
+  }
+
   private async ensureOtherSideLoaded(): Promise<boolean> {
     if (!this.level2OtherSide) {
       this.level2OtherSide = new Level2OtherSideScene();
@@ -1597,37 +1642,105 @@ export class GameEngine {
       this.scene.add(this.level2OtherSide.group);
     }
 
-    if (!this.level2OtherSide.isLoaded) {
+    if (this.level2OtherSide.isLoaded) {
+      return true;
+    }
+
+    if (this.otherSideLoadPromise) {
+      if (this.mpLoadingActive || this.soloLoadingActive) {
+        if (this.mapLoadingProgress === null) {
+          this.mapLoadingProgress = 0.05;
+          this.mapLoadingLabel = 'Cargando El Otro Lado...';
+          this.emitHud();
+        }
+      }
+      return this.otherSideLoadPromise;
+    }
+
+    const sceneRef = this.level2OtherSide;
+    if (this.mpLoadingActive || this.soloLoadingActive) {
       this.mapLoadingProgress = 0.02;
       this.mapLoadingLabel = 'Cargando El Otro Lado...';
       this.emitHud();
+    }
+
+    this.otherSideLoadPromise = (async () => {
       try {
-        await this.level2OtherSide.load((info) => {
-          this.mapLoadingProgress = info.progress;
-          this.mapLoadingLabel = info.label;
-          this.emitHud();
+        await sceneRef.load((info) => {
+          if (this.mpLoadingActive || this.soloLoadingActive) {
+            this.mapLoadingProgress = info.progress;
+            this.mapLoadingLabel = info.label;
+            this.emitHud();
+          }
         });
+        return true;
       } catch (err) {
-        this.mapLoadingProgress = null;
-        this.mapLoadingLabel = '';
-        this.showSubtitle(
-          {
-            speaker: 'Error de carga',
-            text:
-              err instanceof Error
-                ? err.message
-                : 'No se pudo cargar el mapa nuevo de exploración.',
-            tone: 'warning',
-          },
-          5.0,
-        );
-        this.emitHud();
+        if (this.mpLoadingActive || this.soloLoadingActive) {
+          this.mapLoadingProgress = null;
+          this.mapLoadingLabel = '';
+          this.showSubtitle(
+            {
+              speaker: 'Error de carga',
+              text:
+                err instanceof Error
+                  ? err.message
+                  : 'No se pudo cargar el mapa nuevo de exploración.',
+              tone: 'warning',
+            },
+            5.0,
+          );
+          this.emitHud();
+        }
         return false;
+      } finally {
+        this.otherSideLoadPromise = null;
+        if (!this.mpLoadingActive && !this.soloLoadingActive) {
+          this.mapLoadingProgress = null;
+          this.mapLoadingLabel = '';
+        }
       }
+    })();
+
+    const ok = await this.otherSideLoadPromise;
+    if (ok) {
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
+      this.emitHud();
     }
-    return true;
+    return ok;
+  }
+
+  private async preloadMultiplayerMap(room: RoomSnapshot): Promise<void> {
+    const seq = ++this.mpLoadSeq;
+    const targetCode = room.code;
+    this.mpLoadingActive = true;
+    this.clearInputs();
+
+    const myId = this.mpClient?.getState().playerId ?? null;
+    const myInfo = room.players.find((p) => p.id === myId);
+    if (myInfo) {
+      this.applySelectedCharacters(myInfo.catId);
+    }
+
+    const loaded = await this.ensureOtherSideLoaded();
+    if (seq !== this.mpLoadSeq) {
+      // Player left the room or cancelled while loading — never enter the match
+      return;
+    }
+    this.mpLoadingActive = false;
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
+    this.emitHud();
+
+    if (!loaded || !this.mpClient) return;
+    const currentRoom = this.mpClient.getState().room;
+    if (!currentRoom || currentRoom.code !== targetCode) {
+      return;
+    }
+    if (currentRoom.phase !== 'loading' && currentRoom.phase !== 'playing') {
+      return;
+    }
+    this.mpClient.sendMapLoaded();
   }
 
   private async startMultiplayerMatch(
@@ -1637,6 +1750,10 @@ export class GameEngine {
     playersState: Record<string, RemotePlayerSnapshot>,
     serverTime: number,
   ): Promise<void> {
+    const seq = ++this.mpLoadSeq;
+    const targetCode = room.code;
+    this.mpLoadingActive = true;
+
     this.audio.unlock();
     this.audio.setUnderwaterFilter(false);
     this.audio.setMode('forest');
@@ -1650,7 +1767,18 @@ export class GameEngine {
     }
 
     const loaded = await this.ensureOtherSideLoaded();
-    if (!loaded || !this.level2OtherSide) return;
+    if (seq !== this.mpLoadSeq) {
+      return;
+    }
+    this.mpLoadingActive = false;
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
+
+    const currentRoom = this.mpClient?.getState().room;
+    if (!loaded || !this.level2OtherSide || !currentRoom || currentRoom.code !== targetCode || currentRoom.phase !== 'playing') {
+      this.emitHud();
+      return;
+    }
 
     this.isMultiplayer = true;
     this.mpRemainingSec = room.remainingSec;
@@ -1662,7 +1790,7 @@ export class GameEngine {
     // Hide AI ally whenever real players are in the match
     this.ally.rig.root.visible = false;
 
-    // Place local cat at server-assigned spawn
+    // Place local cat at server-assigned spawn/current position
     this.playerPos.set(spawn.x, spawn.y, spawn.z);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerYaw = spawn.yaw;
@@ -1680,7 +1808,7 @@ export class GameEngine {
       this.cameraLookAtCurrent,
     );
 
-    // Apply authoritative doors & remote players
+    // Apply authoritative current doors & remote players
     for (const d of doors) {
       this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, true);
     }
@@ -1701,6 +1829,10 @@ export class GameEngine {
   }
 
   private exitMultiplayerMatch(reopenLobby: boolean): void {
+    this.mpLoadSeq += 1;
+    this.mpLoadingActive = false;
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
     this.isMultiplayer = false;
     this.remotePlayers.clear();
     this.ally.rig.root.visible = true;
@@ -1717,6 +1849,9 @@ export class GameEngine {
     this.cinematicFade = 0;
     this.clearInputs();
 
+    this.mpLoadSeq += 1;
+    this.mpLoadingActive = false;
+    this.soloLoadingActive = true;
     this.isMultiplayer = false;
     this.remotePlayers.clear();
     this.ally.rig.root.visible = true;
@@ -1725,6 +1860,7 @@ export class GameEngine {
     this.applySelectedCharacters(saved.selectedCat);
 
     const loaded = await this.ensureOtherSideLoaded();
+    this.soloLoadingActive = false;
     if (!loaded || !this.level2OtherSide) return;
 
     this.level2OtherSide.setQuality(this.settings.quality);
@@ -1768,6 +1904,174 @@ export class GameEngine {
     }
   }
 
+  private resetHidingState(): void {
+    this.hidingState = 'none';
+    this.activeHidingSpot = null;
+    this.hidingGlideT = 0;
+    this.hidingExitHoldTimer = 0;
+    this.hidingCameraMode = 'none';
+    this.oculto = false;
+  }
+
+  private startEnteringHidingSpot(spot: HidingSpotController): void {
+    if (!this.level2OtherSide) return;
+    if (this.isMultiplayer && this.mpClient) {
+      const myId = this.mpClient.getState().playerId;
+      const occupant = this.mpHidingOccupancy.get(spot.id);
+      if (occupant && occupant !== myId) {
+        this.showSubtitle(
+          { speaker: 'Escondite', text: 'Ese escondite ya está ocupado.', tone: 'system' },
+          2.2,
+        );
+        return;
+      }
+      this.mpClient.sendEnterHiding(spot.id);
+    }
+
+    this.hidingState = 'entering';
+    this.activeHidingSpot = spot;
+    this.hidingGlideStartPos.copy(this.playerPos);
+    this.hidingGlideStartYaw = this.playerYaw;
+    this.hidingGlideT = 0;
+    this.hidingExitHoldTimer = 0;
+    this.visualWallPullback = 0;
+    this.postura = spot.postura;
+    this.hidingCameraMode = spot.wardrobeDoor
+      ? 'wardrobe'
+      : spot.kind === 'acostado' || spot.kind === 'agachado'
+        ? 'under'
+        : 'none';
+
+    // Face outward through the wardrobe slats or out from under the bed/table
+    this.cameraYaw = normalizeAngle(spot.outwardYaw - Math.PI);
+    this.cameraPitch = spot.wardrobeDoor ? 0.02 : 0.05;
+    this.oculto = !(this.flashlightOn && this.battery > 0.5);
+
+    if (!this.isMultiplayer && spot.wardrobeDoor) {
+      const changed = this.level2OtherSide.setDoorClosed(spot.wardrobeDoor, true);
+      if (changed) {
+        this.audio.playDoorSound(true, true, {
+          x: spot.wardrobeDoor.worldCenter.x,
+          y: spot.wardrobeDoor.worldCenter.y,
+          z: spot.wardrobeDoor.worldCenter.z,
+        });
+      }
+    }
+
+    if (!this.showedHidingTip) {
+      this.showedHidingTip = true;
+      this.showSubtitle(
+        {
+          speaker: 'Escondite',
+          text: 'Estás escondido. Apaga la linterna (L) para pasar desapercibido. Pulsa R o muévete para salir.',
+          tone: 'system',
+        },
+        5.0,
+      );
+    }
+    this.emitHud();
+  }
+
+  private exitHidingSpot(): void {
+    const spot = this.activeHidingSpot;
+    if (!spot) {
+      this.resetHidingState();
+      return;
+    }
+
+    const activeWorld = this.getActiveWorld();
+    const baseY = spot.worldPos.y;
+    const angles = [
+      spot.outwardYaw,
+      spot.outwardYaw + 0.45,
+      spot.outwardYaw - 0.45,
+      spot.outwardYaw + 0.95,
+      spot.outwardYaw - 0.95,
+      spot.outwardYaw + Math.PI * 0.5,
+      spot.outwardYaw - Math.PI * 0.5,
+      spot.outwardYaw + Math.PI,
+    ];
+    const radii = [0.95, 1.25, 1.55];
+
+    let exitX = this.hidingGlideStartPos.x;
+    let exitY = this.hidingGlideStartPos.y;
+    let exitZ = this.hidingGlideStartPos.z;
+    let exitPostura: Postura = 'de_pie';
+    let found = false;
+
+    // 1st pass: prefer standing exit point near the hiding spot
+    for (const r of radii) {
+      if (found) break;
+      for (const ang of angles) {
+        const cx = spot.worldPos.x + Math.sin(ang) * r;
+        const cz = spot.worldPos.z + Math.cos(ang) * r;
+        const cy = activeWorld.floorHeightAt(cx, cz, baseY + 0.25);
+        if (Math.abs(cy - baseY) > 0.65) continue;
+        if (activeWorld.fitsHeight(cx, cz, cy, PLAYER_BALANCE.actorRadius, PLAYER_BALANCE.postureMaxHeight.de_pie)) {
+          exitX = cx;
+          exitY = cy;
+          exitZ = cz;
+          exitPostura = 'de_pie';
+          found = true;
+          break;
+        }
+      }
+    }
+
+    // 2nd pass: fall back to crouched exit if ceiling/furniture nearby is low
+    if (!found) {
+      for (const r of radii) {
+        if (found) break;
+        for (const ang of angles) {
+          const cx = spot.worldPos.x + Math.sin(ang) * r;
+          const cz = spot.worldPos.z + Math.cos(ang) * r;
+          const cy = activeWorld.floorHeightAt(cx, cz, baseY + 0.25);
+          if (Math.abs(cy - baseY) > 0.65) continue;
+          if (activeWorld.fitsHeight(cx, cz, cy, PLAYER_BALANCE.actorRadius, PLAYER_BALANCE.postureMaxHeight.agachado)) {
+            exitX = cx;
+            exitY = cy;
+            exitZ = cz;
+            exitPostura = 'agachado';
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!found) {
+      // Final fallback: return to entry point in the tallest posture that fits there
+      if (activeWorld.fitsHeight(exitX, exitZ, exitY, PLAYER_BALANCE.actorRadius, PLAYER_BALANCE.postureMaxHeight.de_pie)) {
+        exitPostura = 'de_pie';
+      } else if (activeWorld.fitsHeight(exitX, exitZ, exitY, PLAYER_BALANCE.actorRadius, PLAYER_BALANCE.postureMaxHeight.agachado)) {
+        exitPostura = 'agachado';
+      } else {
+        exitPostura = 'acostado';
+      }
+    }
+
+    if (this.isMultiplayer && this.mpClient) {
+      this.mpClient.sendExitHiding();
+    } else if (this.level2OtherSide && spot.wardrobeDoor) {
+      const changed = this.level2OtherSide.setDoorClosed(spot.wardrobeDoor, false);
+      if (changed) {
+        this.audio.playDoorSound(false, true, {
+          x: spot.wardrobeDoor.worldCenter.x,
+          y: spot.wardrobeDoor.worldCenter.y,
+          z: spot.wardrobeDoor.worldCenter.z,
+        });
+      }
+    }
+
+    this.playerPos.set(exitX, exitY, exitZ);
+    this.playerVelY = 0;
+    this.postura = exitPostura;
+    this.playerYaw = spot.outwardYaw;
+    this.cameraYaw = normalizeAngle(spot.outwardYaw - Math.PI);
+    this.resetHidingState();
+    this.emitHud();
+  }
+
   private resetOtherSideState(): void {
     if (!this.level2OtherSide) return;
     this.health = this.maxHealth;
@@ -1777,6 +2081,8 @@ export class GameEngine {
     this.crouchWeight = 0;
     this.proneWeight = 0;
     this.lowCeilingSquish = 0;
+    this.visualWallPullback = 0;
+    this.resetHidingState();
     this.playerVelY = 0;
     this.postureBlockedCueCooldown = 0;
     this.activeInteractPrompt = null;
@@ -1884,12 +2190,14 @@ export class GameEngine {
       return;
     }
 
+    this.resetHidingState();
     this.playerPos.set(x, y, z);
     this.playerVelY = 0;
     this.postura = 'de_pie';
     this.crouchWeight = 0;
     this.proneWeight = 0;
     this.lowCeilingSquish = 0;
+    this.visualWallPullback = 0;
     this.cameraYaw = camYaw;
     this.playerYaw = normalizeAngle(camYaw + Math.PI);
     this.playerRig.root.position.copy(this.playerPos);
@@ -2014,7 +2322,11 @@ export class GameEngine {
   public returnToTitle(): void {
     this.clearInputs();
     this.exitPointerLockSafely();
+    this.mpLoadSeq += 1;
+    this.mpLoadingActive = false;
     this.isMultiplayer = false;
+    this.mpHidingOccupancy.clear();
+    this.resetHidingState();
     this.remotePlayers.clear();
     this.ally.rig.root.visible = true;
     this.titleToSelectActive = false;
@@ -2990,14 +3302,19 @@ export class GameEngine {
     const input = this.collectInput();
 
     // 1. View mode toggle (V / touch button) & smooth 0.3 s 3P <-> 1P blend
-    if (input.viewTogglePressed) {
-      const nextView =
+    const isHiding = this.hidingState !== 'none';
+    const forcedWardrobeFp = this.hidingCameraMode === 'wardrobe';
+    if (input.viewTogglePressed && !forcedWardrobeFp) {
+      const nextView: CameraViewMode =
         this.settings.cameraView === 'first_person' ? 'third_person' : 'first_person';
       this.settings = saveSettings({ cameraView: nextView }, this.settings);
       this.emitHud();
     }
 
-    const targetViewBlend = this.settings.cameraView === 'first_person' ? 1 : 0;
+    const effectiveCameraView: CameraViewMode = forcedWardrobeFp
+      ? 'first_person'
+      : this.settings.cameraView;
+    const targetViewBlend = effectiveCameraView === 'first_person' ? 1 : 0;
     const viewStep = this.reducedMotion ? 1 : dt / CAMERA_BALANCE.viewTransitionDuration;
     if (this.viewBlend < targetViewBlend) {
       this.viewBlend = Math.min(targetViewBlend, this.viewBlend + viewStep);
@@ -3007,18 +3324,31 @@ export class GameEngine {
     const easedViewBlend = easeInOutCubic(this.viewBlend);
     const inFirstPerson = this.viewBlend > 0.52;
 
-    // Camera yaw / pitch updates (pitch range glides smoothly between 3P and 1P limits)
-    const pitchMin = THREE.MathUtils.lerp(
-      CAMERA_BALANCE.thirdPersonPitchMin,
-      CAMERA_BALANCE.firstPersonPitchMin,
-      easedViewBlend,
-    );
-    const pitchMax = THREE.MathUtils.lerp(
-      CAMERA_BALANCE.thirdPersonPitchMax,
-      CAMERA_BALANCE.firstPersonPitchMax,
-      easedViewBlend,
-    );
+    // Camera yaw / pitch updates (clamped to wardrobe slats when hidden inside a wardrobe)
+    const pitchMin = forcedWardrobeFp
+      ? -0.38
+      : THREE.MathUtils.lerp(
+          CAMERA_BALANCE.thirdPersonPitchMin,
+          CAMERA_BALANCE.firstPersonPitchMin,
+          easedViewBlend,
+        );
+    const pitchMax = forcedWardrobeFp
+      ? 0.34
+      : THREE.MathUtils.lerp(
+          CAMERA_BALANCE.thirdPersonPitchMax,
+          CAMERA_BALANCE.firstPersonPitchMax,
+          easedViewBlend,
+        );
     this.cameraYaw -= input.lookDeltaX;
+    if (forcedWardrobeFp && this.activeHidingSpot) {
+      const centerCamYaw = normalizeAngle(this.activeHidingSpot.outwardYaw - Math.PI);
+      const relYaw = THREE.MathUtils.clamp(
+        normalizeAngle(this.cameraYaw - centerCamYaw),
+        -0.78,
+        0.78,
+      );
+      this.cameraYaw = normalizeAngle(centerCamYaw + relYaw);
+    }
     this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + input.lookDeltaY, pitchMin, pitchMax);
 
     // 2. Flashlight toggle, meow call (M), posture toggles & battery drain
@@ -3044,25 +3374,27 @@ export class GameEngine {
 
     this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
 
-    if (input.crouchTogglePressed) {
-      const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
-      if (this.puedeCambiarA(targetPostura)) {
-        this.postura = targetPostura;
-      } else {
-        this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+    if (!isHiding) {
+      if (input.crouchTogglePressed) {
+        const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
+        if (this.puedeCambiarA(targetPostura)) {
+          this.postura = targetPostura;
+        } else {
+          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+        }
+      }
+
+      if (input.proneTogglePressed) {
+        const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
+        if (this.puedeCambiarA(targetPostura)) {
+          this.postura = targetPostura;
+        } else {
+          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+        }
       }
     }
 
-    if (input.proneTogglePressed) {
-      const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
-      if (this.puedeCambiarA(targetPostura)) {
-        this.postura = targetPostura;
-      } else {
-        this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
-      }
-    }
-
-    const wantFocus = input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
+    const wantFocus = !isHiding && input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
     this.flashlightFocused = wantFocus;
 
     if (this.flashlightOn) {
@@ -3084,8 +3416,10 @@ export class GameEngine {
     }
 
     const lightActive = this.flashlightOn && this.battery > 0.5;
+    // Hidden state for future enemy AI: oculto = true when hiding AND flashlight is OFF
+    this.oculto = isHiding && !lightActive;
 
-    // 3. Player movement, postures, stamina & body orientation
+    // 3. Player movement, hiding glide/exit, postures, stamina & body orientation
     this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
     this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
     this._moveVec
@@ -3093,10 +3427,11 @@ export class GameEngine {
       .addScaledVector(this._forward, input.moveY)
       .addScaledVector(this._right, input.moveX);
 
-    const moveMag = Math.min(1, this._moveVec.length());
-    const isMoving = moveMag > 0.04;
+    const rawMoveMag = Math.min(1, this._moveVec.length());
+    let moveMag = isHiding ? 0 : rawMoveMag;
+    let isMoving = !isHiding && rawMoveMag > 0.04;
 
-    const wantsSprint = input.sprint && isMoving && !this.flashlightFocused;
+    const wantsSprint = !isHiding && input.sprint && isMoving && !this.flashlightFocused;
     let isSprinting = false;
     if (wantsSprint && !this.exhausted && this.stamina > 0) {
       if (this.postura !== 'de_pie') {
@@ -3149,25 +3484,21 @@ export class GameEngine {
       this.proneWeight = Math.max(targetProne, this.proneWeight - postureStep);
     }
 
-    // Prone hides & disables the improvised bat (flashlight remains usable)
+    // Hide & disable the improvised bat whenever crouched, prone, or hidden (Part A.5)
+    const canUseBat = this.hasBat && this.postura === 'de_pie' && !isHiding;
     if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = this.hasBat && this.postura !== 'acostado';
+      this.playerRig.batMesh.visible = canUseBat;
     }
-    if (this.postura === 'acostado' && this.batSwingTimer > 0) {
+    if (!canUseBat && this.batSwingTimer > 0) {
       this.batSwingTimer = 0;
       this.batHitEvaluated = true;
     }
 
     const aimYaw = normalizeAngle(this.cameraYaw + Math.PI);
 
-    // Trigger bat melee swing (disabled while prone)
+    // Trigger bat melee swing (only while standing and not hidden)
     this.batCooldown = Math.max(0, this.batCooldown - dt);
-    if (
-      input.attackPressed &&
-      this.hasBat &&
-      this.postura !== 'acostado' &&
-      this.batCooldown <= 0
-    ) {
+    if (input.attackPressed && canUseBat && this.batCooldown <= 0) {
       this.batCooldown = this.batMaxCooldown;
       this.batSwingTimer = BAT_BALANCE.swingDuration;
       this.batHitEvaluated = false;
@@ -3179,7 +3510,7 @@ export class GameEngine {
     // In 3P: only focused beam or active bat swing locks body facing to camera (cat faces movement otherwise).
     // In 1P: body aligns with look direction so the player's ground shadow matches their view.
     const isCombatAiming = this.flashlightFocused || this.batSwingTimer > 0;
-    const lockBodyToCamera = isCombatAiming || inFirstPerson;
+    const lockBodyToCamera = isCombatAiming || (inFirstPerson && !isHiding);
     let walkBackward = false;
 
     const activeWorld = this.getActiveWorld();
@@ -3191,11 +3522,48 @@ export class GameEngine {
           ? PLAYER_BALANCE.postureMaxHeight.agachado
           : PLAYER_BALANCE.postureMaxHeight.de_pie;
 
+    const prevPlayerX = this.playerPos.x;
+    const prevPlayerZ = this.playerPos.z;
     const inWater =
-      isOtherSide && activeWorld.isInWater(this.playerPos.x, this.playerPos.z, this.playerPos.y);
+      !isHiding &&
+      isOtherSide &&
+      activeWorld.isInWater(this.playerPos.x, this.playerPos.z, this.playerPos.y);
     let targetFloorY = this.playerPos.y;
 
-    if (isMoving) {
+    if (this.hidingState !== 'none' && this.activeHidingSpot) {
+      // Smooth 0.5 s glide into hiding spot; once hidden, stay planted until R or 0.3 s movement hold
+      const spot = this.activeHidingSpot;
+      if (this.hidingState === 'entering') {
+        const glideStep = this.reducedMotion ? 1 : dt / 0.5;
+        this.hidingGlideT = Math.min(1, this.hidingGlideT + glideStep);
+        const eased = easeInOutCubic(this.hidingGlideT);
+        this.playerPos.lerpVectors(this.hidingGlideStartPos, spot.worldPos, eased);
+        const yawDelta = normalizeAngle(spot.outwardYaw - this.hidingGlideStartYaw);
+        this.playerYaw = normalizeAngle(this.hidingGlideStartYaw + yawDelta * eased);
+        targetFloorY = this.playerPos.y;
+        this.playerVelY = 0;
+        if (this.hidingGlideT >= 1) {
+          this.hidingState = 'hidden';
+        }
+      } else {
+        this.playerPos.copy(spot.worldPos);
+        this.playerYaw = spot.outwardYaw;
+        targetFloorY = spot.worldPos.y;
+        this.playerVelY = 0;
+      }
+
+      // Exit hiding on R OR holding movement for 0.3 s
+      if (input.interactPressed) {
+        this.exitHidingSpot();
+      } else if (rawMoveMag > 0.25) {
+        this.hidingExitHoldTimer += dt;
+        if (this.hidingExitHoldTimer >= 0.3) {
+          this.exitHidingSpot();
+        }
+      } else {
+        this.hidingExitHoldTimer = 0;
+      }
+    } else if (isMoving) {
       this._moveVec.normalize();
       const baseSpeed = isSprinting
         ? PLAYER_BALANCE.sprintSpeed
@@ -3248,8 +3616,8 @@ export class GameEngine {
       );
     }
 
-    // Soft player-to-player push in multiplayer (prevents overlap without blocking doorways)
-    if (this.isMultiplayer) {
+    // Soft player-to-player push in multiplayer (only when not hidden)
+    if (this.isMultiplayer && this.hidingState === 'none') {
       this.remotePlayers.applySoftSeparation(
         this.playerPos,
         activeWorld,
@@ -3258,31 +3626,45 @@ export class GameEngine {
         dt,
       );
     }
+
+    const movedHorizDist = Math.hypot(
+      this.playerPos.x - prevPlayerX,
+      this.playerPos.z - prevPlayerZ,
+    );
+    if (this.hidingState === 'entering') {
+      moveMag = Math.min(1, movedHorizDist / Math.max(0.001, dt * 2.2));
+      isMoving = moveMag > 0.05;
+    } else if (this.hidingState === 'hidden') {
+      moveMag = 0;
+      isMoving = false;
+    }
     this.mpLastMoveMag = moveMag;
     this.mpLastSprinting = isSprinting;
 
     // Vertical resolution: smooth ramps/steps and gravity fall (no fall damage) in El Otro Lado
     if (isOtherSide) {
-      if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
-        this.playerVelY -= 18.0 * dt;
-        const nextY = this.playerPos.y + this.playerVelY * dt;
-        if (nextY <= targetFloorY) {
-          this.playerPos.y = targetFloorY;
+      if (this.hidingState === 'none') {
+        if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
+          this.playerVelY -= 18.0 * dt;
+          const nextY = this.playerPos.y + this.playerVelY * dt;
+          if (nextY <= targetFloorY) {
+            this.playerPos.y = targetFloorY;
+            this.playerVelY = 0;
+          } else {
+            this.playerPos.y = nextY;
+          }
+        } else {
           this.playerVelY = 0;
-        } else {
-          this.playerPos.y = nextY;
-        }
-      } else {
-        this.playerVelY = 0;
-        const dy = targetFloorY - this.playerPos.y;
-        if (Math.abs(dy) < 0.002 || this.reducedMotion) {
-          this.playerPos.y = targetFloorY;
-        } else {
-          this.playerPos.y += dy * (1 - Math.exp(-24 * dt));
+          const dy = targetFloorY - this.playerPos.y;
+          if (Math.abs(dy) < 0.002 || this.reducedMotion) {
+            this.playerPos.y = targetFloorY;
+          } else {
+            this.playerPos.y += dy * (1 - Math.exp(-24 * dt));
+          }
         }
       }
 
-      // Automatic low-ceiling squeeze when prone under beds/furniture (< 0.66 m clearance)
+      // Automatic low-ceiling squeeze ONLY while prone under ceilings < 0.66 m (Part A.4)
       const targetSquish =
         this.postura === 'acostado' &&
         !activeWorld.fitsHeight(
@@ -3301,92 +3683,164 @@ export class GameEngine {
         this.lowCeilingSquish = Math.max(targetSquish, this.lowCeilingSquish - squishStep);
       }
 
-      // Contextual interactions: doors (R / touch) & watchtower ladder (R / touch)
+      // Unified contextual action picker (< 1.6 m & looking toward target, closest to view center)
       const otherSide = this.level2OtherSide!;
-      let bestDist = 2.3;
-      let nextPrompt: string | null = null;
-      let nextTarget:
-        | { kind: 'door'; doorIndex: number }
-        | { kind: 'ladder'; goUp: boolean }
-        | null = null;
+      if (this.hidingState !== 'none') {
+        this.activeInteractPrompt = 'Salir';
+        this.activeInteractTarget = { kind: 'exit_hiding' };
+      } else {
+        this.camera.getWorldDirection(this._camForwardDir);
+        const camPos = this.camera.position;
+        const myId = this.mpClient?.getState().playerId ?? null;
 
-      for (let i = 0; i < otherSide.doors.length; i++) {
-        const door = otherSide.doors[i];
-        const dy = Math.abs(door.worldCenter.y - (this.playerPos.y + 0.9));
-        if (dy > 2.2) continue;
-        const d = Math.hypot(
-          door.worldCenter.x - this.playerPos.x,
-          door.worldCenter.z - this.playerPos.z,
-        );
-        if (d < bestDist) {
-          bestDist = d;
-          nextPrompt = door.closed ? 'Abrir puerta' : 'Cerrar puerta';
-          nextTarget = { kind: 'door', doorIndex: i };
+        let bestScore = Infinity;
+        let nextPrompt: string | null = null;
+        let nextTarget:
+          | { kind: 'door'; doorIndex: number }
+          | { kind: 'hiding'; spotIndex: number }
+          | { kind: 'exit_hiding' }
+          | { kind: 'ladder'; goUp: boolean }
+          | null = null;
+
+        // 1. Hiding spots (acostado_N, agachado_N, escondite_N)
+        for (let i = 0; i < otherSide.hidingSpots.length; i++) {
+          const spot = otherSide.hidingSpots[i];
+          // If wardrobe door is closed, let the player open the door first before hiding inside
+          if (spot.wardrobeDoor && spot.wardrobeDoor.closed) continue;
+          if (this.isMultiplayer) {
+            const occ = this.mpHidingOccupancy.get(spot.id);
+            if (occ && occ !== myId) continue;
+          }
+          const dy = Math.abs(spot.worldPos.y - this.playerPos.y);
+          if (dy > 1.35) continue;
+          const dist = Math.hypot(
+            spot.worldPos.x - this.playerPos.x,
+            spot.worldPos.z - this.playerPos.z,
+          );
+          if (dist >= 1.6) continue;
+
+          this._toInteractTarget.set(
+            spot.worldPos.x - camPos.x,
+            spot.worldPos.y + (spot.kind === 'escondite' ? 0.85 : 0.35) - camPos.y,
+            spot.worldPos.z - camPos.z,
+          );
+          const len = this._toInteractTarget.length();
+          if (len < 0.01) continue;
+          const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
+          if (dot < 0.34) continue;
+
+          // Slight tie-break bonus so looking inside an open wardrobe picks "Esconderse" naturally
+          const score = (1 - dot) * 2.4 + dist * 0.42 - (spot.wardrobeDoor ? 0.08 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            nextPrompt = spot.actionLabel;
+            nextTarget = { kind: 'hiding', spotIndex: i };
+          }
         }
-      }
 
-      if (otherSide.ladder) {
-        const { bottomPos, topPos } = otherSide.ladder;
-        const dBottom = Math.hypot(
-          bottomPos.x - this.playerPos.x,
-          bottomPos.z - this.playerPos.z,
-        );
-        if (dBottom < bestDist && Math.abs(bottomPos.y - this.playerPos.y) < 1.8) {
-          bestDist = dBottom;
-          nextPrompt = 'Subir torre';
-          nextTarget = { kind: 'ladder', goUp: true };
+        // 2. Doors (house doors + wardrobe/cabinet furniture doors)
+        for (let i = 0; i < otherSide.doors.length; i++) {
+          const door = otherSide.doors[i];
+          const dy = Math.abs(door.worldCenter.y - (this.playerPos.y + 0.9));
+          if (dy > 1.75) continue;
+          const refPos = door.isFurniture && door.closed ? door.closedCenter : door.worldCenter;
+          const dist = Math.hypot(
+            refPos.x - this.playerPos.x,
+            refPos.z - this.playerPos.z,
+          );
+          if (dist >= 1.6) continue;
+
+          this._toInteractTarget.set(
+            refPos.x - camPos.x,
+            refPos.y - camPos.y,
+            refPos.z - camPos.z,
+          );
+          const len = this._toInteractTarget.length();
+          if (len < 0.01) continue;
+          const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
+          if (dot < 0.34) continue;
+
+          const score = (1 - dot) * 2.4 + dist * 0.42;
+          if (score < bestScore) {
+            bestScore = score;
+            nextPrompt = door.closed ? 'Abrir' : 'Cerrar';
+            nextTarget = { kind: 'door', doorIndex: i };
+          }
         }
-        const dTop = Math.hypot(topPos.x - this.playerPos.x, topPos.z - this.playerPos.z);
-        if (dTop < bestDist && Math.abs(topPos.y - this.playerPos.y) < 1.8) {
-          bestDist = dTop;
-          nextPrompt = 'Bajar torre';
-          nextTarget = { kind: 'ladder', goUp: false };
-        }
-      }
 
-      this.activeInteractPrompt = nextPrompt;
-      this.activeInteractTarget = nextTarget;
-
-      if (input.interactPressed && nextTarget) {
-        if (nextTarget.kind === 'door') {
-          const door = otherSide.doors[nextTarget.doorIndex];
-          if (this.isMultiplayer && this.mpClient) {
-            // Authoritative server door toggle in multiplayer
-            this.mpClient.sendToggleDoor(door.id, door.art.nodo);
-          } else {
-            const res = otherSide.toggleDoor(door, [
-              { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
-              { pos: this.ally.rig.root.position, radius: 0.42 },
-            ]);
-            if (res.blocked) {
-              this.showSubtitle(
-                { speaker: 'Puerta', text: 'No se puede cerrar: hay alguien en el paso', tone: 'system' },
-                2.0,
-              );
-            } else if (res.changed) {
-              this.audio.playSelectTick();
+        // 3. Watchtower ladder
+        if (otherSide.ladder) {
+          const ladderEnds: ReadonlyArray<readonly [THREE.Vector3, boolean, string]> = [
+            [otherSide.ladder.bottomPos, true, 'Subir torre'],
+            [otherSide.ladder.topPos, false, 'Bajar torre'],
+          ];
+          for (const [pt, goUp, label] of ladderEnds) {
+            if (Math.abs(pt.y - this.playerPos.y) > 1.6) continue;
+            const dist = Math.hypot(pt.x - this.playerPos.x, pt.z - this.playerPos.z);
+            if (dist >= 1.6) continue;
+            this._toInteractTarget.set(pt.x - camPos.x, pt.y + 0.9 - camPos.y, pt.z - camPos.z);
+            const len = this._toInteractTarget.length();
+            if (len < 0.01) continue;
+            const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
+            if (dot < 0.25) continue;
+            const score = (1 - dot) * 2.2 + dist * 0.42;
+            if (score < bestScore) {
+              bestScore = score;
+              nextPrompt = label;
+              nextTarget = { kind: 'ladder', goUp };
             }
           }
-        } else if (nextTarget.kind === 'ladder' && otherSide.ladder) {
-          const dest = nextTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
-          this.playerPos.copy(dest);
-          this.playerVelY = 0;
-          this.postura = 'de_pie';
-          this.crouchWeight = 0;
-          this.proneWeight = 0;
-          this.lowCeilingSquish = 0;
-          this.audio.playSelectTick();
-          this.computeChaseCamera(
-            this.playerPos,
-            this.cameraYaw,
-            this.cameraPitch,
-            this.playerRig.height,
-            0,
-            0,
-            false,
-            this.cameraCurrentPos,
-            this.cameraLookAtCurrent,
-          );
+        }
+
+        this.activeInteractPrompt = nextPrompt;
+        this.activeInteractTarget = nextTarget;
+
+        if (input.interactPressed && nextTarget) {
+          if (nextTarget.kind === 'hiding') {
+            const spot = otherSide.hidingSpots[nextTarget.spotIndex];
+            if (spot) {
+              this.startEnteringHidingSpot(spot);
+            }
+          } else if (nextTarget.kind === 'door') {
+            const door = otherSide.doors[nextTarget.doorIndex];
+            if (this.isMultiplayer && this.mpClient) {
+              // Authoritative server door toggle in multiplayer
+              this.mpClient.sendToggleDoor(door.id, door.art.nodo);
+            } else {
+              const res = otherSide.toggleDoor(door, [
+                { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
+                { pos: this.ally.rig.root.position, radius: 0.42 },
+              ]);
+              if (res.blocked) {
+                this.showSubtitle(
+                  { speaker: 'Puerta', text: 'No se puede cerrar: hay alguien en el paso', tone: 'system' },
+                  2.0,
+                );
+              } else if (res.changed) {
+                this.audio.playDoorSound(res.closed, door.isFurniture);
+              }
+            }
+          } else if (nextTarget.kind === 'ladder' && otherSide.ladder) {
+            const dest = nextTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
+            this.playerPos.copy(dest);
+            this.playerVelY = 0;
+            this.postura = 'de_pie';
+            this.crouchWeight = 0;
+            this.proneWeight = 0;
+            this.lowCeilingSquish = 0;
+            this.audio.playSelectTick();
+            this.computeChaseCamera(
+              this.playerPos,
+              this.cameraYaw,
+              this.cameraPitch,
+              this.playerRig.height,
+              0,
+              0,
+              false,
+              this.cameraCurrentPos,
+              this.cameraLookAtCurrent,
+            );
+          }
         }
       }
     } else {
@@ -3426,7 +3880,35 @@ export class GameEngine {
     this.currentAimTwistYaw += (targetTwist - this.currentAimTwistYaw) * twistSmooth;
     this.currentAimPitch += (targetAimPitch - this.currentAimPitch) * twistSmooth;
 
-    this.playerRig.root.position.copy(this.playerPos);
+    // Part A.8: Smooth visual-only mesh pullback near walls while crouched/prone (~1.4 m long body)
+    // Never modifies this.playerPos (collision cylinder stays untouched)
+    const lowPostureFactor = Math.min(1, this.crouchWeight + this.proneWeight);
+    let targetPullback = 0;
+    if (lowPostureFactor > 0.05 && this.hidingState === 'none') {
+      const fwdX = Math.sin(this.playerYaw);
+      const fwdZ = Math.cos(this.playerYaw);
+      const headClearance = activeWorld.raycastDistance(
+        this.playerPos.x,
+        this.playerPos.y + 0.3,
+        this.playerPos.z,
+        fwdX,
+        0,
+        fwdZ,
+        0.86,
+        0.16,
+      );
+      if (headClearance < 0.8) {
+        targetPullback = THREE.MathUtils.clamp((0.8 - headClearance) * lowPostureFactor, 0, 0.44);
+      }
+    }
+    const pullbackSmooth = this.reducedMotion ? 1 : 1 - Math.exp(-14 * dt);
+    this.visualWallPullback += (targetPullback - this.visualWallPullback) * pullbackSmooth;
+
+    this.playerRig.root.position.set(
+      this.playerPos.x - Math.sin(this.playerYaw) * this.visualWallPullback,
+      this.playerPos.y,
+      this.playerPos.z - Math.cos(this.playerYaw) * this.visualWallPullback,
+    );
     this.playerRig.root.rotation.y = this.playerYaw;
 
     // Find nearest active enemy for cat head tracking (when flashlight is off)
@@ -3442,20 +3924,22 @@ export class GameEngine {
       }
     }
 
-    // Feline procedural animation (stand, crouch, prone crawl + optional low-ceiling squish)
-    const animSpeed = isMoving
-      ? isSprinting
-        ? 12.2
+    // Part A.7: Walk phase advances strictly by actual horizontal distance traveled so paws do not skate
+    if (movedHorizDist > 0.0005) {
+      const phasePerMeter = isSprinting
+        ? 2.15
         : this.postura === 'acostado'
-          ? 4.1
+          ? 4.8
           : this.postura === 'agachado'
-            ? 5.6
-            : 8.5
-      : 2.0;
-    this.playerAnimPhase += dt * animSpeed;
+            ? 3.4
+            : 2.55;
+      this.playerAnimPhase += movedHorizDist * phasePerMeter;
+    } else {
+      this.playerAnimPhase += dt * 1.5;
+    }
 
     // Procedural padded cat footsteps synced with stride phase
-    if (isMoving) {
+    if (isMoving && movedHorizDist > 0.001) {
       const currentStride = Math.floor(this.playerAnimPhase / Math.PI);
       if (currentStride !== this.lastFootstepStep) {
         this.lastFootstepStep = currentStride;
@@ -3593,7 +4077,7 @@ export class GameEngine {
       (CAMERA_BALANCE.crouchDropRatio * this.crouchWeight +
         CAMERA_BALANCE.proneDropRatio * this.proneWeight);
 
-    // 5a. Third-person chase camera with obstacle pull-in
+    // 5a. Third-person chase camera with obstacle pull-in (and low camera under beds/tables)
     const tpPitch = THREE.MathUtils.clamp(
       this.cameraPitch,
       CAMERA_BALANCE.thirdPersonPitchMin,
@@ -3611,7 +4095,28 @@ export class GameEngine {
       this._camDesiredLook,
     );
 
-    const pivotY = catH * 0.72 - postureDrop * 0.5;
+    if (this.hidingCameraMode === 'under') {
+      // Keep camera low under the bed/table so it never clips into the furniture above
+      const underCamH = this.postura === 'acostado' ? 0.24 : 0.48;
+      const underDist = this.postura === 'acostado' ? 0.72 : 1.05;
+      this._camDesiredPos.set(
+        this.playerPos.x + Math.sin(this.cameraYaw) * underDist,
+        this.playerPos.y + underCamH,
+        this.playerPos.z + Math.cos(this.cameraYaw) * underDist,
+      );
+      this._camDesiredLook.set(
+        this.playerPos.x - Math.sin(this.cameraYaw) * 4.5,
+        this.playerPos.y + underCamH - Math.sin(tpPitch) * 0.65,
+        this.playerPos.z - Math.cos(this.cameraYaw) * 4.5,
+      );
+    }
+
+    const pivotY =
+      this.hidingCameraMode === 'under'
+        ? this.postura === 'acostado'
+          ? 0.2
+          : 0.44
+        : catH * 0.72 - postureDrop * 0.5;
     this._camPivot.set(this.playerPos.x, this.playerPos.y + pivotY, this.playerPos.z);
     const targetObsFactor = activeWorld.resolveCameraFactor(
       this._camPivot.x,
@@ -3632,7 +4137,7 @@ export class GameEngine {
           this._camDesiredPos.x,
           this._camDesiredPos.z,
           this.playerPos.y,
-        ) + (isOtherSide ? 0.34 : 0.45);
+        ) + (this.hidingCameraMode === 'under' ? 0.16 : isOtherSide ? 0.34 : 0.45);
       if (this._camDesiredPos.y < minGroundY) {
         this._camDesiredPos.y = minGroundY;
       }
@@ -3642,7 +4147,7 @@ export class GameEngine {
     this.cameraCurrentPos.lerp(this._camDesiredPos, dampFactor);
     this.cameraLookAtCurrent.lerp(this._camDesiredLook, dampFactor);
 
-    // 5b. First-person eye camera
+    // 5b. First-person eye camera (inside wardrobe: peek straight out past door slats)
     this.computeFirstPersonCamera(
       this.playerPos,
       this.cameraYaw,
@@ -3653,6 +4158,19 @@ export class GameEngine {
       this._fpLook,
       this._fpForward,
     );
+    const wardrobeDoor = forcedWardrobeFp ? this.activeHidingSpot?.wardrobeDoor ?? null : null;
+    if (wardrobeDoor && this.activeHidingSpot) {
+      const spot = this.activeHidingSpot;
+      const outX = Math.sin(spot.outwardYaw);
+      const outZ = Math.cos(spot.outwardYaw);
+      const doorCenter = wardrobeDoor.closedCenter;
+      this._fpPos.set(
+        doorCenter.x + outX * 0.09,
+        spot.worldPos.y + 1.12,
+        doorCenter.z + outZ * 0.09,
+      );
+      this._fpLook.copy(this._fpPos).addScaledVector(this._fpForward, 10);
+    }
 
     // 5c. Blend 3P <-> 1P position, look target, FOV (62 -> 75) & near plane (0.1 -> 0.05)
     this._camBlendedPos.lerpVectors(this.cameraCurrentPos, this._fpPos, easedViewBlend);
@@ -3737,8 +4255,8 @@ export class GameEngine {
       );
     }
 
-    // 6. First-person cat paw + flashlight / bat viewmodel (zero sway under prefers-reduced-motion)
-    const showFpHand = this.viewBlend > 0.45;
+    // 6. First-person cat paw + flashlight / bat viewmodel (hidden in wardrobe slats when light is off)
+    const showFpHand = this.viewBlend > 0.45 && (!forcedWardrobeFp || lightActive);
     this.fpHandRig.root.visible = showFpHand;
     if (showFpHand) {
       this.fpHandRig.root.position.copy(this.camera.position);
@@ -3757,8 +4275,7 @@ export class GameEngine {
       const swayY = breathY + Math.abs(Math.sin(this.playerAnimPhase)) * walkBobAmp * 0.85;
 
       const showingBatInFp =
-        this.hasBat &&
-        this.postura !== 'acostado' &&
+        canUseBat &&
         (this.batSwingTimer > 0 || !this.flashlightOn);
 
       this.fpHandRig.pawPivot.visible = !showingBatInFp;
@@ -3841,9 +4358,17 @@ export class GameEngine {
         );
       }
 
-      const bodyDeltaY = this.playerRig.body.rotation.y - this.playerRig.rest.body.rotation.y;
-      const armDeltaY = this.playerRig.rightArm.rotation.y - this.playerRig.rest.rightArm.rotation.y;
-      const actualFlashlightYaw = this.playerYaw + bodyDeltaY + armDeltaY;
+      // Part A.6: In low postures (crouch/prone), compute beam direction from playerYaw + aimTwistYaw
+      // instead of body.rotation.y / rightArm.rotation.y (which pitch/twist in four-legged stances).
+      const isLowPosture = this.postura !== 'de_pie' || this.crouchWeight + this.proneWeight > 0.05;
+      let actualFlashlightYaw: number;
+      if (isLowPosture) {
+        actualFlashlightYaw = this.playerYaw + this.currentAimTwistYaw;
+      } else {
+        const bodyDeltaY = this.playerRig.body.rotation.y - this.playerRig.rest.body.rotation.y;
+        const armDeltaY = this.playerRig.rightArm.rotation.y - this.playerRig.rest.rightArm.rotation.y;
+        actualFlashlightYaw = this.playerYaw + bodyDeltaY + armDeltaY;
+      }
       this._lightDir
         .set(
           Math.sin(actualFlashlightYaw),
@@ -3912,7 +4437,7 @@ export class GameEngine {
           } else if (p.data.kind === 'bat') {
             this.hasBat = true;
             if (this.playerRig.batMesh) {
-              this.playerRig.batMesh.visible = this.postura !== 'acostado';
+              this.playerRig.batMesh.visible = this.postura === 'de_pie';
             }
             saveProgress({ hasBat: true });
             this.showSubtitle(
@@ -4140,6 +4665,7 @@ export class GameEngine {
         this.postura,
         this.lowCeilingSquish,
         isOtherSide ? this._allyAvoidBoxes : undefined,
+        this.camera.position,
       );
       if (allyOut.triggeredDistraction) {
         this.audio.playWalkieCue();
@@ -4265,6 +4791,7 @@ export class GameEngine {
           moveMag,
           isSprinting,
           aplastado: this.lowCeilingSquish,
+          oculto: this.oculto,
         });
       }
     }
@@ -4335,6 +4862,8 @@ export class GameEngine {
       mapLoadingProgress: this.mapLoadingProgress,
       mapLoadingLabel: this.mapLoadingLabel,
       interactPrompt: isOtherSide ? this.activeInteractPrompt : null,
+      hidingMode: isOtherSide ? this.hidingCameraMode : 'none',
+      oculto: this.oculto,
       debugStats:
         isOtherSide && this.showDebugStats
           ? {

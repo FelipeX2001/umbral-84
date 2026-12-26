@@ -3,6 +3,7 @@ import {
   ClientMessage,
   DifficultyId,
   DoorSyncState,
+  normalizeRoomCode,
   PlayerSoundKind,
   PlayerStateSample,
   PROTOCOL_VERSION,
@@ -12,12 +13,58 @@ import {
   ServerMessage,
 } from '../../shared/protocol';
 
+const SESSION_STORAGE_KEY = 'umbral84_mp_reconnect_session';
+
+interface StoredReconnectSession {
+  code: string;
+  reconnectToken: string;
+}
+
+function loadStoredSession(): StoredReconnectSession | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredReconnectSession>;
+    const code = normalizeRoomCode(parsed.code);
+    if (!code || typeof parsed.reconnectToken !== 'string' || parsed.reconnectToken.length < 16) {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return { code, reconnectToken: parsed.reconnectToken };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSession(code: string, reconnectToken: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    window.sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ code, reconnectToken }),
+    );
+  } catch {
+    // Ignore storage quota / privacy mode restrictions
+  }
+}
+
+function clearStoredSession(): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
 
 export interface MultiplayerClientState {
   status: ConnectionStatus;
   playerId: string | null;
   room: RoomSnapshot | null;
+  savedSessionCode: string | null;
   pingMs: number | null;
   errorCode: ServerErrorCode | 'SERVER_UNAVAILABLE' | null;
   errorMessage: string | null;
@@ -26,10 +73,18 @@ export interface MultiplayerClientState {
 
 export interface MultiplayerEventHandlers {
   onStateChange?: (state: MultiplayerClientState) => void;
+  onMatchLoading?: (payload: {
+    room: RoomSnapshot;
+    spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+    doors: DoorSyncState[];
+    serverTime: number;
+  }) => void;
   onMatchStarted?: (payload: {
     room: RoomSnapshot;
     spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
     doors: DoorSyncState[];
+    hidingSpots: Record<string, string>;
+    playersState: Record<string, RemotePlayerSnapshot>;
     remainingSec: number;
     serverTime: number;
   }) => void;
@@ -37,6 +92,7 @@ export interface MultiplayerEventHandlers {
     room: RoomSnapshot;
     spawn?: { x: number; y: number; z: number; yaw: number };
     doors: DoorSyncState[];
+    hidingSpots: Record<string, string>;
     playersState: Record<string, RemotePlayerSnapshot>;
     serverTime: number;
   }) => void;
@@ -44,9 +100,9 @@ export interface MultiplayerEventHandlers {
     serverTime: number;
     remainingSec: number;
     players: Record<string, RemotePlayerSnapshot>;
-    doors: DoorSyncState[];
   }) => void;
   onDoorUpdated?: (door: DoorSyncState, actorId: string) => void;
+  onHidingUpdated?: (spotId: string, occupiedBy: string | null) => void;
   onPosCorrection?: (x: number, y: number, z: number, reason: string) => void;
   onPlayerSound?: (payload: {
     playerId: string;
@@ -89,8 +145,16 @@ export function mapErrorMessage(code: ServerErrorCode | 'SERVER_UNAVAILABLE', fa
       return 'Alguien está en el umbral de la puerta.';
     case 'DOOR_TOO_FAR':
       return 'Acércate más a la puerta.';
+    case 'HIDING_OCCUPIED':
+      return 'Ese escondite ya está ocupado.';
+    case 'HIDING_TOO_FAR':
+      return 'Acércate más para esconderte ahí.';
     case 'RATE_LIMITED':
       return 'Demasiados envíos seguidos.';
+    case 'CREATE_ROOM_COOLDOWN':
+      return fallback || 'Espera 5 segundos antes de crear otra sala.';
+    case 'MAX_ROOMS_REACHED':
+      return fallback || 'El servidor alcanzó el máximo de 100 salas activas.';
     case 'SERVER_UNAVAILABLE':
       return 'Servidor no disponible. Reintentando conexión...';
     default:
@@ -104,6 +168,8 @@ export class MultiplayerClient {
   private playerId: string | null = null;
   private reconnectToken: string | null = null;
   private room: RoomSnapshot | null = null;
+  private storedSession: StoredReconnectSession | null = loadStoredSession();
+  private attemptingSavedResume = false;
   private pingMs: number | null = null;
   private serverClockOffsetMs = 0;
   private errorCode: ServerErrorCode | 'SERVER_UNAVAILABLE' | null = null;
@@ -165,6 +231,7 @@ export class MultiplayerClient {
       status: this.status,
       playerId: this.playerId,
       room: this.room,
+      savedSessionCode: this.room ? null : (this.storedSession?.code ?? null),
       pingMs: this.pingMs,
       errorCode: this.errorCode,
       errorMessage: this.errorMessage,
@@ -386,22 +453,41 @@ export class MultiplayerClient {
       }
 
       case 'room_joined': {
-        const wasPlaying = msg.room.phase === 'playing';
         this.playerId = msg.playerId;
         this.reconnectToken = msg.reconnectToken;
         this.room = msg.room;
+        this.attemptingSavedResume = false;
+        this.storedSession = { code: msg.room.code, reconnectToken: msg.reconnectToken };
+        saveStoredSession(msg.room.code, msg.reconnectToken);
         this.errorCode = null;
         this.errorMessage = null;
         this.noticeMessage = null;
         this.serverClockOffsetMs = msg.serverTime - Date.now();
         this.emitState();
 
-        if (wasPlaying) {
+        if (msg.room.phase === 'loading') {
+          const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+          for (const [pid, st] of Object.entries(msg.playersState)) {
+            spawns[pid] = { x: st.x, y: st.y, z: st.z, yaw: st.yaw };
+          }
+          if (msg.spawn) {
+            spawns[msg.playerId] = msg.spawn;
+          }
+          for (const ev of this.eventListeners) {
+            ev.onMatchLoading?.({
+              room: msg.room,
+              spawns,
+              doors: msg.doors,
+              serverTime: msg.serverTime,
+            });
+          }
+        } else if (msg.room.phase === 'playing') {
           for (const ev of this.eventListeners) {
             ev.onRejoinedMatch?.({
               room: msg.room,
               spawn: msg.spawn,
               doors: msg.doors,
+              hidingSpots: msg.hidingSpots ?? {},
               playersState: msg.playersState,
               serverTime: msg.serverTime,
             });
@@ -413,6 +499,25 @@ export class MultiplayerClient {
       case 'room_state': {
         this.room = msg.room;
         this.emitState();
+        return;
+      }
+
+      case 'match_loading': {
+        this.room = msg.room;
+        this.errorCode = null;
+        this.errorMessage = null;
+        this.noticeMessage = null;
+        this.stateSeq = 0;
+        this.serverClockOffsetMs = msg.serverTime - Date.now();
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onMatchLoading?.({
+            room: msg.room,
+            spawns: msg.spawns,
+            doors: msg.doors,
+            serverTime: msg.serverTime,
+          });
+        }
         return;
       }
 
@@ -429,6 +534,8 @@ export class MultiplayerClient {
             room: msg.room,
             spawns: msg.spawns,
             doors: msg.doors,
+            hidingSpots: msg.hidingSpots ?? {},
+            playersState: msg.playersState,
             remainingSec: msg.remainingSec,
             serverTime: msg.serverTime,
           });
@@ -445,7 +552,6 @@ export class MultiplayerClient {
             serverTime: msg.serverTime,
             remainingSec: msg.remainingSec,
             players: msg.players,
-            doors: msg.doors,
           });
         }
         return;
@@ -454,6 +560,13 @@ export class MultiplayerClient {
       case 'door_updated': {
         for (const ev of this.eventListeners) {
           ev.onDoorUpdated?.(msg.door, msg.actorId);
+        }
+        return;
+      }
+
+      case 'hiding_updated': {
+        for (const ev of this.eventListeners) {
+          ev.onHidingUpdated?.(msg.spotId, msg.occupiedBy);
         }
         return;
       }
@@ -493,11 +606,17 @@ export class MultiplayerClient {
 
       case 'error': {
         const text = mapErrorMessage(msg.code, msg.message);
-        // Reconnect expiration or missing room while reconnecting clears stale session
-        if (msg.code === 'RECONNECT_EXPIRED' || (msg.code === 'ROOM_NOT_FOUND' && this.room)) {
+        const shouldClearStored =
+          msg.code === 'RECONNECT_EXPIRED' ||
+          (msg.code === 'ROOM_NOT_FOUND' && (Boolean(this.room) || this.attemptingSavedResume));
+
+        if (shouldClearStored) {
           this.room = null;
           this.playerId = null;
           this.reconnectToken = null;
+          this.storedSession = null;
+          this.attemptingSavedResume = false;
+          clearStoredSession();
         }
         this.errorCode = msg.code;
         this.errorMessage = text;
@@ -540,6 +659,32 @@ export class MultiplayerClient {
     });
   }
 
+  public resumeSavedSession(): boolean {
+    const saved = this.storedSession ?? loadStoredSession();
+    if (!saved) return false;
+    this.storedSession = saved;
+    this.clearError();
+    this.room = null;
+    this.playerId = null;
+    this.reconnectToken = null;
+    this.attemptingSavedResume = true;
+    this.pendingOpenMessages.length = 0;
+    this.sendOrQueue({
+      type: 'reconnect_room',
+      version: PROTOCOL_VERSION,
+      code: saved.code,
+      reconnectToken: saved.reconnectToken,
+    });
+    return true;
+  }
+
+  public discardSavedSession(): void {
+    this.storedSession = null;
+    this.attemptingSavedResume = false;
+    clearStoredSession();
+    this.emitState();
+  }
+
   public leaveRoom(): void {
     this.clearTimers();
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.room) {
@@ -548,6 +693,9 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.storedSession = null;
+    this.attemptingSavedResume = false;
+    clearStoredSession();
     this.errorCode = null;
     this.errorMessage = null;
     this.noticeMessage = null;
@@ -575,6 +723,16 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'start_match' });
   }
 
+  public sendMapLoaded(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
+      return;
+    }
+    if (this.room.phase !== 'loading' && this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'map_loaded' });
+  }
+
   public sendPlayerState(state: PlayerStateSample): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
       return;
@@ -592,6 +750,20 @@ export class MultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'toggle_door', objectId, nodeName });
+  }
+
+  public sendEnterHiding(spotId: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'enter_hiding', spotId });
+  }
+
+  public sendExitHiding(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'exit_hiding' });
   }
 
   public sendPlayerSound(kind: PlayerSoundKind, opts?: { mood?: 'calm' | 'warn'; on?: boolean }): void {

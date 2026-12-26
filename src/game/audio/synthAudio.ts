@@ -1215,6 +1215,89 @@ export class RetroSynthAudio {
     osc.stop(now + 0.08);
   }
 
+  public playDoorSound(closing: boolean, isFurniture = false, pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Wooden hinge creak (bandpass-filtered sawtooth with organic pitch glide)
+    const creakDur = isFurniture ? 0.22 : 0.34;
+    const creakStart = closing ? now + 0.01 : now + 0.04;
+    const creakOsc = this.ctx.createOscillator();
+    const creakFilter = this.ctx.createBiquadFilter();
+    const creakGain = this.ctx.createGain();
+
+    creakOsc.type = 'sawtooth';
+    const baseStart = isFurniture ? (closing ? 310 : 255) : (closing ? 195 : 145);
+    const baseMid = isFurniture ? (closing ? 240 : 340) : (closing ? 148 : 225);
+    const baseEnd = isFurniture ? (closing ? 215 : 290) : (closing ? 126 : 182);
+    creakOsc.frequency.setValueAtTime(baseStart, creakStart);
+    creakOsc.frequency.exponentialRampToValueAtTime(baseMid, creakStart + creakDur * 0.55);
+    creakOsc.frequency.exponentialRampToValueAtTime(baseEnd, creakStart + creakDur);
+
+    creakFilter.type = 'bandpass';
+    creakFilter.frequency.setValueAtTime(isFurniture ? 820 : 540, creakStart);
+    creakFilter.Q.value = isFurniture ? 4.2 : 5.0;
+
+    creakGain.gain.setValueAtTime(0.001, creakStart);
+    creakGain.gain.linearRampToValueAtTime(isFurniture ? 0.085 : 0.11, creakStart + creakDur * 0.28);
+    creakGain.gain.linearRampToValueAtTime(isFurniture ? 0.055 : 0.075, creakStart + creakDur * 0.7);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, creakStart + creakDur);
+
+    creakOsc.connect(creakFilter);
+    creakFilter.connect(creakGain);
+    creakGain.connect(dest);
+    creakOsc.start(creakStart);
+    creakOsc.stop(creakStart + creakDur + 0.02);
+
+    // 2. Latch click (opening: right away; closing: at the end with wooden thud)
+    const latchTime = closing ? now + creakDur * 0.88 : now;
+    const latchOsc = this.ctx.createOscillator();
+    const latchGain = this.ctx.createGain();
+    latchOsc.type = 'triangle';
+    latchOsc.frequency.setValueAtTime(isFurniture ? 920 : 680, latchTime);
+    latchOsc.frequency.exponentialRampToValueAtTime(isFurniture ? 260 : 175, latchTime + 0.045);
+    latchGain.gain.setValueAtTime(isFurniture ? 0.11 : 0.14, latchTime);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, latchTime + 0.055);
+    latchOsc.connect(latchGain);
+    latchGain.connect(dest);
+    latchOsc.start(latchTime);
+    latchOsc.stop(latchTime + 0.06);
+
+    // 3. Wooden frame thud on close (or subtle wood knock on open)
+    const thudTime = closing ? now + creakDur * 0.9 : now + 0.02;
+    const thudOsc = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thudOsc.type = 'sine';
+    const thudPeak = closing ? (isFurniture ? 0.16 : 0.28) : (isFurniture ? 0.05 : 0.08);
+    thudOsc.frequency.setValueAtTime(isFurniture ? 165 : 112, thudTime);
+    thudOsc.frequency.exponentialRampToValueAtTime(isFurniture ? 62 : 40, thudTime + (closing ? 0.12 : 0.07));
+    thudGain.gain.setValueAtTime(thudPeak, thudTime);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, thudTime + (closing ? 0.14 : 0.08));
+    thudOsc.connect(thudGain);
+    thudGain.connect(dest);
+    thudOsc.start(thudTime);
+    thudOsc.stop(thudTime + 0.16);
+
+    // 4. Short filtered wood-noise transient for tactile realism
+    if (this.noiseBuffer) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const nFilter = this.ctx.createBiquadFilter();
+      nFilter.type = 'bandpass';
+      nFilter.frequency.setValueAtTime(isFurniture ? 1100 : 620, thudTime);
+      nFilter.Q.value = 1.8;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(closing ? (isFurniture ? 0.12 : 0.18) : 0.06, thudTime);
+      nGain.gain.exponentialRampToValueAtTime(0.001, thudTime + (closing ? 0.095 : 0.05));
+      noise.connect(nFilter);
+      nFilter.connect(nGain);
+      nGain.connect(dest);
+      noise.start(thudTime, Math.random() * 0.5, 0.11);
+    }
+  }
+
   public playBatSwing(hit: boolean): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;

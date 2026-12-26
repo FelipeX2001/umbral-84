@@ -31,10 +31,19 @@ interface GameModalsProps {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   isMultiplayer?: boolean;
   multiplayerRoomCode?: string | null;
+  savedMultiplayerCode?: string | null;
+  onResumeMultiplayerSession?: () => void;
 }
 
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
-type TitleMenuId = 'continue' | 'new_story' | 'multiplayer' | 'chapters' | 'controls' | 'options';
+type TitleMenuId =
+  | 'resume_multiplayer'
+  | 'continue'
+  | 'new_story'
+  | 'multiplayer'
+  | 'chapters'
+  | 'controls'
+  | 'options';
 
 interface TitleMenuItem {
   id: TitleMenuId;
@@ -282,6 +291,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onUpdateSettings,
   isMultiplayer = false,
   multiplayerRoomCode = null,
+  savedMultiplayerCode = null,
+  onResumeMultiplayerSession,
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
@@ -296,6 +307,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   const titleMenuItems = useMemo<TitleMenuItem[]>(() => {
     const items: TitleMenuItem[] = [];
+    if (savedMultiplayerCode && onResumeMultiplayerSession) {
+      items.push({
+        id: 'resume_multiplayer',
+        label: 'Volver a la partida',
+        sublabel: `Sala ${savedMultiplayerCode}`,
+      });
+    }
     if (hasSavedCheckpoint) {
       items.push({
         id: 'continue',
@@ -311,7 +329,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
       { id: 'options', label: 'Opciones' },
     );
     return items;
-  }, [hasSavedCheckpoint, savedCheckpointLabel]);
+  }, [hasSavedCheckpoint, savedCheckpointLabel, savedMultiplayerCode, onResumeMultiplayerSession]);
 
   useEffect(() => {
     setConfirmResetOpen(false);
@@ -379,7 +397,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   const activateTitleMenuItem = useCallback(
     (id: TitleMenuId) => {
-      if (id === 'continue') {
+      if (id === 'resume_multiplayer') {
+        onResumeMultiplayerSession?.();
+      } else if (id === 'continue') {
         onStartForestDirect(true);
       } else if (id === 'new_story') {
         handleStartStoryClick();
@@ -393,7 +413,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         setActivePanel('options');
       }
     },
-    [handleStartStoryClick, onOpenMultiplayer, onStartForestDirect],
+    [handleStartStoryClick, onOpenMultiplayer, onResumeMultiplayerSession, onStartForestDirect],
   );
 
   // Keyboard navigation on title screen (Arrows + Enter, Escape closes panels)

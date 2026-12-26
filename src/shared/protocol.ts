@@ -9,6 +9,9 @@ export const ROOM_CODE_LENGTH = 4;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const RECONNECT_GRACE_MS = 60_000;
 export const EMPTY_ROOM_TTL_MS = 120_000;
+export const LOADING_TIMEOUT_MS = 60_000;
+export const MAX_TOTAL_ROOMS = 100;
+export const CREATE_ROOM_COOLDOWN_MS = 5_000;
 export const SNAPSHOT_HZ = 15;
 export const MAX_CLIENT_PAYLOAD_BYTES = 4096;
 
@@ -27,7 +30,7 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
   nightmare: { id: 'nightmare', label: 'Pesadilla', minutes: 15, durationSec: 15 * 60 },
 };
 
-export type RoomPhase = 'lobby' | 'playing';
+export type RoomPhase = 'lobby' | 'loading' | 'playing';
 
 export type ServerErrorCode =
   | 'ROOM_NOT_FOUND'
@@ -41,15 +44,20 @@ export type ServerErrorCode =
   | 'MATCH_IN_PROGRESS'
   | 'INVALID_MESSAGE'
   | 'RATE_LIMITED'
+  | 'CREATE_ROOM_COOLDOWN'
+  | 'MAX_ROOMS_REACHED'
   | 'RECONNECT_EXPIRED'
   | 'DOOR_BLOCKED'
-  | 'DOOR_TOO_FAR';
+  | 'DOOR_TOO_FAR'
+  | 'HIDING_OCCUPIED'
+  | 'HIDING_TOO_FAR';
 
 export interface RoomPlayerInfo {
   id: string;
   name: string;
   catId: CatModelId;
   ready: boolean;
+  loaded: boolean;
   isHost: boolean;
   connected: boolean;
   disconnectedAt: number | null;
@@ -76,6 +84,7 @@ export interface PlayerStateSample {
   moveMag: number;
   isSprinting: boolean;
   aplastado: number;
+  oculto?: boolean;
 }
 
 export interface RemotePlayerSnapshot extends PlayerStateSample {
@@ -93,6 +102,7 @@ export interface RoomSnapshot {
   maxPlayers: number;
   availableCatsCount: number;
   remainingSec: number;
+  loadingRemainingSec: number;
   players: RoomPlayerInfo[];
 }
 
@@ -108,8 +118,11 @@ export type ClientMessage =
   | { type: 'set_ready'; ready: boolean }
   | { type: 'set_difficulty'; difficulty: DifficultyId }
   | { type: 'start_match' }
+  | { type: 'map_loaded' }
   | { type: 'player_state'; seq: number; state: PlayerStateSample }
   | { type: 'toggle_door'; objectId: string; nodeName: string }
+  | { type: 'enter_hiding'; spotId: string }
+  | { type: 'exit_hiding' }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'ping'; t: number };
 
@@ -121,16 +134,26 @@ export type ServerMessage =
       reconnectToken: string;
       room: RoomSnapshot;
       doors: DoorSyncState[];
+      hidingSpots?: Record<string, string>;
       playersState: Record<string, RemotePlayerSnapshot>;
       spawn?: { x: number; y: number; z: number; yaw: number };
       serverTime: number;
     }
   | { type: 'room_state'; room: RoomSnapshot; serverTime: number }
   | {
+      type: 'match_loading';
+      room: RoomSnapshot;
+      spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+      doors: DoorSyncState[];
+      serverTime: number;
+    }
+  | {
       type: 'match_started';
       room: RoomSnapshot;
       spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
       doors: DoorSyncState[];
+      hidingSpots?: Record<string, string>;
+      playersState: Record<string, RemotePlayerSnapshot>;
       remainingSec: number;
       serverTime: number;
     }
@@ -139,7 +162,6 @@ export type ServerMessage =
       serverTime: number;
       remainingSec: number;
       players: Record<string, RemotePlayerSnapshot>;
-      doors: DoorSyncState[];
     }
   | {
       type: 'pos_correction';
@@ -152,6 +174,11 @@ export type ServerMessage =
       type: 'door_updated';
       door: DoorSyncState;
       actorId: string;
+    }
+  | {
+      type: 'hiding_updated';
+      spotId: string;
+      occupiedBy: string | null;
     }
   | {
       type: 'player_sound';
@@ -215,6 +242,10 @@ function isFiniteNum(v: unknown, min: number, max: number): v is number {
 
 function isSafeIdentifier(v: unknown, maxLen = 40): v is string {
   return typeof v === 'string' && v.length >= 1 && v.length <= maxLen && /^[a-zA-Z0-9_-]+$/.test(v);
+}
+
+function isSafeSpotId(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 3 && v.length <= 80 && /^[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/.test(v);
 }
 
 export function parseClientMessage(
@@ -328,6 +359,9 @@ export function parseClientMessage(
     case 'start_match':
       return { ok: true, msg: { type: 'start_match' } };
 
+    case 'map_loaded':
+      return { ok: true, msg: { type: 'map_loaded' } };
+
     case 'player_state': {
       if (!isFiniteNum(obj.seq, 0, 1e12) || !obj.state || typeof obj.state !== 'object') {
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Estado de jugador inválido.' };
@@ -369,6 +403,7 @@ export function parseClientMessage(
             moveMag: s.moveMag,
             isSprinting: s.isSprinting,
             aplastado: s.aplastado,
+            oculto: typeof s.oculto === 'boolean' ? s.oculto : false,
           },
         },
       };
@@ -382,6 +417,18 @@ export function parseClientMessage(
         ok: true,
         msg: { type: 'toggle_door', objectId: obj.objectId, nodeName: obj.nodeName },
       };
+
+    case 'enter_hiding':
+      if (!isSafeSpotId(obj.spotId)) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Escondite inválido.' };
+      }
+      return {
+        ok: true,
+        msg: { type: 'enter_hiding', spotId: obj.spotId },
+      };
+
+    case 'exit_hiding':
+      return { ok: true, msg: { type: 'exit_hiding' } };
 
     case 'player_sound': {
       if (obj.kind !== 'meow' && obj.kind !== 'flashlight') {

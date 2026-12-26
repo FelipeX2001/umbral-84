@@ -4,6 +4,7 @@ import {
   CharacterLibrary,
   CharacterRig,
   disposeCharacterRig,
+  setCharacterRigCameraFade,
 } from '../assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from '../assets/fxShaders';
 import { RetroSynthAudio } from '../audio/synthAudio';
@@ -19,6 +20,8 @@ const NAMEPLATE_MAX_DIST = 25;
 const SOFT_PUSH_RADIUS = 0.78;
 const SOFT_PUSH_STRENGTH = 2.6;
 const FOOTSTEP_AUDIBLE_DIST = 24;
+const CAM_FADE_START_DIST = 1.3;
+const CAM_FADE_END_DIST = 0.45;
 
 function normalizeAngle(rad: number): number {
   let a = rad;
@@ -36,24 +39,17 @@ interface SnapshotSample {
   data: RemotePlayerSnapshot;
 }
 
-interface OriginalMatState {
-  mat: THREE.Material;
-  opacity: number;
-  transparent: boolean;
-  depthWrite: boolean;
-}
-
 interface RemotePlayerActor {
   id: string;
   name: string;
   catId: CatModelId;
   rig: CharacterRig;
-  matStates: OriginalMatState[];
   isGhost: boolean;
   nameplate: THREE.Sprite;
   nameplateTex: THREE.CanvasTexture;
   samples: SnapshotSample[];
   pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
   yaw: number;
   pitch: number;
   postura: Postura;
@@ -257,33 +253,6 @@ export class RemotePlayerManager {
     rig.root.position.set(snap.x, snap.y, snap.z);
     rig.root.rotation.set(0, snap.yaw, 0);
 
-    // Clone materials per remote rig so ghost opacity never leaks across cats
-    const matStates: OriginalMatState[] = [];
-    const clonedMap = new Map<THREE.Material, THREE.Material>();
-    rig.root.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh)) return;
-      if (obj === rig.contactShadow) return;
-      const cloneOne = (m: THREE.Material): THREE.Material => {
-        let copy = clonedMap.get(m);
-        if (!copy) {
-          copy = m.clone();
-          clonedMap.set(m, copy);
-          matStates.push({
-            mat: copy,
-            opacity: copy.opacity,
-            transparent: copy.transparent,
-            depthWrite: copy.depthWrite,
-          });
-        }
-        return copy;
-      };
-      if (Array.isArray(obj.material)) {
-        obj.material = obj.material.map(cloneOne);
-      } else if (obj.material) {
-        obj.material = cloneOne(obj.material);
-      }
-    });
-
     const profile = getCatProfile(snap.catId);
     const { sprite, texture } = createNameplateSprite(snap.name, profile.accentHex);
     sprite.position.set(snap.x, snap.y + rig.height + 0.34, snap.z);
@@ -296,12 +265,12 @@ export class RemotePlayerManager {
       name: snap.name,
       catId: snap.catId,
       rig,
-      matStates,
-      isGhost: false,
+      isGhost: !snap.connected,
       nameplate: sprite,
       nameplateTex: texture,
       samples: [{ ts: serverTime, data: { ...snap } }],
       pos: new THREE.Vector3(snap.x, snap.y, snap.z),
+      prevPos: new THREE.Vector3(snap.x, snap.y, snap.z),
       yaw: snap.yaw,
       pitch: snap.pitch,
       postura: snap.postura,
@@ -318,25 +287,14 @@ export class RemotePlayerManager {
       lightSlot: -1,
     };
 
-    this.setGhostVisual(actor, !snap.connected);
+    setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
+    (actor.nameplate.material as THREE.SpriteMaterial).opacity = snap.connected ? 0.94 : 0.55;
     return actor;
   }
 
   private setGhostVisual(actor: RemotePlayerActor, ghost: boolean): void {
     if (actor.isGhost === ghost) return;
     actor.isGhost = ghost;
-    for (const entry of actor.matStates) {
-      if (ghost) {
-        entry.mat.transparent = true;
-        entry.mat.opacity = 0.4;
-        entry.mat.depthWrite = false;
-      } else {
-        entry.mat.transparent = entry.transparent;
-        entry.mat.opacity = entry.opacity;
-        entry.mat.depthWrite = entry.depthWrite;
-      }
-      entry.mat.needsUpdate = true;
-    }
     const spriteMat = actor.nameplate.material as THREE.SpriteMaterial;
     spriteMat.opacity = ghost ? 0.55 : 0.94;
   }
@@ -346,9 +304,6 @@ export class RemotePlayerManager {
     if (!actor) return;
     this.group.remove(actor.rig.root);
     this.group.remove(actor.nameplate);
-    for (const entry of actor.matStates) {
-      entry.mat.dispose();
-    }
     disposeCharacterRig(actor.rig);
     actor.nameplateTex.dispose();
     (actor.nameplate.material as THREE.SpriteMaterial).dispose();
@@ -382,6 +337,8 @@ export class RemotePlayerManager {
 
     let slotIdx = 0;
     for (const actor of this.actors.values()) {
+      actor.prevPos.copy(actor.pos);
+
       // 1. Interpolate snapshot at 120 ms behind server time
       const samples = actor.samples;
       if (samples.length > 0 && actor.connected) {
@@ -452,6 +409,16 @@ export class RemotePlayerManager {
         actor.isSprinting = false;
       }
 
+      // Compute actual horizontal displacement & walk direction relative to facing yaw
+      const stepDx = actor.pos.x - actor.prevPos.x;
+      const stepDz = actor.pos.z - actor.prevPos.z;
+      const stepDist = Math.hypot(stepDx, stepDz);
+      let walkBackward = false;
+      if (stepDist > 0.002) {
+        const fwdDot = stepDx * Math.sin(actor.yaw) + stepDz * Math.cos(actor.yaw);
+        walkBackward = fwdDot < -stepDist * 0.25;
+      }
+
       // Smooth posture blend weights
       const postureStep = dt / 0.22;
       const targetCrouch = actor.postura === 'agachado' ? 1 : 0;
@@ -478,6 +445,7 @@ export class RemotePlayerManager {
         flashlightFocused: actor.flashlightFocused && actor.connected,
         aimTwistYaw: 0,
         aimPitch: actor.pitch,
+        walkBackward,
       });
 
       // Positional footsteps on stride crossings
@@ -501,6 +469,21 @@ export class RemotePlayerManager {
         actor.lastFootstepStride = Math.floor(actor.animPhase / Math.PI);
       }
 
+      // Fade remote cat smoothly when within < 1.3 m of camera (combined with ghost translucency if disconnected)
+      const centerY =
+        actor.postura === 'acostado' ? 0.28 : actor.postura === 'agachado' ? 0.5 : 0.78;
+      this._headWorld.set(actor.pos.x, actor.pos.y + centerY, actor.pos.z);
+      const bodyCamDist = cameraPos.distanceTo(this._headWorld);
+      const camOpacity =
+        bodyCamDist < CAM_FADE_START_DIST
+          ? THREE.MathUtils.clamp(
+              (bodyCamDist - CAM_FADE_END_DIST) / (CAM_FADE_START_DIST - CAM_FADE_END_DIST),
+              0,
+              1,
+            )
+          : 1.0;
+      setCharacterRigCameraFade(actor.rig, camOpacity, actor.connected ? 1.0 : 0.4);
+
       // Nameplate placement, distance (< 25 m), and line-of-sight visibility check
       const headOffset =
         actor.postura === 'acostado' ? 0.42 : actor.postura === 'agachado' ? 0.88 : actor.rig.height + 0.28;
@@ -508,7 +491,7 @@ export class RemotePlayerManager {
       actor.nameplate.position.set(actor.pos.x, actor.pos.y + headOffset + 0.16, actor.pos.z);
 
       const camDist = cameraPos.distanceTo(this._headWorld);
-      if (camDist <= NAMEPLATE_MAX_DIST && camDist > 0.4) {
+      if (camDist <= NAMEPLATE_MAX_DIST && camDist > 1.05 && camOpacity > 0.25) {
         const visible = world.hasLineOfSight(
           cameraPos.x,
           cameraPos.y,

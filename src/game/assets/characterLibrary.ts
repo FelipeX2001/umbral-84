@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { MODEL_SCALES, PHANTOM_BALANCE, PLAYER_BALANCE } from '../balance';
+import { MODEL_SCALES, PHANTOM_BALANCE } from '../balance';
 import { CatModelId } from '../characters';
 import { EnemyArchetype, Postura } from '../types';
 import { createBatGeometryGroup, createContactShadow } from './models';
+import { mezclarPosturas, PoseGato } from './catPostures';
 import type { ModelName } from './models3d/modelData';
 
 export interface NodeRestPose {
@@ -685,6 +686,57 @@ export function disposeFirstPersonHandRig(fpRig: FirstPersonHandRig): void {
   });
 }
 
+/**
+ * Smoothly fades a CharacterRig when near the camera (< 1.3 m) without allocating or leaking state.
+ * Preserves original material transparency/opacity/depthWrite flags and supports an optional baseOpacity
+ * multiplier (e.g. 0.4 for disconnected multiplayer ghost cats).
+ */
+export function setCharacterRigCameraFade(
+  rig: CharacterRig,
+  cameraOpacity: number,
+  baseOpacity = 1.0,
+): void {
+  const effOpacity = THREE.MathUtils.clamp(cameraOpacity * baseOpacity, 0, 1);
+  const prev = typeof rig.root.userData.__camFadeOpacity === 'number'
+    ? (rig.root.userData.__camFadeOpacity as number)
+    : 1;
+  if (Math.abs(effOpacity - prev) < 0.006) return;
+  rig.root.userData.__camFadeOpacity = effOpacity;
+
+  const isFullyHidden = effOpacity <= 0.02;
+  const isFaded = effOpacity < 0.99;
+  rig.modelClone.visible = !isFullyHidden;
+  rig.contactShadow.visible = !isFullyHidden;
+  if (isFullyHidden) return;
+
+  rig.modelClone.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (let i = 0; i < mats.length; i++) {
+      const mat = mats[i];
+      if (!mat) continue;
+      if (mat.userData.__origTransparent === undefined) {
+        mat.userData.__origTransparent = mat.transparent;
+        mat.userData.__origOpacity = mat.opacity;
+        mat.userData.__origDepthWrite = mat.depthWrite;
+      }
+      const origTrans = Boolean(mat.userData.__origTransparent);
+      const origOp = typeof mat.userData.__origOpacity === 'number' ? (mat.userData.__origOpacity as number) : 1;
+      const origDepth = Boolean(mat.userData.__origDepthWrite);
+      const nextTrans = isFaded || origTrans;
+      const nextDepth = isFaded ? false : origDepth;
+      if (mat.transparent !== nextTrans) {
+        mat.transparent = nextTrans;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = isFaded ? origOp * effOpacity : origOp;
+      if (!rig.root.userData.__fpHidden) {
+        mat.depthWrite = nextDepth;
+      }
+    }
+  });
+}
+
 export function resetCharacterRigPose(rig: CharacterRig): void {
   rig.modelClone.scale.setScalar(MODEL_SCALES.cat);
   rig.modelClone.position.set(0, 0, 0);
@@ -721,13 +773,13 @@ export interface CatAnimParams {
   postura: Postura;
   crouchWeight?: number; // 0..1 smooth blend into agachado
   proneWeight?: number; // 0..1 smooth blend into acostado
-  aplastado?: number; // 0..1 vertical squeeze when crawling under low ceilings (<= 0.33 m verified via Box3)
+  aplastado?: number; // 0..1 vertical squeeze ONLY while prone under ceilings < 0.66 m (down to 0.33 m)
   dangerLevel: number;
   holdingFlashlight: boolean;
   flashlightFocused: boolean;
   flashlightOn?: boolean;
   aimTwistYaw?: number; // Radians (-70 deg .. +70 deg) from root forward to aim direction
-  aimPitch?: number; // Camera pitch offset so flashlight arm aims cleanly
+  aimPitch?: number; // Camera pitch offset (positive = looking down)
   walkBackward?: boolean;
   lookTargetWorld?: THREE.Vector3 | null;
   skipLeftArm?: boolean;
@@ -735,12 +787,38 @@ export interface CatAnimParams {
 
 const _catLocalTarget = new THREE.Vector3();
 
+// Reusable standing pose struct (zero per-frame allocations)
+const _dePiePose: PoseGato = {
+  body: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  head: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  tail: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  leftArm: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  rightArm: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  leftLeg: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+  rightLeg: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+};
+
+function smoothNodeTransform(
+  node: THREE.Object3D,
+  target: { x: number; y: number; z: number; rx: number; ry: number; rz: number },
+  alpha: number,
+): void {
+  node.position.x += (target.x - node.position.x) * alpha;
+  node.position.y += (target.y - node.position.y) * alpha;
+  node.position.z += (target.z - node.position.z) * alpha;
+  node.rotation.order = 'XYZ';
+  node.rotation.x += (target.rx - node.rotation.x) * alpha;
+  node.rotation.y += (target.ry - node.rotation.y) * alpha;
+  node.rotation.z += (target.rz - node.rotation.z) * alpha;
+}
+
 /**
- * Shared feline procedural animation (relative to each node's initial rest pose):
- * - Three postures: de_pie (standing), agachado (low & forward-tilted stealth), acostado (belly-down crawl)
- * - Optional 'aplastado' (0..1) vertical squeeze verified via THREE.Box3 to fit <= 0.33 m under low ceilings
- * - Swaying tail that lowers in crouch, tucks flat in prone, and bristles with danger when standing
- * - Upper-body twist (torso, head, rightArm) toward flashlight aim up to 70 degrees
+ * Shared feline procedural animation using mezclarPosturas() from catPostures.ts:
+ * - Computes pure standing pose ("dePie") without crouch/prone terms
+ * - Blends smoothly into four-legged agachado (<= 0.80 m) and belly-crawl acostado (<= 0.66 m)
+ * - Smoothly damps BOTH position and rotation on all 7 bones (no body/leg posture scaling, no Box3 loop)
+ * - Applies vertical 'aplastado' squeeze ONLY while prone under low ceilings (< 0.66 m -> 0.33 m)
+ * - Hides flashlight when off & crouched/prone (cW + pW > 0.4) so all four paws walk cleanly
  */
 export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
   const {
@@ -766,229 +844,201 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
 
   const cW = THREE.MathUtils.clamp(crouchWeight ?? (postura === 'agachado' ? 1 : 0), 0, 1);
   const pW = THREE.MathUtils.clamp(proneWeight ?? (postura === 'acostado' ? 1 : 0), 0, 1);
-  const standW = Math.max(0, 1 - cW - pW);
   const squish = THREE.MathUtils.clamp(aplastado, 0, 1);
+  const lowWeight = cW + pW;
 
   const isMoving = moveMag > 0.04;
-  const strideSign = walkBackward ? -1 : 1;
-  const baseStrideAmp =
-    (isSprinting ? 0.78 : 0.56) * standW + 0.28 * cW + 0.22 * pW;
-  const stride = isMoving ? baseStrideAmp * moveMag * strideSign : 0.02 * standW;
+  const sentido: 1 | -1 = walkBackward ? -1 : 1;
+  const clampedMove = THREE.MathUtils.clamp(moveMag, 0, 1);
+  const linternaActiva = holdingFlashlight && flashlightOn;
 
-  // Legs: normal stride when standing, short tucked steps in crouch, stretched back crawling in prone
-  const legProneStretch = rig.legsUnderBody ? 0.2 : 1.42;
-  const legCrouchBend = 0.28 * cW;
-  const crawlLegKick = isMoving ? Math.sin(animPhase) * 0.24 * moveMag : 0;
-  const legBaseLeft =
-    rig.rest.leftLeg.rotation.x +
-    Math.sin(animPhase) * stride * (1 - pW) +
-    legCrouchBend +
-    (legProneStretch + crawlLegKick) * pW;
-  const legBaseRight =
-    rig.rest.rightLeg.rotation.x -
-    Math.sin(animPhase) * stride * (1 - pW) +
-    legCrouchBend +
-    (legProneStretch - crawlLegKick) * pW;
-  rig.leftLeg.rotation.x += (legBaseLeft - rig.leftLeg.rotation.x) * Math.min(1, dt * 16);
-  rig.rightLeg.rotation.x += (legBaseRight - rig.rightLeg.rotation.x) * Math.min(1, dt * 16);
-
-  // Slight outward splay of legs when prone crawling + knee-tuck compression when crouching
-  rig.leftLeg.rotation.z +=
-    (rig.rest.leftLeg.rotation.z - 0.14 * pW - rig.leftLeg.rotation.z) * Math.min(1, dt * 14);
-  rig.rightLeg.rotation.z +=
-    (rig.rest.rightLeg.rotation.z + 0.14 * pW - rig.rightLeg.rotation.z) * Math.min(1, dt * 14);
-  const legSquatScaleY = 1 - 0.44 * cW;
-  rig.leftLeg.scale.y += (legSquatScaleY - rig.leftLeg.scale.y) * Math.min(1, dt * 14);
-  rig.rightLeg.scale.y += (legSquatScaleY - rig.rightLeg.scale.y) * Math.min(1, dt * 14);
-
-  // Body vertical drop & forward inclination (crouch = low tilted; prone = belly to floor)
-  const sprintBounce = isMoving && isSprinting
-    ? Math.abs(Math.sin(animPhase)) * 0.06 * standW
-    : isMoving
-      ? Math.abs(Math.sin(animPhase)) * (0.02 * standW + 0.008 * cW)
-      : Math.sin(elapsed * 2.1) * (0.008 * standW + 0.004 * cW + 0.002 * pW);
-  const postureDrop = -0.17 * cW - 0.24 * pW;
-  const targetBodyY = rig.rest.body.position.y + postureDrop + sprintBounce;
-  rig.body.position.y += (targetBodyY - rig.body.position.y) * Math.min(1, dt * 14);
-
-  // When legs are siblings of body, move hip pivots together with body so legs never detach
-  if (!rig.legsUnderBody) {
-    const legHipOffsetY = postureDrop + sprintBounce * 0.4;
-    const legHipOffsetZ = -0.045 * pW;
-    rig.leftLeg.position.y +=
-      (rig.rest.leftLeg.position.y + legHipOffsetY - rig.leftLeg.position.y) * Math.min(1, dt * 14);
-    rig.rightLeg.position.y +=
-      (rig.rest.rightLeg.position.y + legHipOffsetY - rig.rightLeg.position.y) * Math.min(1, dt * 14);
-    rig.leftLeg.position.z +=
-      (rig.rest.leftLeg.position.z + legHipOffsetZ - rig.leftLeg.position.z) * Math.min(1, dt * 14);
-    rig.rightLeg.position.z +=
-      (rig.rest.rightLeg.position.z + legHipOffsetZ - rig.rightLeg.position.z) * Math.min(1, dt * 14);
-  }
-
-  const standPitch = isSprinting ? 0.14 : isMoving ? 0.05 : 0;
-  const targetBodyPitch =
-    rig.rest.body.rotation.x + standPitch * standW + 0.68 * cW + 1.44 * pW;
-  rig.body.rotation.x += (targetBodyPitch - rig.body.rotation.x) * Math.min(1, dt * 14);
-
-  // Slight belly-crawl side wiggle when moving prone
-  const crawlRoll = isMoving && pW > 0.05 ? Math.sin(animPhase) * 0.075 * moveMag * pW : 0;
-  rig.body.rotation.z +=
-    (rig.rest.body.rotation.z + crawlRoll - rig.body.rotation.z) * Math.min(1, dt * 14);
-
-  // Upper-body twist toward flashlight aim (up to 70 deg; slightly moderated when belly-down)
+  // Upper-body twist toward flashlight aim (up to 70 deg)
   const maxTwist = THREE.MathUtils.degToRad(70);
-  const clampedTwist = holdingFlashlight && flashlightOn
+  const clampedTwist = linternaActiva
     ? THREE.MathUtils.clamp(aimTwistYaw, -maxTwist, maxTwist)
     : 0;
-  const bodyTwistShare = THREE.MathUtils.lerp(0.58, 0.28, pW);
-  const targetBodyYaw = rig.rest.body.rotation.y + clampedTwist * bodyTwistShare;
-  rig.body.rotation.y += (targetBodyYaw - rig.body.rotation.y) * Math.min(1, dt * 13);
 
-  // Tail: rises/bristles with danger when standing, drops low in crouch, lays flat behind in prone
+  // --- 1. Pure standing pose (dePie), with ZERO crouchWeight or proneWeight terms ---
+  const strideAmp = isSprinting ? 0.78 : 0.56;
+  const stride = isMoving ? strideAmp * clampedMove * sentido : 0.02;
+
+  const standBounce = isMoving && isSprinting
+    ? Math.abs(Math.sin(animPhase)) * 0.06
+    : isMoving
+      ? Math.abs(Math.sin(animPhase)) * 0.02
+      : Math.sin(elapsed * 2.1) * 0.008;
+
+  const standPitch = isSprinting ? 0.14 : isMoving ? 0.05 : 0;
+  const bodyTwistShare = 0.58;
+
+  // Body
+  _dePiePose.body.x = rig.rest.body.position.x;
+  _dePiePose.body.y = rig.rest.body.position.y + standBounce;
+  _dePiePose.body.z = rig.rest.body.position.z;
+  _dePiePose.body.rx = rig.rest.body.rotation.x + standPitch;
+  _dePiePose.body.ry = rig.rest.body.rotation.y + clampedTwist * bodyTwistShare;
+  _dePiePose.body.rz = rig.rest.body.rotation.z;
+
+  // Legs (standing stride, scale stays 1)
+  _dePiePose.leftLeg.x = rig.rest.leftLeg.position.x;
+  _dePiePose.leftLeg.y = rig.rest.leftLeg.position.y + (rig.legsUnderBody ? 0 : standBounce * 0.35);
+  _dePiePose.leftLeg.z = rig.rest.leftLeg.position.z;
+  _dePiePose.leftLeg.rx = rig.rest.leftLeg.rotation.x + Math.sin(animPhase) * stride;
+  _dePiePose.leftLeg.ry = rig.rest.leftLeg.rotation.y;
+  _dePiePose.leftLeg.rz = rig.rest.leftLeg.rotation.z;
+
+  _dePiePose.rightLeg.x = rig.rest.rightLeg.position.x;
+  _dePiePose.rightLeg.y = rig.rest.rightLeg.position.y + (rig.legsUnderBody ? 0 : standBounce * 0.35);
+  _dePiePose.rightLeg.z = rig.rest.rightLeg.position.z;
+  _dePiePose.rightLeg.rx = rig.rest.rightLeg.rotation.x - Math.sin(animPhase) * stride;
+  _dePiePose.rightLeg.ry = rig.rest.rightLeg.rotation.y;
+  _dePiePose.rightLeg.rz = rig.rest.rightLeg.rotation.z;
+
+  // Tail (sways and bristles with danger when standing)
   const danger = THREE.MathUtils.clamp(dangerLevel, 0, 1);
-  const tailSwayAmp = (0.28 - danger * 0.1) * standW + 0.14 * cW + 0.04 * pW;
-  const tailSway = Math.sin(elapsed * (2.6 + danger * 5.2)) * tailSwayAmp;
-  const tailBristleQuiver = danger > 0.25 ? Math.sin(elapsed * 22) * 0.09 * danger * (1 - pW) : 0;
-  const tailRaise =
-    (danger * 0.55 + (isSprinting ? 0.16 : 0)) * standW - 0.85 * cW - 2.75 * pW;
-  rig.tail.rotation.y = rig.rest.tail.rotation.y + tailSway + tailBristleQuiver;
-  rig.tail.rotation.x +=
-    (rig.rest.tail.rotation.x + tailRaise + Math.sin(elapsed * 1.5) * 0.04 * (1 - pW) - rig.tail.rotation.x) *
-    Math.min(1, dt * 14);
+  const tailSway = Math.sin(elapsed * (2.6 + danger * 5.2)) * (0.28 - danger * 0.1);
+  const tailBristleQuiver = danger > 0.25 ? Math.sin(elapsed * 22) * 0.09 * danger : 0;
+  const tailRaise = danger * 0.55 + (isSprinting ? 0.16 : 0) + Math.sin(elapsed * 1.5) * 0.04;
 
-  // Optional ear nodes tuck flat when prone
-  if (rig.leftEar && rig.rest.leftEar) {
-    rig.leftEar.rotation.x +=
-      (rig.rest.leftEar.rotation.x - 0.55 * pW - rig.leftEar.rotation.x) * Math.min(1, dt * 14);
-  }
-  if (rig.rightEar && rig.rest.rightEar) {
-    rig.rightEar.rotation.x +=
-      (rig.rest.rightEar.rotation.x - 0.55 * pW - rig.rightEar.rotation.x) * Math.min(1, dt * 14);
-  }
+  _dePiePose.tail.x = rig.rest.tail.position.x;
+  _dePiePose.tail.y = rig.rest.tail.position.y;
+  _dePiePose.tail.z = rig.rest.tail.position.z;
+  _dePiePose.tail.rx = rig.rest.tail.rotation.x + tailRaise;
+  _dePiePose.tail.ry = rig.rest.tail.rotation.y + tailSway + tailBristleQuiver;
+  _dePiePose.tail.rz = rig.rest.tail.rotation.z;
 
-  // Head: looks forward in crouch & prone (counter-pitching torso inclination), tracks flashlight aim
+  // Head
   const headTwistShare = 1 - bodyTwistShare;
-  let targetHeadYaw = rig.rest.head.rotation.y + clampedTwist * headTwistShare;
-  const postureHeadCounterPitch = -0.46 * cW - 1.05 * pW;
-  let targetHeadPitch =
-    rig.rest.head.rotation.x +
-    postureHeadCounterPitch +
-    (holdingFlashlight && flashlightOn ? aimPitch * 0.28 : 0);
+  let standHeadYaw = rig.rest.head.rotation.y + clampedTwist * headTwistShare;
+  let standHeadPitch = rig.rest.head.rotation.x + (linternaActiva ? aimPitch * 0.28 : 0);
 
-  if (!holdingFlashlight || !flashlightOn) {
-    targetHeadYaw = rig.rest.head.rotation.y + Math.sin(elapsed * 1.3) * 0.06 * (1 - pW * 0.6);
+  if (!linternaActiva) {
+    standHeadYaw = rig.rest.head.rotation.y + Math.sin(elapsed * 1.3) * 0.06;
     if (lookTargetWorld) {
       _catLocalTarget.copy(lookTargetWorld);
       rig.root.worldToLocal(_catLocalTarget);
       const yawToThreat = Math.atan2(_catLocalTarget.x, _catLocalTarget.z);
-      targetHeadYaw = rig.rest.head.rotation.y + THREE.MathUtils.clamp(yawToThreat, -0.72, 0.72);
+      standHeadYaw = rig.rest.head.rotation.y + THREE.MathUtils.clamp(yawToThreat, -0.72, 0.72);
       const horizDist = Math.hypot(_catLocalTarget.x, _catLocalTarget.z);
       if (horizDist > 0.2) {
         const pitchToThreat = Math.atan2(_catLocalTarget.y - rig.height * 0.75, horizDist);
-        targetHeadPitch =
-          rig.rest.head.rotation.x +
-          postureHeadCounterPitch +
-          THREE.MathUtils.clamp(-pitchToThreat * 0.45, -0.32, 0.28);
+        standHeadPitch =
+          rig.rest.head.rotation.x + THREE.MathUtils.clamp(-pitchToThreat * 0.45, -0.32, 0.28);
       }
     }
   }
-  rig.head.rotation.y += (targetHeadYaw - rig.head.rotation.y) * Math.min(1, dt * 12);
-  rig.head.rotation.x += (targetHeadPitch - rig.head.rotation.x) * Math.min(1, dt * 12);
 
-  // Arms: rightArm aims flashlight forward (compensating torso pitch when arms are children of body)
-  const armBodyPitchComp = rig.armsUnderBody ? -(0.56 * cW + 1.38 * pW) : 0;
+  _dePiePose.head.x = rig.rest.head.position.x;
+  _dePiePose.head.y = rig.rest.head.position.y;
+  _dePiePose.head.z = rig.rest.head.position.z;
+  _dePiePose.head.rx = standHeadPitch;
+  _dePiePose.head.ry = standHeadYaw;
+  _dePiePose.head.rz = rig.rest.head.rotation.z;
+
+  // Right arm (aims flashlight when active, relaxed swing otherwise)
   const armTwistShare = 1 - bodyTwistShare;
-  if (holdingFlashlight && flashlightOn) {
+  _dePiePose.rightArm.x = rig.rest.rightArm.position.x;
+  _dePiePose.rightArm.y = rig.rest.rightArm.position.y;
+  _dePiePose.rightArm.z = rig.rest.rightArm.position.z;
+  if (linternaActiva) {
     const armAim =
-      (flashlightFocused ? -1.55 : -1.42) +
-      armBodyPitchComp +
-      THREE.MathUtils.clamp(aimPitch * 0.45, -0.35, 0.42);
-    const armSway = isMoving ? Math.sin(animPhase) * (0.04 * (1 - pW) + 0.09 * pW) : 0;
-    rig.rightArm.rotation.x +=
-      (rig.rest.rightArm.rotation.x + armAim + armSway - rig.rightArm.rotation.x) * Math.min(1, dt * 15);
-    const targetArmYaw = rig.rest.rightArm.rotation.y + clampedTwist * armTwistShare;
-    rig.rightArm.rotation.y += (targetArmYaw - rig.rightArm.rotation.y) * Math.min(1, dt * 15);
+      (flashlightFocused ? -1.55 : -1.42) + THREE.MathUtils.clamp(aimPitch * 0.45, -0.35, 0.42);
+    const armSway = isMoving ? Math.sin(animPhase) * 0.04 : 0;
+    _dePiePose.rightArm.rx = rig.rest.rightArm.rotation.x + armAim + armSway;
+    _dePiePose.rightArm.ry = rig.rest.rightArm.rotation.y + clampedTwist * armTwistShare;
+    _dePiePose.rightArm.rz = rig.rest.rightArm.rotation.z;
   } else if (holdingFlashlight) {
-    const proneRightCrawl =
-      (-1.45 + armBodyPitchComp + (isMoving ? -Math.sin(animPhase) * 0.36 * moveMag : 0)) * pW;
-    const relaxedX =
-      rig.rest.rightArm.rotation.x +
-      (-0.22 + Math.sin(animPhase) * stride * 0.45) * (1 - pW) +
-      proneRightCrawl;
-    rig.rightArm.rotation.x += (relaxedX - rig.rightArm.rotation.x) * Math.min(1, dt * 12);
-    rig.rightArm.rotation.y += (rig.rest.rightArm.rotation.y - rig.rightArm.rotation.y) * Math.min(1, dt * 12);
+    _dePiePose.rightArm.rx = rig.rest.rightArm.rotation.x - 0.22 + Math.sin(animPhase) * stride * 0.45;
+    _dePiePose.rightArm.ry = rig.rest.rightArm.rotation.y;
+    _dePiePose.rightArm.rz = rig.rest.rightArm.rotation.z;
   } else {
-    rig.rightArm.rotation.x = rig.rest.rightArm.rotation.x + Math.sin(animPhase) * stride * 0.6;
-    rig.rightArm.rotation.y = rig.rest.rightArm.rotation.y;
+    _dePiePose.rightArm.rx = rig.rest.rightArm.rotation.x + Math.sin(animPhase) * stride * 0.6;
+    _dePiePose.rightArm.ry = rig.rest.rightArm.rotation.y;
+    _dePiePose.rightArm.rz = rig.rest.rightArm.rotation.z;
   }
 
+  // Left arm
+  _dePiePose.leftArm.x = rig.rest.leftArm.position.x;
+  _dePiePose.leftArm.y = rig.rest.leftArm.position.y;
+  _dePiePose.leftArm.z = rig.rest.leftArm.position.z;
+  _dePiePose.leftArm.rx = rig.rest.leftArm.rotation.x - Math.sin(animPhase) * stride * 0.65;
+  _dePiePose.leftArm.ry = rig.rest.leftArm.rotation.y;
+  _dePiePose.leftArm.rz = rig.rest.leftArm.rotation.z;
+
+  // --- 2. Blend standing pose with four-legged agachado & acostado via mezclarPosturas() ---
+  const finalPose = mezclarPosturas(_dePiePose, {
+    crouchWeight: cW,
+    proneWeight: pW,
+    fase: animPhase,
+    mover: clampedMove,
+    sentido,
+    tiempo: elapsed,
+    giroLinterna: clampedTwist,
+    inclinacion: aimPitch,
+    linterna: linternaActiva,
+  });
+
+  // Smooth both position and rotation on all 7 bones
+  const smoothBody = Math.min(1, dt * 14);
+  const smoothLimbs = Math.min(1, dt * 15);
+  const smoothHead = Math.min(1, dt * 13);
+
+  smoothNodeTransform(rig.body, finalPose.body, smoothBody);
+  smoothNodeTransform(rig.head, finalPose.head, smoothHead);
+  smoothNodeTransform(rig.tail, finalPose.tail, smoothBody);
+  smoothNodeTransform(rig.rightArm, finalPose.rightArm, smoothLimbs);
   if (!skipLeftArm) {
-    const proneLeftCrawl =
-      (-1.45 + armBodyPitchComp + (isMoving ? Math.sin(animPhase) * 0.42 * moveMag : 0)) * pW;
-    const targetLeftArmX =
-      rig.rest.leftArm.rotation.x +
-      (-Math.sin(animPhase) * stride * 0.65) * (1 - pW) +
-      proneLeftCrawl;
-    rig.leftArm.rotation.x += (targetLeftArmX - rig.leftArm.rotation.x) * Math.min(1, dt * 14);
-    rig.leftArm.rotation.z +=
-      (rig.rest.leftArm.rotation.z + 0.16 * pW - rig.leftArm.rotation.z) * Math.min(1, dt * 14);
+    smoothNodeTransform(rig.leftArm, finalPose.leftArm, smoothLimbs);
+  }
+  smoothNodeTransform(rig.leftLeg, finalPose.leftLeg, smoothLimbs);
+  smoothNodeTransform(rig.rightLeg, finalPose.rightLeg, smoothLimbs);
+
+  // Legs always stay at scale 1 (zero posture leg squashing)
+  rig.leftLeg.scale.setScalar(1);
+  rig.rightLeg.scale.setScalar(1);
+
+  // Optional ear nodes tuck flat when prone
+  if (rig.leftEar && rig.rest.leftEar) {
+    rig.leftEar.rotation.x +=
+      (rig.rest.leftEar.rotation.x - 0.55 * pW - rig.leftEar.rotation.x) * smoothBody;
+  }
+  if (rig.rightEar && rig.rest.rightEar) {
+    rig.rightEar.rotation.x +=
+      (rig.rest.rightEar.rotation.x - 0.55 * pW - rig.rightEar.rotation.x) * smoothBody;
   }
 
-  // Ground contact alignment & Box3-verified posture heights:
-  // - agachado <= 0.80 m
-  // - acostado (open air, aplastado = 0) <= 0.66 m
-  // - acostado (under low ceiling, aplastado = 1) <= 0.33 m
-  rig.modelClone.scale.setScalar(MODEL_SCALES.cat);
-  rig.modelClone.position.set(0, 0, 0);
-
-  if (pW > 0.01 || cW > 0.01 || squish > 0.001) {
-    rig.root.updateMatrixWorld(true);
-    _rigBox.setFromObject(rig.modelClone);
-    if (!_rigBox.isEmpty()) {
-      const groundY = rig.root.position.y;
-      const rawHeight = _rigBox.max.y - _rigBox.min.y;
-      const maxCrouchHeight = PLAYER_BALANCE.postureMaxHeight.agachado; // 0.80 m
-      const maxProneOpenHeight = 0.66;
-      const maxProneSquishHeight = PLAYER_BALANCE.postureMaxHeight.acostado; // 0.33 m
-
-      const crouchTargetH = maxCrouchHeight - 0.01;
-      const proneTargetH = THREE.MathUtils.lerp(maxProneOpenHeight - 0.015, maxProneSquishHeight - 0.005, squish);
-
-      const crouchRatioY = rawHeight > crouchTargetH ? crouchTargetH / rawHeight : 1.0;
-      const proneRatioY = rawHeight > proneTargetH ? proneTargetH / rawHeight : 1.0;
-
-      const scaleYFactor = standW * 1.0 + cW * crouchRatioY + pW * proneRatioY;
-      const scaleXZFactor = 1.0 + 0.07 * cW + 0.09 * pW + 0.08 * squish * pW;
-
-      rig.modelClone.scale.set(
-        MODEL_SCALES.cat * scaleXZFactor,
-        MODEL_SCALES.cat * scaleYFactor,
-        MODEL_SCALES.cat * scaleXZFactor,
-      );
-
-      // Re-ground so paws/belly sit flush on terrain without floating or sinking
-      rig.root.updateMatrixWorld(true);
-      _rigBox.setFromObject(rig.modelClone);
-      if (!_rigBox.isEmpty()) {
-        rig.modelClone.position.y -= (_rigBox.min.y - groundY) * Math.max(cW, pW, squish);
-
-        // Final Box3 safety verification against hard posture height limits
-        const verifiedHeight = _rigBox.max.y - _rigBox.min.y;
-        const activeHardLimit =
-          pW >= 0.99
-            ? THREE.MathUtils.lerp(maxProneOpenHeight, maxProneSquishHeight, squish)
-            : cW >= 0.99
-              ? maxCrouchHeight
-              : Infinity;
-
-        if (verifiedHeight > activeHardLimit) {
-          rig.modelClone.scale.y *= (activeHardLimit / verifiedHeight) * 0.994;
-          rig.root.updateMatrixWorld(true);
-          _rigBox.setFromObject(rig.modelClone);
-          rig.modelClone.position.y -= _rigBox.min.y - groundY;
+  // Hide flashlight when off and crouched/prone (cW + pW > 0.4) so the cat walks cleanly on four paws
+  if (rig.flashlightPivot && holdingFlashlight) {
+    const showFlashlightNode = flashlightOn || lowWeight <= 0.4;
+    if (rig.root.userData.__fpHidden) {
+      rig.flashlightPivot.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.userData.__fpOrigVisible = showFlashlightNode;
+          child.visible = false;
         }
-      }
+      });
+    } else {
+      rig.flashlightPivot.visible = showFlashlightNode;
     }
+  }
+
+  // Hide bat whenever crouched or prone
+  if (rig.batMesh && lowWeight > 0.25) {
+    rig.batMesh.visible = false;
+  }
+
+  // --- 3. Model scale: ONLY vertical 'aplastado' squeeze while prone under low ceilings (< 0.66 m -> 0.33 m) ---
+  rig.modelClone.position.set(0, 0, 0);
+  if (pW > 0.01 && squish > 0.001) {
+    // Prone height at scale 1.3 is ~0.66-0.67 m; scaling Y to 0.488 reaches <= 0.33 m across all 4 cats
+    const aplastadoFactorY = THREE.MathUtils.lerp(1.0, 0.488, squish * pW);
+    rig.modelClone.scale.set(
+      MODEL_SCALES.cat,
+      MODEL_SCALES.cat * aplastadoFactorY,
+      MODEL_SCALES.cat,
+    );
+  } else {
+    rig.modelClone.scale.setScalar(MODEL_SCALES.cat);
   }
 }
 

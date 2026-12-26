@@ -9,7 +9,12 @@ export type GameScreen =
   | 'gameover'
   | 'prototype_complete';
 
-export type LevelId = 'level1_pool' | 'level2_forest' | 'level3_town' | 'level4_lab';
+export type LevelId =
+  | 'level1_pool'
+  | 'level2_forest'
+  | 'level2_other_side'
+  | 'level3_town'
+  | 'level4_lab';
 
 export type Postura = 'de_pie' | 'agachado' | 'acostado';
 
@@ -93,6 +98,16 @@ export interface GameSettings {
   cameraView: CameraViewMode;
 }
 
+export interface DebugStats {
+  visible: boolean;
+  x: number;
+  y: number;
+  z: number;
+  fps: number;
+  triangles: number;
+  calls: number;
+}
+
 export interface GameHudState {
   screen: GameScreen;
   levelId: LevelId;
@@ -134,6 +149,10 @@ export interface GameHudState {
   postProcessActive: boolean;
   settings: GameSettings;
   reducedMotion: boolean;
+  mapLoadingProgress: number | null;
+  mapLoadingLabel: string;
+  interactPrompt: string | null;
+  debugStats: DebugStats | null;
 }
 
 export interface SavedProgress {
@@ -158,4 +177,5 @@ export interface InputState {
   flashlightFocusHeld: boolean;
   attackPressed: boolean;
   distractPressed: boolean;
+  interactPressed: boolean;
 }

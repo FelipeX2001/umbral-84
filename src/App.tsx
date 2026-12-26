@@ -63,6 +63,10 @@ const INITIAL_HUD: GameHudState = {
   postProcessActive: false,
   settings: getDefaultSettings(),
   reducedMotion: false,
+  mapLoadingProgress: null,
+  mapLoadingLabel: '',
+  interactPrompt: null,
+  debugStats: null,
 };
 
 interface ModelLoadState {
@@ -245,6 +249,26 @@ export default function App() {
         </div>
       )}
 
+      {/* Dynamic map loading progress bar when entering the new exploration map */}
+      {loadState.status === 'ready' && hud.mapLoadingProgress !== null && (
+        <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-full max-w-xs space-y-3">
+            <h2 className="font-display text-3xl font-bold tracking-tight text-slate-50">
+              EL OTRO LADO
+            </h2>
+            <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
+              <div
+                className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                style={{ transform: `scaleX(${Math.max(0.03, Math.min(1, hud.mapLoadingProgress))})` }}
+              />
+            </div>
+            <p className="text-xs tracking-wide text-slate-300">
+              {hud.mapLoadingLabel || 'Cargando mapa...'} ({Math.round(hud.mapLoadingProgress * 100)}%)
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Red edge flash when hit or in extreme danger */}
       {loadState.status === 'ready' &&
         (hud.damageFlash > 0.02 || (hud.screen === 'playing' && hud.dangerLevel > 0.65)) && (
@@ -294,6 +318,7 @@ export default function App() {
           onToggleView={() => engineRef.current?.triggerToggleView()}
           onBatAttack={() => engineRef.current?.triggerBatAttack()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
+          onInteract={() => engineRef.current?.triggerInteract()}
         />
       )}
 
@@ -306,6 +331,7 @@ export default function App() {
           onCycleCat={(delta) => engineRef.current?.cycleCat(delta)}
           onConfirmCharacterSelect={() => engineRef.current?.confirmCharacterAndStartStory()}
           onStartForestDirect={(fromCp) => engineRef.current?.startLevel2Direct(fromCp)}
+          onStartOtherSideTest={() => void engineRef.current?.startOtherSideExploration()}
           onResume={() => engineRef.current?.setPaused(false)}
           onRetryCheckpoint={() => engineRef.current?.retryFromCheckpoint()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}

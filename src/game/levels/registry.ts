@@ -42,6 +42,24 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
       hemiGroundColor: 0x070a10,
     },
   },
+  level2_other_side: {
+    id: 'level2_other_side',
+    order: 2,
+    title: 'El Otro Lado · Mapa nuevo (prueba)',
+    subtitle: 'Exploración',
+    implemented: true,
+    description:
+      'Casa con piscina y bosque abierto de 190 x 230 m en modo de exploración y recorrido.',
+    plannedEnemies: [],
+    environmentMood: {
+      fogColor: 0x071020,
+      fogDensity: 0.03,
+      skyColor: 0x050b16,
+      keyLightColor: 0x8db8e6,
+      hemiSkyColor: 0x26446b,
+      hemiGroundColor: 0x09111b,
+    },
+  },
   level3_town: {
     id: 'level3_town',
     order: 3,

@@ -21,6 +21,7 @@ interface GameModalsProps {
   onCycleCat: (delta: number) => void;
   onConfirmCharacterSelect: () => void;
   onStartForestDirect: (fromCheckpoint: boolean) => void;
+  onStartOtherSideTest: () => void;
   onResume: () => void;
   onRetryCheckpoint: () => void;
   onReturnToTitle: () => void;
@@ -267,6 +268,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onCycleCat,
   onConfirmCharacterSelect,
   onStartForestDirect,
+  onStartOtherSideTest,
   onResume,
   onRetryCheckpoint,
   onReturnToTitle,
@@ -605,6 +607,28 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </div>
                   );
                 })}
+
+                <div className="py-3.5 last:pb-0 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold truncate text-sky-200">
+                      Explorar mapa nuevo (prueba)
+                    </p>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      Casa, piscina y bosque abierto · Sin guardado
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePanel(null);
+                      onStartOtherSideTest();
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-sky-500/20 border border-sky-400/50 hover:bg-sky-500 hover:text-slate-950 text-sky-100 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Explorar</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -549,15 +549,80 @@ export function setCharacterRigCastShadow(rig: CharacterRig, castShadow: boolean
   });
 }
 
+function isMaterialTransparentOrEmissive(mat: THREE.Material): boolean {
+  if (mat.transparent) return true;
+  if (mat.name === 'luz_ojos' || mat.name === 'luz_lente') return true;
+  if (mat instanceof THREE.MeshStandardMaterial) {
+    if (mat.emissiveIntensity > 0.05 && mat.emissive.getHex() !== 0x000000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Moves the cat body/head/limb meshes to a specific Three.js layer (e.g. layer 1 in first person
- * so the main camera hides the player's own body while moonlight shadow camera still casts its shadow).
- * Leaves the ground contactShadow on layer 0.
+ * Hides the cat body in first-person camera while keeping all meshes on layer 0 so Three.js
+ * shadow maps continue rendering the cat's cast shadow reliably.
+ * - Opaque body meshes stay visible with colorWrite = false & depthWrite = false (still cast shadows).
+ * - Transparent or emissive meshes (eyes, flashlight lens) and held 3P props are hidden completely.
+ * - Original flags are restored when hidden === false.
  */
-export function setCharacterRigLayer(rig: CharacterRig, layer: number): void {
+export function setCharacterRigFirstPersonHidden(rig: CharacterRig, hidden: boolean): void {
+  const prevState = Boolean(rig.root.userData.__fpHidden);
+  if (prevState === hidden) return;
+  rig.root.userData.__fpHidden = hidden;
+
+  const isHeldProp = (obj: THREE.Object3D): boolean => {
+    if (rig.flashlightPivot && (obj === rig.flashlightPivot || isDescendantOf(obj, rig.flashlightPivot))) {
+      return true;
+    }
+    if (rig.batMesh && (obj === rig.batMesh || isDescendantOf(obj, rig.batMesh))) {
+      return true;
+    }
+    return false;
+  };
+
   rig.modelClone.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      child.layers.set(layer);
+    if (!(child instanceof THREE.Mesh)) return;
+    // Always keep cat meshes on layer 0 so WebGLShadowMap never drops them
+    child.layers.set(0);
+
+    const mats = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
+    const hideCompletely = isHeldProp(child) || mats.some(isMaterialTransparentOrEmissive);
+
+    if (hidden) {
+      if (hideCompletely) {
+        if (child.userData.__fpOrigVisible === undefined) {
+          child.userData.__fpOrigVisible = child.visible;
+        }
+        child.visible = false;
+      } else {
+        for (const mat of mats) {
+          if (mat.userData.__fpOrigColorWrite === undefined) {
+            mat.userData.__fpOrigColorWrite = mat.colorWrite;
+          }
+          if (mat.userData.__fpOrigDepthWrite === undefined) {
+            mat.userData.__fpOrigDepthWrite = mat.depthWrite;
+          }
+          mat.colorWrite = false;
+          mat.depthWrite = false;
+        }
+      }
+    } else {
+      if (child.userData.__fpOrigVisible !== undefined) {
+        child.visible = Boolean(child.userData.__fpOrigVisible);
+        delete child.userData.__fpOrigVisible;
+      }
+      for (const mat of mats) {
+        if (mat.userData.__fpOrigColorWrite !== undefined) {
+          mat.colorWrite = Boolean(mat.userData.__fpOrigColorWrite);
+          delete mat.userData.__fpOrigColorWrite;
+        }
+        if (mat.userData.__fpOrigDepthWrite !== undefined) {
+          mat.depthWrite = Boolean(mat.userData.__fpOrigDepthWrite);
+          delete mat.userData.__fpOrigDepthWrite;
+        }
+      }
     }
   });
 }
@@ -732,7 +797,7 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
     (rig.rest.leftLeg.rotation.z - 0.14 * pW - rig.leftLeg.rotation.z) * Math.min(1, dt * 14);
   rig.rightLeg.rotation.z +=
     (rig.rest.rightLeg.rotation.z + 0.14 * pW - rig.rightLeg.rotation.z) * Math.min(1, dt * 14);
-  const legSquatScaleY = 1 - 0.3 * cW;
+  const legSquatScaleY = 1 - 0.44 * cW;
   rig.leftLeg.scale.y += (legSquatScaleY - rig.leftLeg.scale.y) * Math.min(1, dt * 14);
   rig.rightLeg.scale.y += (legSquatScaleY - rig.rightLeg.scale.y) * Math.min(1, dt * 14);
 
@@ -740,9 +805,9 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
   const sprintBounce = isMoving && isSprinting
     ? Math.abs(Math.sin(animPhase)) * 0.06 * standW
     : isMoving
-      ? Math.abs(Math.sin(animPhase)) * (0.02 * standW + 0.01 * cW)
-      : Math.sin(elapsed * 2.1) * (0.008 * standW + 0.005 * cW + 0.003 * pW);
-  const postureDrop = -0.11 * cW - 0.18 * pW;
+      ? Math.abs(Math.sin(animPhase)) * (0.02 * standW + 0.008 * cW)
+      : Math.sin(elapsed * 2.1) * (0.008 * standW + 0.004 * cW + 0.002 * pW);
+  const postureDrop = -0.17 * cW - 0.24 * pW;
   const targetBodyY = rig.rest.body.position.y + postureDrop + sprintBounce;
   rig.body.position.y += (targetBodyY - rig.body.position.y) * Math.min(1, dt * 14);
 
@@ -762,7 +827,7 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
 
   const standPitch = isSprinting ? 0.14 : isMoving ? 0.05 : 0;
   const targetBodyPitch =
-    rig.rest.body.rotation.x + standPitch * standW + 0.56 * cW + 1.38 * pW;
+    rig.rest.body.rotation.x + standPitch * standW + 0.68 * cW + 1.44 * pW;
   rig.body.rotation.x += (targetBodyPitch - rig.body.rotation.x) * Math.min(1, dt * 14);
 
   // Slight belly-crawl side wiggle when moving prone
@@ -869,7 +934,10 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
       (rig.rest.leftArm.rotation.z + 0.16 * pW - rig.leftArm.rotation.z) * Math.min(1, dt * 14);
   }
 
-  // Ground contact alignment & 'aplastado' (0..1) low-ceiling squeeze verified via THREE.Box3
+  // Ground contact alignment & Box3-verified posture heights:
+  // - agachado <= 0.80 m
+  // - acostado (open air, aplastado = 0) <= 0.66 m
+  // - acostado (under low ceiling, aplastado = 1) <= 0.33 m
   rig.modelClone.scale.setScalar(MODEL_SCALES.cat);
   rig.modelClone.position.set(0, 0, 0);
 
@@ -878,37 +946,46 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
     _rigBox.setFromObject(rig.modelClone);
     if (!_rigBox.isEmpty()) {
       const groundY = rig.root.position.y;
-      // Keep belly/paws resting cleanly on terrain during prone & crouch transitions
-      if (pW > 0.01 || squish > 0.001) {
-        rig.modelClone.position.y -= (_rigBox.min.y - groundY) * Math.max(pW, squish);
-      } else if (_rigBox.min.y < groundY - 0.01) {
-        rig.modelClone.position.y += groundY - _rigBox.min.y;
-      }
+      const rawHeight = _rigBox.max.y - _rigBox.min.y;
+      const maxCrouchHeight = PLAYER_BALANCE.postureMaxHeight.agachado; // 0.80 m
+      const maxProneOpenHeight = 0.66;
+      const maxProneSquishHeight = PLAYER_BALANCE.postureMaxHeight.acostado; // 0.33 m
 
-      if (squish > 0.001) {
-        const rawHeight = _rigBox.max.y - _rigBox.min.y;
-        const maxProneHeight = PLAYER_BALANCE.postureMaxHeight.acostado; // 0.33 m
-        const targetRatioY = rawHeight > maxProneHeight ? maxProneHeight / rawHeight : 1.0;
-        const scaleYFactor = THREE.MathUtils.lerp(1.0, targetRatioY, squish);
-        const scaleXZFactor = THREE.MathUtils.lerp(1.0, 1.14, squish);
-        rig.modelClone.scale.set(
-          MODEL_SCALES.cat * scaleXZFactor,
-          MODEL_SCALES.cat * scaleYFactor,
-          MODEL_SCALES.cat * scaleXZFactor,
-        );
+      const crouchTargetH = maxCrouchHeight - 0.01;
+      const proneTargetH = THREE.MathUtils.lerp(maxProneOpenHeight - 0.015, maxProneSquishHeight - 0.005, squish);
 
-        // Re-ground and verify final world height with THREE.Box3
-        rig.root.updateMatrixWorld(true);
-        _rigBox.setFromObject(rig.modelClone);
-        if (!_rigBox.isEmpty()) {
+      const crouchRatioY = rawHeight > crouchTargetH ? crouchTargetH / rawHeight : 1.0;
+      const proneRatioY = rawHeight > proneTargetH ? proneTargetH / rawHeight : 1.0;
+
+      const scaleYFactor = standW * 1.0 + cW * crouchRatioY + pW * proneRatioY;
+      const scaleXZFactor = 1.0 + 0.07 * cW + 0.09 * pW + 0.08 * squish * pW;
+
+      rig.modelClone.scale.set(
+        MODEL_SCALES.cat * scaleXZFactor,
+        MODEL_SCALES.cat * scaleYFactor,
+        MODEL_SCALES.cat * scaleXZFactor,
+      );
+
+      // Re-ground so paws/belly sit flush on terrain without floating or sinking
+      rig.root.updateMatrixWorld(true);
+      _rigBox.setFromObject(rig.modelClone);
+      if (!_rigBox.isEmpty()) {
+        rig.modelClone.position.y -= (_rigBox.min.y - groundY) * Math.max(cW, pW, squish);
+
+        // Final Box3 safety verification against hard posture height limits
+        const verifiedHeight = _rigBox.max.y - _rigBox.min.y;
+        const activeHardLimit =
+          pW >= 0.99
+            ? THREE.MathUtils.lerp(maxProneOpenHeight, maxProneSquishHeight, squish)
+            : cW >= 0.99
+              ? maxCrouchHeight
+              : Infinity;
+
+        if (verifiedHeight > activeHardLimit) {
+          rig.modelClone.scale.y *= (activeHardLimit / verifiedHeight) * 0.994;
+          rig.root.updateMatrixWorld(true);
+          _rigBox.setFromObject(rig.modelClone);
           rig.modelClone.position.y -= _rigBox.min.y - groundY;
-          const verifiedHeight = _rigBox.max.y - _rigBox.min.y;
-          if (squish >= 0.99 && verifiedHeight > maxProneHeight) {
-            rig.modelClone.scale.y *= (maxProneHeight / verifiedHeight) * 0.995;
-            rig.root.updateMatrixWorld(true);
-            _rigBox.setFromObject(rig.modelClone);
-            rig.modelClone.position.y -= _rigBox.min.y - groundY;
-          }
         }
       }
     }

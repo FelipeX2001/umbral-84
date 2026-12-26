@@ -10,9 +10,10 @@ import {
   measureRigWorldHeight,
   resetCharacterRigPose,
   setCharacterRigCastShadow,
-  setCharacterRigLayer,
+  setCharacterRigFirstPersonHidden,
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
+import { INICIO, puntoDe } from './assets/forest3d/forestLayout';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -38,13 +39,9 @@ import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
+import { Level2OtherSideScene } from './levels/level2OtherSide';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
-import {
-  forestGroundHeightAt,
-  hasLineOfSight,
-  resolveCameraObstacleFactor,
-  resolveForestMovement,
-} from './levels/terrain';
+import { WorldAdapter } from './levels/worldAdapter';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
 import { TitleScene } from './scenes/titleScene';
 import {
@@ -124,9 +121,13 @@ export class GameEngine {
   private readonly sceneBgColor = new THREE.Color(0x050912);
   private readonly sceneFog = new THREE.FogExp2(0x050912, 0.036);
 
-  // Level scenes, 3D cover scene & 3D character selector showcase (staged on the south pool deck)
+  // Level scenes, shared gameplay actors container, 3D cover scene & 3D character selector showcase
   private level1Scene: Level1PoolScene;
   private level2Scene: Level2ForestScene;
+  private level2OtherSide: Level2OtherSideScene | null = null;
+  private gameplayActorsGroup = new THREE.Group();
+  private mapLoadingProgress: number | null = null;
+  private mapLoadingLabel = '';
   private titleScene: TitleScene;
   private characterSelectGroup = new THREE.Group();
   private showcaseCats: ShowcaseCatEntry[] = [];
@@ -188,6 +189,7 @@ export class GameEngine {
   private screen: GameScreen = 'title';
   private levelId: LevelId = 'level1_pool';
   private playerPos = new THREE.Vector3();
+  private playerVelY = 0;
   private playerYaw = Math.PI; // Facing -Z (down the forest trail)
   private cameraYaw = 0;
   private cameraPitch = 0.24;
@@ -204,7 +206,8 @@ export class GameEngine {
   private postura: Postura = 'de_pie';
   private crouchWeight = 0;
   private proneWeight = 0;
-  private lowCeilingSquish = 0; // 0..1; 0 in open forest, reserved for low-ceiling spaces
+  private lowCeilingSquish = 0; // 0..1; auto-driven in low-ceiling spaces like under beds
+  private postureBlockedCueCooldown = 0;
   private battery: number = FLASHLIGHT_BALANCE.maxBattery;
   private readonly maxBattery = FLASHLIGHT_BALANCE.maxBattery;
   private flashlightOn = true;
@@ -263,6 +266,19 @@ export class GameEngine {
   private pendingCrouchToggle = false;
   private pendingProneToggle = false;
   private pendingViewToggle = false;
+  private pendingInteract = false;
+  private activeInteractPrompt: string | null = null;
+  private activeInteractTarget:
+    | { kind: 'door'; doorIndex: number }
+    | { kind: 'ladder'; goUp: boolean }
+    | null = null;
+  private showDebugStats = false;
+  private liveFps = 60;
+  private liveFpsAccum = 0;
+  private liveFpsFrames = 0;
+  private notifiedOtherSidePortal = false;
+  private readonly _allyAvoidBoxes: THREE.Box3[] = [];
+  private readonly _playerHeadWorld = new THREE.Vector3();
   private isMouseDragging = false;
   private pendingPointerLockDrag = false;
   private pointerLockFailed = false;
@@ -406,8 +422,6 @@ export class GameEngine {
     this.moonLight.shadow.camera.bottom = -d;
     this.moonLight.shadow.bias = -0.0005;
     this.moonLight.shadow.normalBias = 0.02;
-    // Enable layer 1 on moonlight shadow camera so the cat casts its shadow onto the floor even when hidden in 1P
-    this.moonLight.shadow.camera.layers.enable(1);
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
@@ -427,6 +441,7 @@ export class GameEngine {
     this.buildCharacterSelectScene();
     this.scene.add(this.level1Scene.group);
     this.scene.add(this.level2Scene.group);
+    this.scene.add(this.gameplayActorsGroup);
     this.scene.add(this.titleScene.group);
     this.scene.add(this.characterSelectGroup);
 
@@ -437,18 +452,18 @@ export class GameEngine {
       castShadow: false,
     });
     this.playerCastsShadow = false;
-    this.level2Scene.group.add(this.playerRig.root);
+    this.gameplayActorsGroup.add(this.playerRig.root);
 
     this.fpHandRig = this.library.createFirstPersonHandRig(this.selectedCatId);
     this.fpHandRig.root.visible = false;
-    this.level2Scene.group.add(this.fpHandRig.root);
+    this.gameplayActorsGroup.add(this.fpHandRig.root);
 
     this.flashlight = new THREE.SpotLight(0xdbeafe, 24, 34, Math.PI / 5.4, 0.52, 1.35);
     this.flashlight.castShadow = !this.isSoftwareGl;
     this.flashlight.shadow.mapSize.set(512, 512);
     this.flashlight.shadow.bias = -0.0004;
     this.flashlightTarget = new THREE.Object3D();
-    this.level2Scene.group.add(this.flashlight, this.flashlightTarget);
+    this.gameplayActorsGroup.add(this.flashlight, this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
     // Apply initial graphics quality tier (pixelRatio, MSAA/bloom post-processing, shadows, particle density)
@@ -464,19 +479,24 @@ export class GameEngine {
       waterClip: false,
     });
     this.flashlightBeamCone = new THREE.Mesh(coneGeo, coneMat);
-    this.level2Scene.group.add(this.flashlightBeamCone);
+    this.gameplayActorsGroup.add(this.flashlightBeamCone);
 
     // 7. Feline AI companion & 3D GLB Enemies
     this.ally = new AllyAgent(
       this.library,
       this.textures.contactShadow,
-      this.level2Scene.group,
+      this.gameplayActorsGroup,
       this.allyCatId,
       this.allyName,
       this.playerName,
     );
     this.enemies = this.level2Scene.enemySpawns.map((spawn) => {
-      const agent = new EnemyAgent(spawn, this.library, this.textures.contactShadow);
+      const agent = new EnemyAgent(
+        spawn,
+        this.library,
+        this.textures.contactShadow,
+        this.level2Scene.world,
+      );
       this.level2Scene.group.add(agent.rig.root);
       return agent;
     });
@@ -755,7 +775,7 @@ export class GameEngine {
     // Rebuild Level 2 player cat rig in place with full material/geometry disposal
     const prevPos = this.playerRig.root.position.clone();
     const prevRot = this.playerRig.root.rotation.clone();
-    this.level2Scene.group.remove(this.playerRig.root);
+    this.gameplayActorsGroup.remove(this.playerRig.root);
     disposeCharacterRig(this.playerRig);
 
     this.playerRig = this.library.createCatRig(this.selectedCatId, this.textures.contactShadow, {
@@ -769,17 +789,17 @@ export class GameEngine {
       this.playerRig.batMesh.visible = this.hasBat && this.postura !== 'acostado';
     }
     if (this.playerHiddenInFp) {
-      setCharacterRigLayer(this.playerRig, 1);
+      setCharacterRigFirstPersonHidden(this.playerRig, true);
     }
-    this.level2Scene.group.add(this.playerRig.root);
+    this.gameplayActorsGroup.add(this.playerRig.root);
 
     // Rebuild first-person cat paw + flashlight/bat viewmodel for the newly chosen cat
     const prevFpVisible = this.fpHandRig.root.visible;
-    this.level2Scene.group.remove(this.fpHandRig.root);
+    this.gameplayActorsGroup.remove(this.fpHandRig.root);
     disposeFirstPersonHandRig(this.fpHandRig);
     this.fpHandRig = this.library.createFirstPersonHandRig(this.selectedCatId);
     this.fpHandRig.root.visible = prevFpVisible;
-    this.level2Scene.group.add(this.fpHandRig.root);
+    this.gameplayActorsGroup.add(this.fpHandRig.root);
 
     // Sync ally & Level 1 pool scene (each disposes its replaced rig internally)
     this.ally.setCharacters(this.allyCatId, this.allyName, this.playerName);
@@ -802,7 +822,21 @@ export class GameEngine {
   private setPlayerFirstPersonVisibility(hidden: boolean): void {
     if (hidden === this.playerHiddenInFp) return;
     this.playerHiddenInFp = hidden;
-    setCharacterRigLayer(this.playerRig, hidden ? 1 : 0);
+    setCharacterRigFirstPersonHidden(this.playerRig, hidden);
+  }
+
+  private isInOtherSide(): boolean {
+    return this.levelId === 'level2_other_side' && this.level2OtherSide !== null;
+  }
+
+  private getActiveWorld(): WorldAdapter {
+    return this.isInOtherSide() ? this.level2OtherSide!.world : this.level2Scene.world;
+  }
+
+  private getActivePortalPosition(): THREE.Vector3 {
+    return this.isInOtherSide()
+      ? this.level2OtherSide!.portalPosition
+      : this.level2Scene.portalPosition;
   }
 
   private setIntroSceneMode(mode: IntroSceneMode): void {
@@ -812,11 +846,15 @@ export class GameEngine {
     this.fpHandRig.root.visible = false;
     this.setPlayerFirstPersonVisibility(false);
     this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
+    if (this.level2OtherSide) {
+      this.level2OtherSide.group.visible = false;
+    }
 
     if (mode === 'pool') {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
       const mood = LEVEL_BLUEPRINTS.level1_pool.environmentMood;
       this.sceneBgColor.setHex(mood.skyColor);
       this.sceneFog.color.setHex(mood.fogColor);
@@ -830,6 +868,7 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
       this.sceneBgColor.setHex(0x02121f);
       this.sceneFog.color.setHex(0x031829);
       this.sceneFog.density = 0.19;
@@ -842,6 +881,7 @@ export class GameEngine {
       this.levelId = 'level2_forest';
       this.level1Scene.group.visible = false;
       this.level2Scene.group.visible = true;
+      this.gameplayActorsGroup.visible = true;
       const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
       this.sceneBgColor.setHex(mood.skyColor);
       this.sceneFog.color.setHex(mood.fogColor);
@@ -855,7 +895,8 @@ export class GameEngine {
   }
 
   private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
-    if (target !== 'level2_forest') {
+    const isPlayableLevel2 = target === 'level2_forest' || target === 'level2_other_side';
+    if (!isPlayableLevel2) {
       this.fpHandRig.root.visible = false;
       this.setPlayerFirstPersonVisibility(false);
     }
@@ -866,6 +907,8 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
+      if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
       this.setCameraProjection(this.camera.fov, CAMERA_BALANCE.thirdPersonNear);
       this.titleScene.setCharacter(this.selectedCatId);
       this.titleScene.enter(this.level1Scene, this.reducedMotion);
@@ -902,6 +945,8 @@ export class GameEngine {
       this.level1Scene.setWaterDarkness(0.2);
 
       this.level2Scene.group.visible = false;
+      if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
       if (!this.titleToSelectActive) {
         this.setCameraFov(54);
       }
@@ -919,7 +964,7 @@ export class GameEngine {
     }
 
     this.titleToSelectActive = false;
-    if (target === 'level2_forest') {
+    if (isPlayableLevel2) {
       const easedV = easeInOutCubic(this.viewBlend);
       this.setCameraProjection(
         THREE.MathUtils.lerp(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.firstPersonFov, easedV),
@@ -934,6 +979,10 @@ export class GameEngine {
       this.level1Scene.setCastVisible(true);
     }
     this.level2Scene.group.visible = target === 'level2_forest';
+    if (this.level2OtherSide) {
+      this.level2OtherSide.group.visible = target === 'level2_other_side';
+    }
+    this.gameplayActorsGroup.visible = isPlayableLevel2;
 
     const mood = LEVEL_BLUEPRINTS[target].environmentMood;
     this.sceneBgColor.setHex(mood.skyColor);
@@ -941,9 +990,9 @@ export class GameEngine {
     this.sceneFog.density = mood.fogDensity;
     this.hemiLight.color.setHex(mood.hemiSkyColor);
     this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
-    this.hemiLight.intensity = 0.65;
+    this.hemiLight.intensity = target === 'level2_other_side' ? 0.58 : 0.65;
     this.moonLight.color.setHex(mood.keyLightColor);
-    this.moonLight.intensity = 0.9;
+    this.moonLight.intensity = target === 'level2_other_side' ? 0.85 : 0.9;
   }
 
   private computeChaseCamera(
@@ -966,18 +1015,27 @@ export class GameEngine {
       CAMERA_BALANCE.distNormal * standW +
       CAMERA_BALANCE.distCrouch * crouchWeight +
       CAMERA_BALANCE.distProne * proneWeight;
-    const camDist = flashlightFocused ? Math.min(CAMERA_BALANCE.distFocus, postureDist) : postureDist;
+    let camDist = flashlightFocused ? Math.min(CAMERA_BALANCE.distFocus, postureDist) : postureDist;
+    const indoors =
+      this.isInOtherSide() && this.level2OtherSide!.isPointIndoors(playerPos);
+    if (indoors) {
+      camDist = Math.min(camDist, 1.8);
+    }
     const baseCamHeight = Math.max(CAMERA_BALANCE.heightMin, catH * CAMERA_BALANCE.heightRatio);
     const camHeight =
-      baseCamHeight - postureDrop + Math.sin(cameraPitch) * CAMERA_BALANCE.pitchHeightScale;
-    const shoulderOffset = CAMERA_BALANCE.shoulderOffset;
+      (indoors ? Math.min(baseCamHeight, 1.48) : baseCamHeight) -
+      postureDrop +
+      Math.sin(cameraPitch) * (indoors ? CAMERA_BALANCE.pitchHeightScale * 0.65 : CAMERA_BALANCE.pitchHeightScale);
+    const shoulderOffset = indoors ? CAMERA_BALANCE.shoulderOffset * 0.65 : CAMERA_BALANCE.shoulderOffset;
 
     outPos.set(
       playerPos.x + Math.sin(cameraYaw) * camDist + Math.cos(cameraYaw) * shoulderOffset,
       playerPos.y + camHeight,
       playerPos.z + Math.cos(cameraYaw) * camDist - Math.sin(cameraYaw) * shoulderOffset,
     );
-    const minGroundY = forestGroundHeightAt(outPos.x, outPos.z) + 0.55;
+    const minGroundY =
+      this.getActiveWorld().floorHeightAt(outPos.x, outPos.z, playerPos.y) +
+      (this.isInOtherSide() ? 0.34 : 0.55);
     if (outPos.y < minGroundY) outPos.y = minGroundY;
 
     outLook.set(
@@ -1002,11 +1060,49 @@ export class GameEngine {
   ): void {
     const standW = Math.max(0, 1 - crouchWeight - proneWeight);
     const weightSum = Math.max(0.0001, standW + crouchWeight + proneWeight);
-    const eyeHeight =
+    const proneEye = THREE.MathUtils.lerp(
+      PLAYER_BALANCE.firstPersonEyeHeight.acostado,
+      0.19,
+      this.lowCeilingSquish,
+    );
+    let eyeHeight =
       (PLAYER_BALANCE.firstPersonEyeHeight.de_pie * standW +
         PLAYER_BALANCE.firstPersonEyeHeight.agachado * crouchWeight +
-        PLAYER_BALANCE.firstPersonEyeHeight.acostado * proneWeight) /
+        proneEye * proneWeight) /
       weightSum;
+
+    // Prevent 1P camera from clipping into ceilings, tables, or bed frames in enclosed spaces
+    if (this.isInOtherSide()) {
+      const world = this.getActiveWorld();
+      const maxCheck = eyeHeight + 0.14;
+      const ceilClear = world.raycastDistance(
+        playerPos.x,
+        playerPos.y + 0.08,
+        playerPos.z,
+        0,
+        1,
+        0,
+        maxCheck,
+        0.12,
+      );
+      const maxSafeEye = Math.max(0.15, ceilClear + 0.08 - 0.11);
+      eyeHeight = Math.min(eyeHeight, maxSafeEye);
+
+      // Also check thin horizontal colliders (tabletops, bed frames) via fitsHeight
+      if (!world.fitsHeight(playerPos.x, playerPos.z, playerPos.y, 0.22, eyeHeight + 0.1)) {
+        let lo = 0.15;
+        let hi = eyeHeight;
+        for (let iter = 0; iter < 5; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (world.fitsHeight(playerPos.x, playerPos.z, playerPos.y, 0.22, mid + 0.1)) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        eyeHeight = lo;
+      }
+    }
 
     const cosPitch = Math.cos(cameraPitch);
     outForward
@@ -1055,6 +1151,11 @@ export class GameEngine {
     this.crouchWeight = 0;
     this.proneWeight = 0;
     this.lowCeilingSquish = 0;
+    this.playerVelY = 0;
+    this.postureBlockedCueCooldown = 0;
+    this.activeInteractPrompt = null;
+    this.activeInteractTarget = null;
+    this.showDebugStats = false;
     this.battery = this.maxBattery;
     this.flashlightOn = true;
     this.flashlightFocused = false;
@@ -1117,7 +1218,7 @@ export class GameEngine {
     }
 
     // Place protagonist & snap camera behind (3P) or at eye height (1P) facing -Z
-    const y = forestGroundHeightAt(spawnX, spawnZ);
+    const y = this.level2Scene.world.floorHeightAt(spawnX, spawnZ, 0);
     this.playerPos.set(spawnX, y, spawnZ);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerYaw = Math.PI;
@@ -1141,7 +1242,7 @@ export class GameEngine {
     );
 
     // Reset ally, enemies & scripted pacing events
-    this.ally.resetNear(this.playerPos, checkpointId !== null);
+    this.ally.resetNear(this.playerPos, this.level2Scene.world, checkpointId !== null);
     for (const enemy of this.enemies) {
       enemy.reset();
       enemy.rig.root.visible = true;
@@ -1299,6 +1400,245 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public async startOtherSideExploration(): Promise<void> {
+    this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
+    this.audio.setMode('forest');
+    this.cinematicFade = 0;
+    this.clearInputs();
+
+    const saved = loadProgress();
+    this.applySelectedCharacters(saved.selectedCat);
+
+    if (!this.level2OtherSide) {
+      this.level2OtherSide = new Level2OtherSideScene();
+      this.level2OtherSide.setRendererCapabilities(
+        this.renderer.capabilities.getMaxAnisotropy(),
+        !this.isSoftwareGl,
+      );
+      this.scene.add(this.level2OtherSide.group);
+    }
+
+    if (!this.level2OtherSide.isLoaded) {
+      this.mapLoadingProgress = 0.02;
+      this.mapLoadingLabel = 'Cargando El Otro Lado...';
+      this.emitHud();
+      try {
+        await this.level2OtherSide.load((info) => {
+          this.mapLoadingProgress = info.progress;
+          this.mapLoadingLabel = info.label;
+          this.emitHud();
+        });
+      } catch (err) {
+        this.mapLoadingProgress = null;
+        this.mapLoadingLabel = '';
+        this.showSubtitle(
+          {
+            speaker: 'Error de carga',
+            text:
+              err instanceof Error
+                ? err.message
+                : 'No se pudo cargar el mapa nuevo de exploración.',
+            tone: 'warning',
+          },
+          5.0,
+        );
+        this.emitHud();
+        return;
+      }
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+    }
+
+    this.level2OtherSide.setQuality(this.settings.quality);
+    this.resetOtherSideState();
+    this.setActiveSceneVisibility('level2_other_side');
+    this.screen = 'playing';
+    this.showSubtitle(
+      {
+        speaker: 'El Otro Lado · Exploración',
+        text: 'Modo de prueba: recorre la piscina, la casa y el bosque hacia el portal. No guarda progreso.',
+        tone: 'system',
+      },
+      4.8,
+    );
+    this.emitHud();
+  }
+
+  private rebuildAllyAvoidBoxes(): void {
+    this._allyAvoidBoxes.length = 0;
+    if (!this.level2OtherSide) return;
+    for (const door of this.level2OtherSide.doors) {
+      const box = door.worldBox.clone();
+      box.min.x -= 0.55;
+      box.max.x += 0.55;
+      box.min.z -= 0.55;
+      box.max.z += 0.55;
+      this._allyAvoidBoxes.push(box);
+    }
+    if (this.level2OtherSide.ladder) {
+      const { bottomPos, topPos } = this.level2OtherSide.ladder;
+      this._allyAvoidBoxes.push(
+        new THREE.Box3(
+          new THREE.Vector3(bottomPos.x - 0.75, bottomPos.y - 0.5, bottomPos.z - 0.75),
+          new THREE.Vector3(bottomPos.x + 0.75, bottomPos.y + 2.0, bottomPos.z + 0.75),
+        ),
+        new THREE.Box3(
+          new THREE.Vector3(topPos.x - 0.75, topPos.y - 0.5, topPos.z - 0.75),
+          new THREE.Vector3(topPos.x + 0.75, topPos.y + 2.0, topPos.z + 0.75),
+        ),
+      );
+    }
+  }
+
+  private resetOtherSideState(): void {
+    if (!this.level2OtherSide) return;
+    this.health = this.maxHealth;
+    this.stamina = this.maxStamina;
+    this.exhausted = false;
+    this.postura = 'de_pie';
+    this.crouchWeight = 0;
+    this.proneWeight = 0;
+    this.lowCeilingSquish = 0;
+    this.playerVelY = 0;
+    this.postureBlockedCueCooldown = 0;
+    this.activeInteractPrompt = null;
+    this.activeInteractTarget = null;
+    this.notifiedOtherSidePortal = false;
+    this.rebuildAllyAvoidBoxes();
+    const startInFp = this.settings.cameraView === 'first_person';
+    this.viewBlend = startInFp ? 1 : 0;
+    this.fpHandRig.root.visible = startInFp;
+    this.setPlayerFirstPersonVisibility(startInFp);
+    this.battery = this.maxBattery;
+    this.flashlightOn = true;
+    this.flashlightFocused = false;
+    this.hasBat = false;
+    if (this.playerRig.batMesh) {
+      this.playerRig.batMesh.visible = false;
+    }
+    this.dangerLevel = 0;
+    this.damageFlash = 0;
+    this.damageShakeTimer = 0;
+    this.cameraObstacleFactor = 1.0;
+    this.setPlayerNearFade(1.0);
+    this.activeCheckpointId = null;
+    this.activeCheckpointLabel = 'Piscina vacía';
+    this.audio.setSilence(false);
+    this.audio.setUnderwaterFilter(false);
+
+    this.playerPos.copy(this.level2OtherSide.playerStart);
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerYaw = this.level2OtherSide.playerStartYaw;
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+    resetCharacterRigPose(this.playerRig);
+    this.cameraYaw = 0;
+    this.cameraPitch = startInFp ? 0.04 : 0.22;
+    this.currentAimTwistYaw = 0;
+    this.currentAimPitch = this.cameraPitch;
+
+    this.levelId = 'level2_other_side';
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      0,
+      0,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
+    this.ally.resetNear(this.playerPos, this.level2OtherSide.world, true);
+  }
+
+  private teleportOtherSideTestPoint(slot: number): void {
+    if (!this.isInOtherSide() || this.screen !== 'playing' || !this.level2OtherSide) return;
+    const world = this.level2OtherSide.world;
+    let x = INICIO.x;
+    let y = INICIO.y;
+    let z = INICIO.z;
+    let camYaw = 0;
+    let label = 'Piscina vacía';
+
+    if (slot === 1) {
+      x = INICIO.x;
+      y = INICIO.y;
+      z = INICIO.z;
+      label = '1 · Piscina vacía';
+    } else if (slot === 2) {
+      const pt = puntoDe('casa', 'segundo_piso_1');
+      x = pt.x;
+      y = pt.y;
+      z = pt.z;
+      label = '2 · Segundo piso de la casa';
+    } else if (slot === 3) {
+      x = 4;
+      z = -52;
+      y = world.floorHeightAt(x, z, 0);
+      label = '3 · El claro';
+    } else if (slot === 4) {
+      x = -50;
+      z = -51;
+      y = world.floorHeightAt(x, z, 0);
+      label = '4 · Campamento';
+    } else if (slot === 5) {
+      x = -50;
+      z = -96;
+      y = world.floorHeightAt(x, z, 0);
+      label = '5 · El lago';
+    } else if (slot === 6) {
+      x = 46;
+      z = -58;
+      y = world.floorHeightAt(x, z, 0);
+      camYaw = -Math.PI * 0.5;
+      label = '6 · La cabaña';
+    } else if (slot === 7) {
+      x = 62;
+      z = -99.5;
+      y = world.floorHeightAt(x, z, 0);
+      label = '7 · Entrada de la cueva';
+    } else if (slot === 8) {
+      x = 0;
+      z = -155;
+      y = world.floorHeightAt(x, z, 0);
+      label = '8 · Ruinas del portal';
+    } else {
+      return;
+    }
+
+    this.playerPos.set(x, y, z);
+    this.playerVelY = 0;
+    this.postura = 'de_pie';
+    this.crouchWeight = 0;
+    this.proneWeight = 0;
+    this.lowCeilingSquish = 0;
+    this.cameraYaw = camYaw;
+    this.playerYaw = normalizeAngle(camYaw + Math.PI);
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+    this.activeCheckpointLabel = label.replace(/^\d+\s*·\s*/, '');
+    this.cameraObstacleFactor = 1.0;
+
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      0,
+      0,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
+    this.ally.resetNear(this.playerPos, world, true);
+    this.showSubtitle(
+      { speaker: 'Teletransporte (prueba)', text: label, tone: 'system' },
+      2.2,
+    );
+    this.emitHud();
+  }
+
   public skipIntro(): void {
     this.cinematicFade = 0;
     this.audio.setUnderwaterFilter(false);
@@ -1315,6 +1655,22 @@ export class GameEngine {
   }
 
   public retryFromCheckpoint(): void {
+    if (this.isInOtherSide()) {
+      this.resetOtherSideState();
+      this.setActiveSceneVisibility('level2_other_side');
+      this.screen = 'playing';
+      this.showSubtitle(
+        {
+          speaker: 'El Otro Lado · Exploración',
+          text: 'Regresaste a la piscina vacía.',
+          tone: 'system',
+        },
+        3.2,
+      );
+      this.emitHud();
+      return;
+    }
+
     this.audio.unlock();
     this.audio.setUnderwaterFilter(false);
     this.audio.setMode('forest');
@@ -1355,6 +1711,7 @@ export class GameEngine {
     this.pendingCrouchToggle = false;
     this.pendingProneToggle = false;
     this.pendingViewToggle = false;
+    this.pendingInteract = false;
   }
 
   private exitPointerLockSafely(): void {
@@ -1512,6 +1869,7 @@ export class GameEngine {
     this.level2Scene.setParticleQualityScale(particleScale);
     this.level1Scene.setParticlePixelRatio(pixelRatio);
     this.level2Scene.setParticlePixelRatio(pixelRatio);
+    this.level2OtherSide?.setQuality(quality);
 
     this.fpsSampleTime = 0;
     this.fpsSampleFrames = 0;
@@ -1545,10 +1903,15 @@ export class GameEngine {
 
   /**
    * Checks whether the character can transition into the target posture (e.g. standing up under a low ceiling).
-   * Always returns true in the open forest; ready to plug ceiling raycasts/colliders for future enclosed chapters.
    */
-  public puedeCambiarA(_postura: Postura): boolean {
-    return true;
+  public puedeCambiarA(postura: Postura): boolean {
+    return this.getActiveWorld().canChangePosture(
+      postura,
+      this.playerPos.x,
+      this.playerPos.z,
+      this.playerPos.y,
+      PLAYER_BALANCE.actorRadius,
+    );
   }
 
   /**
@@ -1593,6 +1956,11 @@ export class GameEngine {
   public triggerAllyDistract(): void {
     this.audio.unlock();
     this.pendingDistract = true;
+  }
+
+  public triggerInteract(): void {
+    this.audio.unlock();
+    this.pendingInteract = true;
   }
 
   private showSubtitle(cue: SubtitleCue, duration = 4.2): void {
@@ -1672,6 +2040,22 @@ export class GameEngine {
     }
     if (e.code === 'KeyE') {
       this.pendingDistract = true;
+    }
+    if (e.code === 'KeyR' && !e.repeat) {
+      this.pendingInteract = true;
+    }
+
+    // Exploration test tools (ONLY active in El Otro Lado)
+    if (this.isInOtherSide() && !e.repeat) {
+      if (e.code === 'KeyP') {
+        this.showDebugStats = !this.showDebugStats;
+        this.emitHud();
+      } else if (e.code.startsWith('Digit')) {
+        const slot = Number(e.code.slice(5));
+        if (slot >= 1 && slot <= 8) {
+          this.teleportOtherSideTestPoint(slot);
+        }
+      }
     }
   };
 
@@ -1931,6 +2315,7 @@ export class GameEngine {
       flashlightFocusHeld: this.virtualFocusHeld || this.mouseFocusHeld || this.keys.has('KeyF'),
       attackPressed: this.pendingAttack,
       distractPressed: this.pendingDistract,
+      interactPressed: this.pendingInteract,
     };
 
     this.pendingLookX = 0;
@@ -1941,6 +2326,7 @@ export class GameEngine {
     this.pendingViewToggle = false;
     this.pendingAttack = false;
     this.pendingDistract = false;
+    this.pendingInteract = false;
     return input;
   }
 
@@ -2323,10 +2709,14 @@ export class GameEngine {
       this.audio.playFlashlightClick(this.flashlightOn);
     }
 
+    this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
+
     if (input.crouchTogglePressed) {
       const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
       if (this.puedeCambiarA(targetPostura)) {
         this.postura = targetPostura;
+      } else {
+        this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
       }
     }
 
@@ -2334,6 +2724,8 @@ export class GameEngine {
       const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
       if (this.puedeCambiarA(targetPostura)) {
         this.postura = targetPostura;
+      } else {
+        this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
       }
     }
 
@@ -2374,8 +2766,13 @@ export class GameEngine {
     const wantsSprint = input.sprint && isMoving && !this.flashlightFocused;
     let isSprinting = false;
     if (wantsSprint && !this.exhausted && this.stamina > 0) {
-      if (this.postura !== 'de_pie' && this.puedeCambiarA('de_pie')) {
-        this.postura = 'de_pie';
+      if (this.postura !== 'de_pie') {
+        if (this.puedeCambiarA('de_pie')) {
+          this.postura = 'de_pie';
+        } else if (this.postureBlockedCueCooldown <= 0) {
+          this.postureBlockedCueCooldown = 1.6;
+          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+        }
       }
       if (this.postura === 'de_pie') {
         isSprinting = true;
@@ -2452,6 +2849,19 @@ export class GameEngine {
     const lockBodyToCamera = isCombatAiming || inFirstPerson;
     let walkBackward = false;
 
+    const activeWorld = this.getActiveWorld();
+    const isOtherSide = this.isInOtherSide();
+    const postureHeight =
+      this.postura === 'acostado'
+        ? PLAYER_BALANCE.postureMaxHeight.acostado
+        : this.postura === 'agachado'
+          ? PLAYER_BALANCE.postureMaxHeight.agachado
+          : PLAYER_BALANCE.postureMaxHeight.de_pie;
+
+    const inWater =
+      isOtherSide && activeWorld.isInWater(this.playerPos.x, this.playerPos.z, this.playerPos.y);
+    let targetFloorY = this.playerPos.y;
+
     if (isMoving) {
       this._moveVec.normalize();
       const baseSpeed = isSprinting
@@ -2461,19 +2871,24 @@ export class GameEngine {
           : this.postura === 'agachado'
             ? PLAYER_BALANCE.crouchSpeed
             : PLAYER_BALANCE.walkSpeed;
-      const moveSpeed = this.flashlightFocused
+      let moveSpeed = this.flashlightFocused
         ? baseSpeed * PLAYER_BALANCE.focusSpeedMultiplier
         : baseSpeed;
-      const nx = this.playerPos.x + this._moveVec.x * moveSpeed * moveMag * dt;
-      const nz = this.playerPos.z + this._moveVec.z * moveSpeed * moveMag * dt;
-      const resolved = resolveForestMovement(
-        nx,
-        nz,
+      if (inWater) {
+        moveSpeed *= 0.6;
+      }
+      const resolved = activeWorld.moveActor(
+        this.playerPos.x,
+        this.playerPos.z,
+        this.playerPos.y,
+        this._moveVec.x * moveSpeed * moveMag * dt,
+        this._moveVec.z * moveSpeed * moveMag * dt,
         PLAYER_BALANCE.actorRadius,
-        this.level2Scene.obstacles,
+        postureHeight,
       );
       this.playerPos.x = resolved.x;
       this.playerPos.z = resolved.z;
+      targetFloorY = resolved.y;
 
       const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
       let desiredYaw = moveYaw;
@@ -2488,9 +2903,146 @@ export class GameEngine {
       const diff = normalizeAngle(desiredYaw - this.playerYaw);
       const turnRate = lockBodyToCamera ? 14 : 12;
       this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * turnRate));
-    } else if (lockBodyToCamera) {
-      const idleDiff = normalizeAngle(aimYaw - this.playerYaw);
-      this.playerYaw = normalizeAngle(this.playerYaw + idleDiff * Math.min(1, dt * 12));
+    } else {
+      if (lockBodyToCamera) {
+        const idleDiff = normalizeAngle(aimYaw - this.playerYaw);
+        this.playerYaw = normalizeAngle(this.playerYaw + idleDiff * Math.min(1, dt * 12));
+      }
+      targetFloorY = activeWorld.floorHeightAt(
+        this.playerPos.x,
+        this.playerPos.z,
+        this.playerPos.y,
+      );
+    }
+
+    // Vertical resolution: smooth ramps/steps and gravity fall (no fall damage) in El Otro Lado
+    if (isOtherSide) {
+      if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
+        this.playerVelY -= 18.0 * dt;
+        const nextY = this.playerPos.y + this.playerVelY * dt;
+        if (nextY <= targetFloorY) {
+          this.playerPos.y = targetFloorY;
+          this.playerVelY = 0;
+        } else {
+          this.playerPos.y = nextY;
+        }
+      } else {
+        this.playerVelY = 0;
+        const dy = targetFloorY - this.playerPos.y;
+        if (Math.abs(dy) < 0.002 || this.reducedMotion) {
+          this.playerPos.y = targetFloorY;
+        } else {
+          this.playerPos.y += dy * (1 - Math.exp(-24 * dt));
+        }
+      }
+
+      // Automatic low-ceiling squeeze when prone under beds/furniture (< 0.66 m clearance)
+      const targetSquish =
+        this.postura === 'acostado' &&
+        !activeWorld.fitsHeight(
+          this.playerPos.x,
+          this.playerPos.z,
+          this.playerPos.y,
+          PLAYER_BALANCE.actorRadius,
+          0.66,
+        )
+          ? 1
+          : 0;
+      const squishStep = this.reducedMotion ? 1 : dt / 0.22;
+      if (this.lowCeilingSquish < targetSquish) {
+        this.lowCeilingSquish = Math.min(targetSquish, this.lowCeilingSquish + squishStep);
+      } else if (this.lowCeilingSquish > targetSquish) {
+        this.lowCeilingSquish = Math.max(targetSquish, this.lowCeilingSquish - squishStep);
+      }
+
+      // Contextual interactions: doors (R / touch) & watchtower ladder (R / touch)
+      const otherSide = this.level2OtherSide!;
+      let bestDist = 2.3;
+      let nextPrompt: string | null = null;
+      let nextTarget:
+        | { kind: 'door'; doorIndex: number }
+        | { kind: 'ladder'; goUp: boolean }
+        | null = null;
+
+      for (let i = 0; i < otherSide.doors.length; i++) {
+        const door = otherSide.doors[i];
+        const dy = Math.abs(door.worldCenter.y - (this.playerPos.y + 0.9));
+        if (dy > 2.2) continue;
+        const d = Math.hypot(
+          door.worldCenter.x - this.playerPos.x,
+          door.worldCenter.z - this.playerPos.z,
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          nextPrompt = door.closed ? 'Abrir puerta' : 'Cerrar puerta';
+          nextTarget = { kind: 'door', doorIndex: i };
+        }
+      }
+
+      if (otherSide.ladder) {
+        const { bottomPos, topPos } = otherSide.ladder;
+        const dBottom = Math.hypot(
+          bottomPos.x - this.playerPos.x,
+          bottomPos.z - this.playerPos.z,
+        );
+        if (dBottom < bestDist && Math.abs(bottomPos.y - this.playerPos.y) < 1.8) {
+          bestDist = dBottom;
+          nextPrompt = 'Subir torre';
+          nextTarget = { kind: 'ladder', goUp: true };
+        }
+        const dTop = Math.hypot(topPos.x - this.playerPos.x, topPos.z - this.playerPos.z);
+        if (dTop < bestDist && Math.abs(topPos.y - this.playerPos.y) < 1.8) {
+          bestDist = dTop;
+          nextPrompt = 'Bajar torre';
+          nextTarget = { kind: 'ladder', goUp: false };
+        }
+      }
+
+      this.activeInteractPrompt = nextPrompt;
+      this.activeInteractTarget = nextTarget;
+
+      if (input.interactPressed && nextTarget) {
+        if (nextTarget.kind === 'door') {
+          const door = otherSide.doors[nextTarget.doorIndex];
+          const res = otherSide.toggleDoor(door, [
+            { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
+            { pos: this.ally.rig.root.position, radius: 0.42 },
+          ]);
+          if (res.blocked) {
+            this.showSubtitle(
+              { speaker: 'Puerta', text: 'No se puede cerrar: hay alguien en el paso', tone: 'system' },
+              2.0,
+            );
+          } else if (res.changed) {
+            this.audio.playSelectTick();
+          }
+        } else if (nextTarget.kind === 'ladder' && otherSide.ladder) {
+          const dest = nextTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
+          this.playerPos.copy(dest);
+          this.playerVelY = 0;
+          this.postura = 'de_pie';
+          this.crouchWeight = 0;
+          this.proneWeight = 0;
+          this.lowCeilingSquish = 0;
+          this.audio.playSelectTick();
+          this.computeChaseCamera(
+            this.playerPos,
+            this.cameraYaw,
+            this.cameraPitch,
+            this.playerRig.height,
+            0,
+            0,
+            false,
+            this.cameraCurrentPos,
+            this.cameraLookAtCurrent,
+          );
+        }
+      }
+    } else {
+      this.playerPos.y = targetFloorY;
+      this.playerVelY = 0;
+      this.activeInteractPrompt = null;
+      this.activeInteractTarget = null;
     }
 
     // Upper-body / flashlight twist in 3P: tracks camera up to 70 deg, then smoothly returns to cat's front
@@ -2523,14 +3075,14 @@ export class GameEngine {
     this.currentAimTwistYaw += (targetTwist - this.currentAimTwistYaw) * twistSmooth;
     this.currentAimPitch += (targetAimPitch - this.currentAimPitch) * twistSmooth;
 
-    this.playerPos.y = forestGroundHeightAt(this.playerPos.x, this.playerPos.z);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerRig.root.rotation.y = this.playerYaw;
 
     // Find nearest active enemy for cat head tracking (when flashlight is off)
     let nearestThreatPos: THREE.Vector3 | null = null;
     let nearestThreatDist = 18;
-    for (const enemy of this.enemies) {
+    const activeEnemies = isOtherSide ? [] : this.enemies;
+    for (const enemy of activeEnemies) {
       if (enemy.state === 'defeated') continue;
       const d = enemy.getPosition().distanceTo(this.playerPos);
       if (d < nearestThreatDist) {
@@ -2623,7 +3175,14 @@ export class GameEngine {
           // Trees and rocks block swings too
           if (
             enemy.archetype !== 'phantom' &&
-            !hasLineOfSight(this.playerPos.x, this.playerPos.z, ePos.x, ePos.z, this.level2Scene.obstacles)
+            !activeWorld.hasLineOfSight(
+              this.playerPos.x,
+              this.playerPos.y + 0.75,
+              this.playerPos.z,
+              ePos.x,
+              ePos.y + enemy.rig.height * 0.55,
+              ePos.z,
+            )
           ) {
             continue;
           }
@@ -2635,7 +3194,7 @@ export class GameEngine {
             this._knockDir.copy(this.batSwingForward);
           }
 
-          const hitRes = enemy.applyBatHit(this._knockDir, this.level2Scene.obstacles, this.playerPos);
+          const hitRes = enemy.applyBatHit(this._knockDir, activeWorld, this.playerPos);
           if (hitRes.blockedByPhantom) {
             hitBlockedPhantom = true;
           } else if (hitRes.hit) {
@@ -2703,12 +3262,13 @@ export class GameEngine {
 
     const pivotY = catH * 0.72 - postureDrop * 0.5;
     this._camPivot.set(this.playerPos.x, this.playerPos.y + pivotY, this.playerPos.z);
-    const targetObsFactor = resolveCameraObstacleFactor(
+    const targetObsFactor = activeWorld.resolveCameraFactor(
       this._camPivot.x,
+      this._camPivot.y,
       this._camPivot.z,
       this._camDesiredPos.x,
+      this._camDesiredPos.y,
       this._camDesiredPos.z,
-      this.level2Scene.obstacles,
     );
     const obsSpeed = targetObsFactor < this.cameraObstacleFactor ? 18.0 : 5.5;
     this.cameraObstacleFactor +=
@@ -2716,7 +3276,12 @@ export class GameEngine {
 
     if (this.cameraObstacleFactor < 0.995) {
       this._camDesiredPos.lerpVectors(this._camPivot, this._camDesiredPos, this.cameraObstacleFactor);
-      const minGroundY = forestGroundHeightAt(this._camDesiredPos.x, this._camDesiredPos.z) + 0.45;
+      const minGroundY =
+        activeWorld.floorHeightAt(
+          this._camDesiredPos.x,
+          this._camDesiredPos.z,
+          this.playerPos.y,
+        ) + (isOtherSide ? 0.34 : 0.45);
       if (this._camDesiredPos.y < minGroundY) {
         this._camDesiredPos.y = minGroundY;
       }
@@ -2806,6 +3371,20 @@ export class GameEngine {
       this._camBlendedLook.z,
     );
     this.camera.updateMatrixWorld(true);
+
+    // Hide house/cave roofs or 2nd floor ONLY when actually obstructing the 3P camera view
+    if (isOtherSide) {
+      this._playerHeadWorld.set(
+        this.playerPos.x,
+        this.playerPos.y + Math.max(0.28, postureHeight * 0.8),
+        this.playerPos.z,
+      );
+      this.level2OtherSide!.updateCameraOcclusion(
+        this.camera.position,
+        this._playerHeadWorld,
+        inFirstPerson,
+      );
+    }
 
     // 6. First-person cat paw + flashlight / bat viewmodel (zero sway under prefers-reduced-motion)
     const showFpHand = this.viewBlend > 0.45;
@@ -2959,76 +3538,83 @@ export class GameEngine {
     this.moonLight.position.set(this.playerPos.x + 14, this.playerPos.y + 24, this.playerPos.z + 10);
     this.moonLight.target.position.copy(this.playerPos);
 
-    // 8. Pickups collection
-    for (const p of this.level2Scene.pickups) {
-      if (p.data.collected) continue;
-      const d = Math.hypot(p.data.x - this.playerPos.x, p.data.z - this.playerPos.z);
-      if (d < 1.55) {
-        p.data.collected = true;
-        p.mesh.visible = false;
-        this.audio.playPickup();
-        if (p.data.kind === 'battery') {
-          this.battery = Math.min(this.maxBattery, this.battery + FLASHLIGHT_BALANCE.batteryPickupRestore);
-          this.batteriesCollected += 1;
-          this.showSubtitle(
-            {
-              speaker: 'Inventario',
-              text: `Pila recogida (+${FLASHLIGHT_BALANCE.batteryPickupRestore}% batería de linterna).`,
-              tone: 'system',
-            },
-            2.8,
-          );
-        } else if (p.data.kind === 'bat') {
-          this.hasBat = true;
-          if (this.playerRig.batMesh) {
-            this.playerRig.batMesh.visible = this.postura !== 'acostado';
+    // 8. Pickups collection (legacy Level 2 only)
+    if (!isOtherSide) {
+      for (const p of this.level2Scene.pickups) {
+        if (p.data.collected) continue;
+        const d = Math.hypot(p.data.x - this.playerPos.x, p.data.z - this.playerPos.z);
+        if (d < 1.55) {
+          p.data.collected = true;
+          p.mesh.visible = false;
+          this.audio.playPickup();
+          if (p.data.kind === 'battery') {
+            this.battery = Math.min(this.maxBattery, this.battery + FLASHLIGHT_BALANCE.batteryPickupRestore);
+            this.batteriesCollected += 1;
+            this.showSubtitle(
+              {
+                speaker: 'Inventario',
+                text: `Pila recogida (+${FLASHLIGHT_BALANCE.batteryPickupRestore}% batería de linterna).`,
+                tone: 'system',
+              },
+              2.8,
+            );
+          } else if (p.data.kind === 'bat') {
+            this.hasBat = true;
+            if (this.playerRig.batMesh) {
+              this.playerRig.batMesh.visible = this.postura !== 'acostado';
+            }
+            saveProgress({ hasBat: true });
+            this.showSubtitle(
+              {
+                speaker: 'Arma opcional obtenida',
+                text: 'Bate improvisado recogido. Aturde primero con la linterna y golpea de frente con Espacio / Clic derecho.',
+                tone: 'system',
+              },
+              4.8,
+            );
           }
-          saveProgress({ hasBat: true });
+        }
+      }
+
+      // 9. Checkpoints activation
+      for (const cp of this.level2Scene.checkpoints) {
+        if (cp.data.activated) continue;
+        const d = Math.hypot(cp.data.x - this.playerPos.x, cp.data.z - this.playerPos.z);
+        if (d < 3.6) {
+          cp.data.activated = true;
+          this.activeCheckpointId = cp.data.id;
+          this.activeCheckpointLabel = cp.data.label;
+          this.health = Math.min(this.maxHealth, this.health + FLASHLIGHT_BALANCE.checkpointHealAmount);
+          this.updateCheckpointVisual(cp.rig.bulbMat, cp.rig.light, true);
+          saveProgress({
+            levelId: 'level2_forest',
+            checkpointId: cp.data.id,
+            hasBat: this.hasBat,
+            completedIntro: true,
+            selectedCat: this.selectedCatId,
+          });
+          this.audio.playCheckpoint();
+          this.audio.playCatMeow(this.selectedCatId, 'relief');
           this.showSubtitle(
             {
-              speaker: 'Arma opcional obtenida',
-              text: 'Bate improvisado recogido. Aturde primero con la linterna y golpea de frente con Espacio / Clic derecho.',
+              speaker: 'Punto de control activado',
+              text: `${cp.data.label} guardado. Salud restaurada parcialmente.`,
               tone: 'system',
             },
-            4.8,
+            4.0,
           );
         }
       }
     }
 
-    // 9. Checkpoints activation
-    for (const cp of this.level2Scene.checkpoints) {
-      if (cp.data.activated) continue;
-      const d = Math.hypot(cp.data.x - this.playerPos.x, cp.data.z - this.playerPos.z);
-      if (d < 3.6) {
-        cp.data.activated = true;
-        this.activeCheckpointId = cp.data.id;
-        this.activeCheckpointLabel = cp.data.label;
-        this.health = Math.min(this.maxHealth, this.health + FLASHLIGHT_BALANCE.checkpointHealAmount);
-        this.updateCheckpointVisual(cp.rig.bulbMat, cp.rig.light, true);
-        saveProgress({
-          levelId: 'level2_forest',
-          checkpointId: cp.data.id,
-          hasBat: this.hasBat,
-          completedIntro: true,
-          selectedCat: this.selectedCatId,
-        });
-        this.audio.playCheckpoint();
-        this.audio.playCatMeow(this.selectedCatId, 'relief');
-        this.showSubtitle(
-          {
-            speaker: 'Punto de control activado',
-            text: `${cp.data.label} guardado. Salud restaurada parcialmente.`,
-            tone: 'system',
-          },
-          4.0,
-        );
-      }
-    }
-
     // 10. Manual Ally Distraction trigger
-    if (input.distractPressed) {
-      const res = this.ally.triggerDistraction(this.playerPos, this.cameraYaw, this.enemies);
+    if (input.distractPressed && !isOtherSide) {
+      const res = this.ally.triggerDistraction(
+        this.playerPos,
+        this.cameraYaw,
+        activeEnemies,
+        activeWorld,
+      );
       if (res.success && res.cue) {
         this.audio.playWalkieCue();
         this.audio.playCatMeow(this.allyCatId, 'warn');
@@ -3052,7 +3638,7 @@ export class GameEngine {
     const stunConeCos = Math.cos(FLASHLIGHT_BALANCE.stunHalfAngleRad);
     const revealConeCos = Math.cos(PHANTOM_BALANCE.flashlightRevealHalfAngleRad);
 
-    for (const enemy of this.enemies) {
+    for (const enemy of activeEnemies) {
       let inFocusedBeam = false;
       let isIlluminatedByLight = false;
       const ePos = enemy.getPosition();
@@ -3065,12 +3651,13 @@ export class GameEngine {
           this._toEnemy.divideScalar(dist);
           const dot = this._toEnemy.dot(this._lightDir);
           if (dot > revealConeCos) {
-            const clearLos = hasLineOfSight(
+            const clearLos = activeWorld.hasLineOfSight(
               this._lightOrigin.x,
+              this._lightOrigin.y,
               this._lightOrigin.z,
               ePos.x,
+              ePos.y + enemy.rig.height * 0.55,
               ePos.z,
-              this.level2Scene.obstacles,
             );
             if (clearLos) {
               isIlluminatedByLight = true;
@@ -3091,7 +3678,7 @@ export class GameEngine {
         perception,
         inFocusedBeam,
         isIlluminatedByLight,
-        this.level2Scene.obstacles,
+        activeWorld,
       );
       if (res.distanceToPlayer < minEnemyDist) {
         minEnemyDist = res.distanceToPlayer;
@@ -3169,8 +3756,9 @@ export class GameEngine {
       }
     }
 
-    // 12. Scripted horror pacing moments (silhouette, pole blackout chain, pre-final silence)
-    const pacing = this.level2Scene.updatePacingEvents(
+    // 12. Scripted horror pacing moments (legacy Level 2 only)
+    const activeScene = isOtherSide ? this.level2OtherSide! : this.level2Scene;
+    const pacing = activeScene.updatePacingEvents(
       dt,
       this.playerPos.z,
       this.audio,
@@ -3182,17 +3770,21 @@ export class GameEngine {
     }
 
     // 13. Update Ally AI
-    const portalDistance = this.playerPos.distanceTo(this.level2Scene.portalPosition);
+    const portalPosition = this.getActivePortalPosition();
+    const portalDistance = this.playerPos.distanceTo(portalPosition);
     const allyOut = this.ally.update(
       dt,
       this.playerPos,
       this.cameraYaw,
-      this.enemies,
-      this.level2Scene.obstacles,
+      activeEnemies,
+      activeWorld,
       this.hasBat,
       this.battery,
       portalDistance,
       this.health,
+      this.postura,
+      this.lowCeilingSquish,
+      isOtherSide ? this._allyAvoidBoxes : undefined,
     );
     if (allyOut.triggeredDistraction) {
       this.audio.playWalkieCue();
@@ -3206,8 +3798,8 @@ export class GameEngine {
       this.showSubtitle(allyOut.hintCue, 4.6);
     }
 
-    // 14. Check Portal Goal Completion (achievable with zero combat and without the bat)
-    if (portalDistance < 3.1) {
+    // 14. Check Portal Goal Completion (legacy Level 2 completes prototype; test map notifies)
+    if (!isOtherSide && portalDistance < 3.1) {
       this.screen = 'prototype_complete';
       this.clearInputs();
       this.audio.setSilence(false);
@@ -3217,11 +3809,23 @@ export class GameEngine {
       this.emitHud();
       return;
     }
+    if (isOtherSide && portalDistance < 3.4 && !this.notifiedOtherSidePortal) {
+      this.notifiedOtherSidePortal = true;
+      this.audio.playCheckpoint();
+      this.showSubtitle(
+        {
+          speaker: 'El Otro Lado · Portal',
+          text: 'Llegaste al portal en las ruinas. Recorrido de exploración verificado.',
+          tone: 'system',
+        },
+        5.0,
+      );
+    }
 
     // 15. Level 2 Atmosphere (enemy environmental trails + distant red lightning), Danger Audio & Subtitle Decay
     this._enemyTrailScratch.length = 0;
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
+    for (let i = 0; i < activeEnemies.length; i++) {
+      const e = activeEnemies[i];
       const pos = e.getPosition();
       const active = e.state !== 'defeated';
       const movingFast = e.state === 'chase' || e.state === 'attack' || e.state === 'distracted';
@@ -3234,7 +3838,7 @@ export class GameEngine {
         movingFast,
       });
     }
-    this.level2Scene.updateAtmosphere(
+    activeScene.updateAtmosphere(
       dt,
       this.elapsed,
       this.playerPos,
@@ -3249,8 +3853,8 @@ export class GameEngine {
     );
 
     // Apply subtle distant crimson sky/fog pulse during red lightning flashes
-    const lFlash = this.level2Scene.getLightningFlash();
-    const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
+    const lFlash = activeScene.getLightningFlash();
+    const mood = LEVEL_BLUEPRINTS[this.levelId].environmentMood;
     this._forestBaseSky.setHex(mood.skyColor);
     this._forestBaseFog.setHex(mood.fogColor);
     if (lFlash > 0.004) {
@@ -3275,15 +3879,24 @@ export class GameEngine {
 
   private emitHud(): void {
     const bp = LEVEL_BLUEPRINTS[this.levelId];
-    const totalBatteries = this.level2Scene.pickups.filter((p) => p.data.kind === 'battery').length;
-    const portalDistance = Math.round(this.playerPos.distanceTo(this.level2Scene.portalPosition));
+    const isOtherSide = this.isInOtherSide();
+    const totalBatteries = isOtherSide
+      ? 0
+      : this.level2Scene.pickups.filter((p) => p.data.kind === 'battery').length;
+    const portalDistance = Math.round(
+      this.playerPos.distanceTo(this.getActivePortalPosition()),
+    );
 
     const objectiveText =
       this.levelId === 'level1_pool'
         ? 'Intro cinematográfica: La Piscina'
-        : portalDistance < 20
-          ? 'Cruza la grieta azul para escapar del bosque'
-          : 'Alcanza el portal azul al final del Bosque Invertido';
+        : isOtherSide
+          ? portalDistance < 12
+            ? 'Llegaste a las ruinas del portal en El Otro Lado'
+            : 'Explora la piscina, la casa y el bosque hacia el portal'
+          : portalDistance < 20
+            ? 'Cruza la grieta azul para escapar del bosque'
+            : 'Alcanza el portal azul al final del Bosque Invertido';
 
     this.onHudUpdate({
       screen: this.screen,
@@ -3326,6 +3939,21 @@ export class GameEngine {
       postProcessActive: Boolean(this.postProcess?.isEnabled()),
       settings: { ...this.settings },
       reducedMotion: this.reducedMotion,
+      mapLoadingProgress: this.mapLoadingProgress,
+      mapLoadingLabel: this.mapLoadingLabel,
+      interactPrompt: isOtherSide ? this.activeInteractPrompt : null,
+      debugStats:
+        isOtherSide && this.showDebugStats
+          ? {
+              visible: true,
+              x: this.playerPos.x,
+              y: this.playerPos.y,
+              z: this.playerPos.z,
+              fps: this.liveFps,
+              triangles: this.renderer.info.render.triangles,
+              calls: this.renderer.info.render.calls,
+            }
+          : null,
     });
   }
 
@@ -3399,6 +4027,14 @@ export class GameEngine {
     const dt = Math.min(0.08, rawDt);
     this.lastTimestamp = now;
 
+    this.liveFpsAccum += rawDt;
+    this.liveFpsFrames += 1;
+    if (this.liveFpsAccum >= 0.25) {
+      this.liveFps = Math.round(this.liveFpsFrames / this.liveFpsAccum);
+      this.liveFpsAccum = 0;
+      this.liveFpsFrames = 0;
+    }
+
     if (!this.isWarmingShaders) {
       this.updateFrame(dt);
       this.audio.updateListener(this.camera);
@@ -3454,6 +4090,7 @@ export class GameEngine {
     this.audio.dispose();
     this.textures.dispose();
     disposeFirstPersonHandRig(this.fpHandRig);
+    this.level2OtherSide?.dispose();
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

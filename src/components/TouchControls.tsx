@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, Flashlight, Footprints, Radio, ShieldAlert, Sun } from 'lucide-react';
+import { DoorOpen, Eye, Flashlight, Footprints, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
 
 const PRONE_HOLD_MS = 360;
@@ -45,6 +45,7 @@ interface TouchControlsProps {
   onToggleView: () => void;
   onBatAttack: () => void;
   onAllyDistract: () => void;
+  onInteract: () => void;
 }
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
@@ -59,6 +60,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onToggleView,
   onBatAttack,
   onAllyDistract,
+  onInteract,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
@@ -285,6 +287,21 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         data-ui-control="true"
         className="fixed bottom-5 right-5 z-20 flex flex-col items-end gap-2.5 touch-none"
       >
+        {hud.interactPrompt && (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onInteract();
+            }}
+            className="min-h-12 px-4 rounded-xl bg-sky-950/92 border border-sky-400/75 text-sky-100 text-xs font-semibold flex items-center gap-2 active:bg-sky-700/90 whitespace-nowrap shrink-0 shadow-lg"
+            aria-label={hud.interactPrompt}
+          >
+            <DoorOpen className="w-4 h-4 text-sky-300" />
+            <span>{hud.interactPrompt}</span>
+          </button>
+        )}
+
         <div className="flex items-center gap-2">
           {/* Hold to Sprint */}
           <button

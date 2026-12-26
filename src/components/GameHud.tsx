@@ -300,10 +300,14 @@ export const GameHud: React.FC<GameHudProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span className="truncate">Control: {hud.activeCheckpointLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span className="whitespace-nowrap">
-            Pilas <span className="font-mono-tabular">{hud.batteriesCollected}/{hud.totalBatteries}</span>
-          </span>
+          {hud.totalBatteries > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">
+                Pilas <span className="font-mono-tabular">{hud.batteriesCollected}/{hud.totalBatteries}</span>
+              </span>
+            </>
+          )}
         </div>
 
         {/* Right Utility Actions */}
@@ -342,6 +346,31 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Exploration Debug Stats Overlay (toggled with P in El Otro Lado only) */}
+      {hud.debugStats?.visible && (
+        <div className="fixed top-14 left-3 z-20 px-3 py-2 rounded-md bg-[#050a14]/88 border border-slate-700/70 text-[11px] font-mono-tabular text-slate-200 leading-relaxed pointer-events-none">
+          <div className="text-sky-300 font-semibold">
+            FPS {hud.debugStats.fps} · Tri {hud.debugStats.triangles.toLocaleString('es-ES')} · Calls {hud.debugStats.calls}
+          </div>
+          <div className="text-slate-300">
+            Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z {hud.debugStats.z.toFixed(2)}
+          </div>
+          <div className="text-[10px] text-slate-400">
+            1-8 Teletransporte · R Puerta/Escalera · P Ocultar
+          </div>
+        </div>
+      )}
+
+      {/* Contextual Interaction Prompt (Desktop) */}
+      {!showTouchControls && hud.interactPrompt && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-36 z-20 px-3.5 py-1.5 rounded-md bg-[#060b16]/92 border border-sky-400/65 text-xs text-slate-100 flex items-center gap-2 shadow-lg">
+          <kbd className="px-1.5 py-0.5 rounded bg-sky-950/90 border border-sky-400/70 text-sky-200 font-semibold text-[11px]">
+            R
+          </kbd>
+          <span className="font-medium whitespace-nowrap">{hud.interactPrompt}</span>
+        </div>
+      )}
 
       {/* Subtitle / Ally Radio Hint Banner */}
       {hud.subtitle && (
@@ -431,24 +460,39 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 </>
               )}
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <button
-                type="button"
-                onClick={onAllyDistract}
-                disabled={!distractReady}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  distractReady
-                    ? 'bg-slate-800 border-sky-500/60 text-sky-200 hover:bg-slate-700'
-                    : 'bg-slate-900 border-slate-800 text-slate-500'
-                }`}
-              >
-                <Radio className="w-3.5 h-3.5" />
-                <span>
-                  {distractReady
-                    ? `${hud.allyName}: Distraer (E)`
-                    : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
-                </span>
-              </button>
+              {hud.levelId === 'level2_other_side' ? (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="whitespace-nowrap text-sky-200">
+                    <strong>R</strong> Puerta / Escalera
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="whitespace-nowrap text-slate-400">
+                    <strong className="text-slate-200">1-8</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <button
+                    type="button"
+                    onClick={onAllyDistract}
+                    disabled={!distractReady}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      distractReady
+                        ? 'bg-slate-800 border-sky-500/60 text-sky-200 hover:bg-slate-700'
+                        : 'bg-slate-900 border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>
+                      {distractReady
+                        ? `${hud.allyName}: Distraer (E)`
+                        : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

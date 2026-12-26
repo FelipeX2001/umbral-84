@@ -10,7 +10,6 @@ import { RetroSynthAudio } from '../audio/synthAudio';
 import { AllyAgent } from '../entities/allyAgent';
 import { Level1PoolScene } from '../levels/level1Pool';
 import { Level2ForestScene } from '../levels/level2Forest';
-import { forestGroundHeightAt } from '../levels/terrain';
 import { CinematicShot, easeInOutCubic, easeOutCubic, smoothstep } from './cinematicPlayer';
 
 export type IntroSceneMode = 'pool' | 'underwater' | 'forest';
@@ -583,7 +582,11 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.ally.setFlashlightVisible(true, 3.4);
         const startAx = ctx.playerStart.x - 1.65;
         const startAz = ctx.playerStart.z - 10.2;
-        ctx.ally.rig.root.position.set(startAx, forestGroundHeightAt(startAx, startAz), startAz);
+        ctx.ally.rig.root.position.set(
+          startAx,
+          ctx.level2.world.floorHeightAt(startAx, startAz),
+          startAz,
+        );
         ctx.ally.rig.root.rotation.set(0, 0.15, 0);
       },
       cues: [
@@ -664,7 +667,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         const walkProgress = easeInOutCubic(smoothstep(1.2, 8.2, t));
         const ax = THREE.MathUtils.lerp(ctx.playerStart.x - 1.65, ctx.playerStart.x - 0.9, walkProgress);
         const az = THREE.MathUtils.lerp(ctx.playerStart.z - 10.2, ctx.playerStart.z - 2.35, walkProgress);
-        const ay = forestGroundHeightAt(ax, az);
+        const ay = ctx.level2.world.floorHeightAt(ax, az);
         ctx.ally.rig.root.position.set(ax, ay, az);
         ctx.ally.rig.root.rotation.set(
           0,
@@ -796,7 +799,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           az = THREE.MathUtils.lerp(ctx.playerStart.z - 1.25, resetAz, toSpot);
           allyMoving = t > 4.3 && t < 6.7 ? 0.58 : 0;
         }
-        ctx.ally.rig.root.position.set(ax, forestGroundHeightAt(ax, az), az);
+        ctx.ally.rig.root.position.set(ax, ctx.level2.world.floorHeightAt(ax, az), az);
         const yawToPlayer = Math.atan2(ctx.playerStart.x - ax, ctx.playerStart.z - az);
         const allyLookTrail = easeInOutCubic(smoothstep(4.9, 6.5, t));
         ctx.ally.rig.root.rotation.set(
@@ -920,7 +923,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         if (playerRig.flashlightLensMat) playerRig.flashlightLensMat.emissiveIntensity = 3.2;
         setCharacterRigCastShadow(playerRig, false);
 
-        ctx.ally.resetNear(ctx.playerStart, true);
+        ctx.ally.resetNear(ctx.playerStart, ctx.level2.world, true);
 
         _shot6EndCamPos.copy(ctx.camera.position);
         _shot6EndCamLook.copy(_curLook);

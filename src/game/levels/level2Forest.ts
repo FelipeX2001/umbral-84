@@ -15,6 +15,7 @@ import { RetroSynthAudio } from '../audio/synthAudio';
 import { PACING_BALANCE } from '../balance';
 import { CheckpointData, EnemyArchetype, EnemySpawnConfig, PickupData, SubtitleCue } from '../types';
 import { CircleObstacle, forestGroundHeightAt, forestPathCenterX } from './terrain';
+import { ForestTerrainWorldAdapter, WorldAdapter } from './worldAdapter';
 
 export interface ActiveEnemyTrailInput {
   archetype: EnemyArchetype;
@@ -64,6 +65,7 @@ interface GroundMistCard {
 export class Level2ForestScene {
   public readonly group = new THREE.Group();
   public readonly obstacles: CircleObstacle[] = [];
+  public readonly world: WorldAdapter;
   public readonly pickups: ActivePickup[] = [];
   public readonly checkpoints: ActiveCheckpoint[] = [];
   public readonly portalPosition = new THREE.Vector3(forestPathCenterX(-98), 0, -98);
@@ -116,6 +118,7 @@ export class Level2ForestScene {
   private silenceRemaining = 0;
 
   constructor(textures: ProceduralTextureSet) {
+    this.world = new ForestTerrainWorldAdapter(this.obstacles);
     this.playerStart.y = forestGroundHeightAt(this.playerStart.x, this.playerStart.z);
     this.portalPosition.y = forestGroundHeightAt(this.portalPosition.x, this.portalPosition.z);
 

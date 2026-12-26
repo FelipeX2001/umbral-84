@@ -8,8 +8,8 @@ import {
 } from '../assets/characterLibrary';
 import { ALLY_BALANCE } from '../balance';
 import { CatModelId } from '../characters';
-import { CircleObstacle, forestGroundHeightAt, resolveForestMovement } from '../levels/terrain';
-import { AllyAIState, SubtitleCue } from '../types';
+import { WorldAdapter } from '../levels/worldAdapter';
+import { AllyAIState, Postura, SubtitleCue } from '../types';
 import { EnemyAgent } from './enemyAgent';
 
 export interface AllyUpdateOutput {
@@ -50,6 +50,9 @@ export class AllyAgent {
 
   private readonly _desiredPos = new THREE.Vector3();
   private readonly _moveDir = new THREE.Vector3();
+  private pathWaypoints: { x: number; z: number }[] = [];
+  private pathIndex = 0;
+  private pathTimer = 0;
 
   constructor(
     library: CharacterLibrary,
@@ -113,10 +116,13 @@ export class AllyAgent {
     this.sceneGroup.add(this.rig.root);
   }
 
-  public resetNear(playerPos: THREE.Vector3, keepSpoken = false): void {
+  public resetNear(playerPos: THREE.Vector3, world: WorldAdapter, keepSpoken = false): void {
     this.state = 'follow';
     this.distractCooldown = 0;
     this.stuckTimer = 0;
+    this.pathWaypoints = [];
+    this.pathIndex = 0;
+    this.pathTimer = 0;
     this.flareTimer = 0;
     this.flareMesh.visible = false;
     this.flareLight.intensity = 0;
@@ -125,16 +131,33 @@ export class AllyAgent {
 
     const ax = playerPos.x - 1.7;
     const az = playerPos.z + 1.2;
-    this.rig.root.position.set(ax, forestGroundHeightAt(ax, az), az);
+    const startH = world.kind === 'collision_world' ? 1.4 : 1.4;
+    const placed =
+      world.kind === 'collision_world'
+        ? world.moveActor(playerPos.x, playerPos.z, playerPos.y, -1.35, 1.0, 0.42, startH)
+        : { x: ax, y: world.floorHeightAt(ax, az, playerPos.y), z: az };
+    this.rig.root.position.set(placed.x, placed.y, placed.z);
     this.rig.root.rotation.set(0, Math.PI, 0);
     resetCharacterRigPose(this.rig);
     this.setFlashlightVisible(false);
+  }
+
+  private isInsideAvoidBoxes(x: number, y: number, z: number, avoidBoxes?: THREE.Box3[]): boolean {
+    if (!avoidBoxes || avoidBoxes.length === 0) return false;
+    for (let i = 0; i < avoidBoxes.length; i++) {
+      const b = avoidBoxes[i];
+      if (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z && y + 1.2 >= b.min.y && y <= b.max.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public triggerDistraction(
     playerPos: THREE.Vector3,
     playerYaw: number,
     enemies: EnemyAgent[],
+    world: WorldAdapter,
   ): { success: boolean; cue: SubtitleCue | null } {
     if (this.distractCooldown > 0) {
       return { success: false, cue: null };
@@ -158,7 +181,7 @@ export class AllyAgent {
     const base = targetEnemy ? targetEnemy.getPosition() : playerPos;
     const fx = base.x + rightX * 6.5;
     const fz = base.z + rightZ * 6.5;
-    this.flarePos.set(fx, forestGroundHeightAt(fx, fz) + 0.16, fz);
+    this.flarePos.set(fx, world.floorHeightAt(fx, fz, base.y) + 0.16, fz);
 
     this.flareMesh.position.copy(this.flarePos);
     this.flareMesh.visible = true;
@@ -198,15 +221,19 @@ export class AllyAgent {
     playerPos: THREE.Vector3,
     playerYaw: number,
     enemies: EnemyAgent[],
-    obstacles: CircleObstacle[],
+    world: WorldAdapter,
     hasBat: boolean,
     batteryPercent: number,
     portalDistance: number,
     playerHealth: number,
+    playerPostura: Postura = 'de_pie',
+    playerSquish = 0,
+    avoidBoxes?: THREE.Box3[],
   ): AllyUpdateOutput {
     this.elapsed += dt;
     this.distractCooldown = Math.max(0, this.distractCooldown - dt);
     this.hintCooldown = Math.max(0, this.hintCooldown - dt);
+    this.pathTimer = Math.max(0, this.pathTimer - dt);
 
     let triggeredDistraction = false;
     let hintCue: SubtitleCue | null = null;
@@ -230,59 +257,190 @@ export class AllyAgent {
 
     this._desiredPos.set(
       playerPos.x + backX * 2.1 + leftX * 1.5,
-      0,
+      playerPos.y,
       playerPos.z + backZ * 2.1 + leftZ * 1.5,
     );
 
+    // Avoid stopping inside doorways or ladder landings in collision_world
+    if (
+      world.kind === 'collision_world' &&
+      this.isInsideAvoidBoxes(this._desiredPos.x, this._desiredPos.y, this._desiredPos.z, avoidBoxes)
+    ) {
+      const candidates: [number, number][] = [
+        [playerPos.x + backX * 2.4 - leftX * 1.6, playerPos.z + backZ * 2.4 - leftZ * 1.6],
+        [playerPos.x + backX * 3.1, playerPos.z + backZ * 3.1],
+        [playerPos.x + leftX * 2.2, playerPos.z + leftZ * 2.2],
+        [playerPos.x - leftX * 2.2, playerPos.z - leftZ * 2.2],
+      ];
+      for (const [cx, cz] of candidates) {
+        if (!this.isInsideAvoidBoxes(cx, playerPos.y, cz, avoidBoxes)) {
+          this._desiredPos.set(cx, playerPos.y, cz);
+          break;
+        }
+      }
+    }
+
     const pos = this.rig.root.position;
     const distToPlayer = Math.hypot(playerPos.x - pos.x, playerPos.z - pos.z);
+    const verticalGap = Math.abs(playerPos.y - pos.y);
     this._moveDir.set(this._desiredPos.x - pos.x, 0, this._desiredPos.z - pos.z);
     const distToSpot = this._moveDir.length();
+    const allyHeight =
+      playerPostura === 'acostado' ? 0.33 : playerPostura === 'agachado' ? 0.8 : 1.4;
 
     let speed = 0;
-    if (distToSpot > 0.75) {
-      this._moveDir.divideScalar(distToSpot);
-      speed = THREE.MathUtils.clamp(
-        2.4 + distToSpot * ALLY_BALANCE.speedDistanceSlope,
-        ALLY_BALANCE.minSpeed,
-        ALLY_BALANCE.maxSpeed,
-      );
-      const prevX = pos.x;
-      const prevZ = pos.z;
-      const nextX = pos.x + this._moveDir.x * speed * dt;
-      const nextZ = pos.z + this._moveDir.z * speed * dt;
-      const resolved = resolveForestMovement(nextX, nextZ, 0.42, obstacles);
-      pos.x = resolved.x;
-      pos.z = resolved.z;
+    if (distToSpot > 0.75 || (world.kind === 'collision_world' && verticalGap > 0.8)) {
+      let steerX = this._desiredPos.x;
+      let steerZ = this._desiredPos.z;
 
-      const moved = Math.hypot(pos.x - prevX, pos.z - prevZ);
-      if (distToSpot > 2.4 && moved < speed * dt * 0.25) {
-        this.stuckTimer += dt;
-      } else {
-        this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
+      // Throttled A* pathfinding in collision_world (<= 1 call per 0.5 s)
+      if (world.kind === 'collision_world') {
+        const needsPath =
+          distToSpot > 2.4 ||
+          verticalGap > 0.6 ||
+          !world.hasLineOfSight(
+            pos.x,
+            pos.y + 0.55,
+            pos.z,
+            this._desiredPos.x,
+            playerPos.y + 0.55,
+            this._desiredPos.z,
+          );
+        if (needsPath) {
+          if (this.pathTimer <= 0) {
+            this.pathTimer = 0.55;
+            const path = world.findPath(
+              pos.x,
+              pos.z,
+              pos.y,
+              this._desiredPos.x,
+              this._desiredPos.z,
+              0.42,
+              allyHeight,
+              700,
+            );
+            if (path && path.length > 0) {
+              this.pathWaypoints = path;
+              this.pathIndex = 0;
+            } else {
+              this.pathWaypoints = [];
+              this.pathIndex = 0;
+            }
+          }
+          while (
+            this.pathIndex < this.pathWaypoints.length &&
+            Math.hypot(
+              this.pathWaypoints[this.pathIndex].x - pos.x,
+              this.pathWaypoints[this.pathIndex].z - pos.z,
+            ) < 0.7
+          ) {
+            this.pathIndex += 1;
+          }
+          if (this.pathIndex < this.pathWaypoints.length) {
+            steerX = this.pathWaypoints[this.pathIndex].x;
+            steerZ = this.pathWaypoints[this.pathIndex].z;
+          }
+        } else {
+          this.pathWaypoints = [];
+          this.pathIndex = 0;
+        }
       }
 
-      const desiredYaw = Math.atan2(this._moveDir.x, this._moveDir.z);
-      let diff = desiredYaw - this.rig.root.rotation.y;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.rig.root.rotation.y += diff * Math.min(1, dt * 8);
+      this._moveDir.set(steerX - pos.x, 0, steerZ - pos.z);
+      const steerDist = this._moveDir.length();
+      if (steerDist > 0.05) {
+        this._moveDir.divideScalar(steerDist);
+        speed = THREE.MathUtils.clamp(
+          2.4 + distToSpot * ALLY_BALANCE.speedDistanceSlope,
+          ALLY_BALANCE.minSpeed,
+          ALLY_BALANCE.maxSpeed,
+        );
+        if (world.kind === 'collision_world' && world.isInWater(pos.x, pos.z, pos.y)) {
+          speed *= 0.6;
+        }
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        const resolved = world.moveActor(
+          pos.x,
+          pos.z,
+          pos.y,
+          this._moveDir.x * speed * dt,
+          this._moveDir.z * speed * dt,
+          0.42,
+          allyHeight,
+        );
+        pos.x = resolved.x;
+        pos.y = resolved.y;
+        pos.z = resolved.z;
+
+        const moved = Math.hypot(pos.x - prevX, pos.z - prevZ);
+        if ((distToSpot > 2.4 || verticalGap > 1.2) && moved < speed * dt * 0.25) {
+          this.stuckTimer += dt;
+        } else {
+          this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
+        }
+
+        const desiredYaw = Math.atan2(this._moveDir.x, this._moveDir.z);
+        let diff = desiredYaw - this.rig.root.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.rig.root.rotation.y += diff * Math.min(1, dt * 8);
+      }
     } else {
       this.stuckTimer = 0;
+      this.pathWaypoints = [];
+      this.pathIndex = 0;
+      pos.y = world.floorHeightAt(pos.x, pos.z, pos.y);
     }
 
     // If too far or stuck on obstacles, warp behind the protagonist out of camera view
-    if (distToPlayer > ALLY_BALANCE.warpDistance || this.stuckTimer > ALLY_BALANCE.stuckWarpTime) {
-      const warpX = playerPos.x + backX * ALLY_BALANCE.warpBehindDistance + leftX * 1.5;
-      const warpZ = playerPos.z + backZ * ALLY_BALANCE.warpBehindDistance + leftZ * 1.5;
-      const resolvedWarp = resolveForestMovement(warpX, warpZ, 0.42, obstacles);
-      pos.x = resolvedWarp.x;
-      pos.z = resolvedWarp.z;
+    const maxWarpDist = world.kind === 'collision_world' ? 25.0 : ALLY_BALANCE.warpDistance;
+    const maxStuckTime = world.kind === 'collision_world' ? 4.0 : ALLY_BALANCE.stuckWarpTime;
+    if (distToPlayer > maxWarpDist || this.stuckTimer > maxStuckTime) {
+      const warpOffsets: [number, number][] =
+        world.kind === 'collision_world'
+          ? [
+              [backX * 2.6 + leftX * 1.3, backZ * 2.6 + leftZ * 1.3],
+              [backX * 2.6 - leftX * 1.3, backZ * 2.6 - leftZ * 1.3],
+              [backX * 3.0, backZ * 3.0],
+              [leftX * 2.0, leftZ * 2.0],
+            ]
+          : [[backX * ALLY_BALANCE.warpBehindDistance + leftX * 1.5, backZ * ALLY_BALANCE.warpBehindDistance + leftZ * 1.5]];
+
+      let chosen = world.moveActor(
+        playerPos.x + warpOffsets[0][0],
+        playerPos.z + warpOffsets[0][1],
+        playerPos.y,
+        0,
+        0,
+        0.42,
+        allyHeight,
+      );
+      if (world.kind === 'collision_world') {
+        for (const [ox, oz] of warpOffsets) {
+          const cand = world.moveActor(
+            playerPos.x,
+            playerPos.z,
+            playerPos.y,
+            ox,
+            oz,
+            0.42,
+            allyHeight,
+          );
+          if (!this.isInsideAvoidBoxes(cand.x, cand.y, cand.z, avoidBoxes)) {
+            chosen = cand;
+            break;
+          }
+        }
+      }
+      pos.x = chosen.x;
+      pos.y = chosen.y;
+      pos.z = chosen.z;
       this.rig.root.rotation.y = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
       this.stuckTimer = 0;
+      this.pathWaypoints = [];
+      this.pathIndex = 0;
     }
-
-    pos.y = forestGroundHeightAt(pos.x, pos.z);
 
     // Find nearest active enemy for danger bristle, head tracking & emergency auto-distract
     let nearestEnemyDist = 999;
@@ -308,7 +466,8 @@ export class AllyAgent {
       animPhase: this.animPhase,
       moveMag,
       isSprinting,
-      postura: 'de_pie',
+      postura: world.kind === 'collision_world' ? playerPostura : 'de_pie',
+      aplastado: world.kind === 'collision_world' ? playerSquish : 0,
       dangerLevel: allyDanger,
       holdingFlashlight: false,
       flashlightFocused: false,
@@ -320,7 +479,7 @@ export class AllyAgent {
       playerHealth <= ALLY_BALANCE.autoDistractHealthThreshold &&
       this.distractCooldown <= 0
     ) {
-      const auto = this.triggerDistraction(playerPos, playerYaw, enemies);
+      const auto = this.triggerDistraction(playerPos, playerYaw, enemies, world);
       if (auto.success) {
         triggeredDistraction = true;
         hintCue = auto.cue;
@@ -328,8 +487,8 @@ export class AllyAgent {
       }
     }
 
-    // Contextual story & gameplay hints (gender-neutral Spanish)
-    if (!hintCue && this.hintCooldown <= 0) {
+    // Contextual story & gameplay hints (only in legacy Level 2 campaign)
+    if (world.kind === 'legacy_forest' && !hintCue && this.hintCooldown <= 0) {
       if (!this.spokenFlags.has('start_guide') && playerPos.z > -2) {
         this.spokenFlags.add('start_guide');
         hintCue = {

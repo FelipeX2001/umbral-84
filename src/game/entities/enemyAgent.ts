@@ -7,13 +7,7 @@ import {
   EnemyArchetypeStats,
   PHANTOM_BALANCE,
 } from '../balance';
-import {
-  CircleObstacle,
-  clampForestCorridor,
-  forestGroundHeightAt,
-  hasLineOfSight,
-  resolveForestMovement,
-} from '../levels/terrain';
+import { WorldAdapter } from '../levels/worldAdapter';
 import { EnemyAIState, EnemyArchetype, EnemySpawnConfig, Postura, Vec2 } from '../types';
 
 export interface PlayerPerceptionInput {
@@ -81,14 +75,18 @@ export class EnemyAgent {
   private readonly _phantomGlowColor = new THREE.Color(0x93c5fd);
   private readonly _hitEmissiveColor = new THREE.Color(0x94a3b8);
 
+  private readonly world: WorldAdapter;
+
   constructor(
     spawn: EnemySpawnConfig,
     library: CharacterLibrary,
     contactShadowTex: THREE.Texture,
+    world: WorldAdapter,
   ) {
     this.id = spawn.id;
     this.archetype = spawn.archetype;
     this.spawn = spawn;
+    this.world = world;
     this.stats = ENEMY_ARCHETYPE_BALANCE[spawn.archetype];
     this.health = this.stats.maxHealth;
     this.patrolPoints =
@@ -131,7 +129,7 @@ export class EnemyAgent {
     this.patrolIndex = 0;
     this.phantomOpacity = PHANTOM_BALANCE.darkOpacity;
 
-    const y = forestGroundHeightAt(this.spawn.x, this.spawn.z);
+    const y = this.world.floorHeightAt(this.spawn.x, this.spawn.z, 0);
     this.rig.root.position.set(this.spawn.x, y, this.spawn.z);
     this.rig.root.rotation.set(0, 0, 0);
     this.rig.root.visible = true;
@@ -192,7 +190,7 @@ export class EnemyAgent {
    */
   public applyBatHit(
     knockbackDir: THREE.Vector3,
-    obstacles: CircleObstacle[],
+    world: WorldAdapter,
     playerPos: THREE.Vector3,
   ): BatHitResult {
     if (this.state === 'defeated') {
@@ -212,15 +210,19 @@ export class EnemyAgent {
 
     // Knockback: phantom passes through trees/rocks; solid enemies respect obstacles
     const pos = this.rig.root.position;
-    const nextX = pos.x + knockbackDir.x * pushDist;
-    const nextZ = pos.z + knockbackDir.z * pushDist;
-    const resolved =
-      this.archetype === 'phantom'
-        ? clampForestCorridor(nextX, nextZ)
-        : resolveForestMovement(nextX, nextZ, this.stats.actorRadius, obstacles);
+    const resolved = world.moveActor(
+      pos.x,
+      pos.z,
+      pos.y,
+      knockbackDir.x * pushDist,
+      knockbackDir.z * pushDist,
+      this.stats.actorRadius,
+      this.rig.height,
+      this.archetype === 'phantom',
+    );
     pos.x = resolved.x;
+    pos.y = resolved.y;
     pos.z = resolved.z;
-    pos.y = forestGroundHeightAt(pos.x, pos.z);
 
     if (this.health <= 0) {
       this.health = 0;
@@ -241,7 +243,7 @@ export class EnemyAgent {
   private sensePlayer(
     perception: PlayerPerceptionInput,
     dist: number,
-    obstacles: CircleObstacle[],
+    world: WorldAdapter,
   ): { detected: boolean; hasSight: boolean } {
     const pos = this.rig.root.position;
     const playerPos = perception.playerPos;
@@ -260,7 +262,14 @@ export class EnemyAgent {
 
     let hasSight = false;
     if (dist <= visionRange) {
-      const clearLos = hasLineOfSight(pos.x, pos.z, playerPos.x, playerPos.z, obstacles);
+      const clearLos = world.hasLineOfSight(
+        pos.x,
+        pos.y + this.rig.height * 0.72,
+        pos.z,
+        playerPos.x,
+        playerPos.y + 0.75,
+        playerPos.z,
+      );
       if (clearLos) {
         const awareWide = this.state === 'chase' || this.state === 'alert' || this.state === 'attack';
         if (awareWide || dist <= ENEMY_AI_BALANCE.proximityDetectRadius) {
@@ -311,7 +320,7 @@ export class EnemyAgent {
     perception: PlayerPerceptionInput,
     isHitByFocusedLight: boolean,
     isIlluminatedByLight: boolean,
-    obstacles: CircleObstacle[],
+    world: WorldAdapter,
   ): EnemyUpdateResult {
     const result: EnemyUpdateResult = {
       didAttackPlayer: false,
@@ -369,7 +378,7 @@ export class EnemyAgent {
       this.stunMeter = Math.max(0, this.stunMeter - dt * ENEMY_AI_BALANCE.stunDecayRate);
     }
 
-    const senses = this.sensePlayer(perception, dist, obstacles);
+    const senses = this.sensePlayer(perception, dist, world);
     const defaultGlow = isPhantom ? this._phantomGlowColor : this._redColor;
 
     let moveSpeed = 0;
@@ -432,7 +441,15 @@ export class EnemyAgent {
           // Damage ONLY lands if protagonist is still within hit range (and unobstructed for physical enemies)
           const canReach =
             dist <= this.stats.attackHitRange &&
-            (isPhantom || hasLineOfSight(pos.x, pos.z, playerPos.x, playerPos.z, obstacles));
+            (isPhantom ||
+              world.hasLineOfSight(
+                pos.x,
+                pos.y + this.rig.height * 0.72,
+                pos.z,
+                playerPos.x,
+                playerPos.y + 0.75,
+                playerPos.z,
+              ));
           if (canReach) {
             result.didAttackPlayer = true;
             result.damage = this.stats.attackDamage;
@@ -510,19 +527,25 @@ export class EnemyAgent {
     const targetDist = this._toTarget.length();
     if (moveSpeed > 0 && targetDist > 0.05) {
       this._toTarget.divideScalar(targetDist);
-      const nextX = pos.x + this._toTarget.x * moveSpeed * dt;
-      const nextZ = pos.z + this._toTarget.z * moveSpeed * dt;
-      const resolved = isPhantom
-        ? clampForestCorridor(nextX, nextZ)
-        : resolveForestMovement(nextX, nextZ, this.stats.actorRadius, obstacles);
+      const resolved = world.moveActor(
+        pos.x,
+        pos.z,
+        pos.y,
+        this._toTarget.x * moveSpeed * dt,
+        this._toTarget.z * moveSpeed * dt,
+        this.stats.actorRadius,
+        this.rig.height,
+        isPhantom,
+      );
       pos.x = resolved.x;
+      pos.y = resolved.y;
       pos.z = resolved.z;
 
       this.turnToward(targetX, targetZ, dt, isFast ? 9.0 : isPhantom ? 5.2 : 6.5);
+    } else {
+      // Ground snap
+      pos.y = world.floorHeightAt(pos.x, pos.z, pos.y);
     }
-
-    // Ground snap
-    pos.y = forestGroundHeightAt(pos.x, pos.z);
 
     // Procedural animation — ALL offsets are strictly relative to rest poses
     const phaseRate = isPhantom

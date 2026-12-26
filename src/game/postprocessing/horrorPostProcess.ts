@@ -54,10 +54,11 @@ const HorrorFinishShader = {
       float vig = smoothstep(0.36, 0.92, radialDist);
       color *= 1.0 - vig * uVignetteDarkness;
 
-      // Subtle animated 35mm film grain (luma-weighted so deep blacks stay clean)
+      // Subtle animated 35mm film grain (halved in dark zones so shadows stay clean)
       float grain = hash12(vUv * 1024.0 + fract(uTime * 17.3) * 100.0) - 0.5;
       float luma = dot(color, vec3(0.299, 0.587, 0.114));
-      color += grain * uGrainAmount * (0.45 + 0.55 * (1.0 - luma));
+      float darkGrainScale = mix(0.45, 0.72, smoothstep(0.0, 0.35, luma)) * (1.0 - 0.35 * smoothstep(0.5, 1.0, luma));
+      color += grain * uGrainAmount * darkGrainScale;
 
       gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
     }
@@ -112,9 +113,9 @@ export class HorrorPostProcess {
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(this.width, this.height),
-      0.34, // subtle glow strength
-      0.45, // soft radius
-      0.96, // high threshold: only bright emissive eyes, lamps, mushrooms & portal bloom
+      0.30, // subtle selective glow strength
+      0.40, // soft radius
+      1.15, // above capped fur luminance (<=1.02) so only genuinely luminous materials bloom
     );
     this.finishPass = new ShaderPass(HorrorFinishShader);
     this.outputPass = new OutputPass();

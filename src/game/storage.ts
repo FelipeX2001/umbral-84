@@ -1,5 +1,5 @@
 import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
-import { GameSettings, LevelId, QualityLevel, SavedProgress } from './types';
+import { CameraViewMode, GameSettings, LevelId, QualityLevel, SavedProgress } from './types';
 
 const STORAGE_KEY = 'umbral84_progress_v1';
 const SETTINGS_STORAGE_KEY = 'umbral84_settings_v1';
@@ -15,6 +15,10 @@ const DEFAULT_PROGRESS: SavedProgress = {
 
 function isQualityLevel(value: unknown): value is QualityLevel {
   return value === 'low' || value === 'medium' || value === 'high';
+}
+
+function isCameraViewMode(value: unknown): value is CameraViewMode {
+  return value === 'third_person' || value === 'first_person';
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -47,6 +51,7 @@ export function getDefaultSettings(
     sfxVolume: 0.9,
     cameraSensitivity: 1.0,
     cameraShake: true,
+    cameraView: 'third_person',
   };
 }
 
@@ -78,6 +83,7 @@ export function loadSettings(
           : defaults.cameraSensitivity,
       cameraShake:
         typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : defaults.cameraShake,
+      cameraView: isCameraViewMode(parsed.cameraView) ? parsed.cameraView : defaults.cameraView,
     };
   } catch {
     return defaults;
@@ -106,6 +112,7 @@ export function saveSettings(
         : current.cameraSensitivity,
     cameraShake:
       typeof patch.cameraShake === 'boolean' ? patch.cameraShake : current.cameraShake,
+    cameraView: isCameraViewMode(patch.cameraView) ? patch.cameraView : current.cameraView,
   };
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));

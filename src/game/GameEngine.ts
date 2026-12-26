@@ -5,8 +5,12 @@ import {
   CharacterLibrary,
   CharacterRig,
   disposeCharacterRig,
+  disposeFirstPersonHandRig,
+  FirstPersonHandRig,
+  measureRigWorldHeight,
   resetCharacterRigPose,
   setCharacterRigCastShadow,
+  setCharacterRigLayer,
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
@@ -56,6 +60,7 @@ import {
   GameSettings,
   InputState,
   LevelId,
+  Postura,
   QualityLevel,
   SubtitleCue,
 } from './types';
@@ -173,7 +178,9 @@ export class GameEngine {
 
   // Gameplay actors (Level 2)
   private playerRig: CharacterRig;
+  private fpHandRig: FirstPersonHandRig;
   private playerCastsShadow = true;
+  private playerHiddenInFp = false;
   private ally: AllyAgent;
   private enemies: EnemyAgent[] = [];
 
@@ -186,6 +193,7 @@ export class GameEngine {
   private cameraPitch = 0.24;
   private cameraCurrentPos = new THREE.Vector3(0, 4, 10);
   private cameraLookAtCurrent = new THREE.Vector3(0, 1.4, 0);
+  private viewBlend = 0; // 0 = third_person, 1 = first_person (0.3 s smooth transition)
 
   private health: number = PLAYER_BALANCE.maxHealth;
   private readonly maxHealth = PLAYER_BALANCE.maxHealth;
@@ -193,11 +201,16 @@ export class GameEngine {
   private readonly maxStamina = PLAYER_BALANCE.maxStamina;
   private exhausted = false;
   private agitatedBreathTimer = 0;
-  private isCrouching = false;
+  private postura: Postura = 'de_pie';
+  private crouchWeight = 0;
+  private proneWeight = 0;
+  private lowCeilingSquish = 0; // 0..1; 0 in open forest, reserved for low-ceiling spaces
   private battery: number = FLASHLIGHT_BALANCE.maxBattery;
   private readonly maxBattery = FLASHLIGHT_BALANCE.maxBattery;
   private flashlightOn = true;
   private flashlightFocused = false;
+  private currentAimTwistYaw = 0;
+  private currentAimPitch = 0.24;
   private hasBat = false;
   private batSwingTimer = 0;
   private batHitEvaluated = false;
@@ -248,6 +261,8 @@ export class GameEngine {
   private pendingDistract = false;
   private pendingFlashlightToggle = false;
   private pendingCrouchToggle = false;
+  private pendingProneToggle = false;
+  private pendingViewToggle = false;
   private isMouseDragging = false;
   private pendingPointerLockDrag = false;
   private pointerLockFailed = false;
@@ -274,6 +289,12 @@ export class GameEngine {
   private readonly _moveVec = new THREE.Vector3();
   private readonly _camDesiredPos = new THREE.Vector3();
   private readonly _camDesiredLook = new THREE.Vector3();
+  private readonly _fpPos = new THREE.Vector3();
+  private readonly _fpLook = new THREE.Vector3();
+  private readonly _fpForward = new THREE.Vector3();
+  private readonly _fpScreenTarget = new THREE.Vector3();
+  private readonly _camBlendedPos = new THREE.Vector3();
+  private readonly _camBlendedLook = new THREE.Vector3();
   private readonly _lightOrigin = new THREE.Vector3();
   private readonly _lightDir = new THREE.Vector3();
   private readonly _toEnemy = new THREE.Vector3();
@@ -385,6 +406,8 @@ export class GameEngine {
     this.moonLight.shadow.camera.bottom = -d;
     this.moonLight.shadow.bias = -0.0005;
     this.moonLight.shadow.normalBias = 0.02;
+    // Enable layer 1 on moonlight shadow camera so the cat casts its shadow onto the floor even when hidden in 1P
+    this.moonLight.shadow.camera.layers.enable(1);
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
@@ -407,7 +430,7 @@ export class GameEngine {
     this.scene.add(this.titleScene.group);
     this.scene.add(this.characterSelectGroup);
 
-    // 6. Player character (chosen cat) + Flashlight Spotlight + volumetric cone
+    // 6. Player character (chosen cat) + First-Person cat paw viewmodel + Flashlight Spotlight
     this.playerRig = this.library.createCatRig(this.selectedCatId, this.textures.contactShadow, {
       withBat: true,
       showFlashlight: true,
@@ -415,6 +438,10 @@ export class GameEngine {
     });
     this.playerCastsShadow = false;
     this.level2Scene.group.add(this.playerRig.root);
+
+    this.fpHandRig = this.library.createFirstPersonHandRig(this.selectedCatId);
+    this.fpHandRig.root.visible = false;
+    this.level2Scene.group.add(this.fpHandRig.root);
 
     this.flashlight = new THREE.SpotLight(0xdbeafe, 24, 34, Math.PI / 5.4, 0.52, 1.35);
     this.flashlight.castShadow = !this.isSoftwareGl;
@@ -476,7 +503,8 @@ export class GameEngine {
           0,
           0.24,
           this.playerRig.height,
-          false,
+          0,
+          0,
           false,
           outPos,
           outLook,
@@ -619,8 +647,8 @@ export class GameEngine {
     this.selectHaloMesh.position.set(0, 0.018, 9.5);
     this.characterSelectGroup.add(this.selectHaloMesh);
 
-    // Warm hero spotlight tracking the selected cat (others stay readable in twilight penumbra)
-    this.selectSpotLight = new THREE.SpotLight(0xffe6c2, 26, 15, Math.PI / 5.2, 0.68, 1.35);
+    // Soft warm key spotlight tracking the selected cat (gently brighter than unselected cats without washing out Kira)
+    this.selectSpotLight = new THREE.SpotLight(0xfff0db, 4.8, 15, Math.PI / 5.2, 0.78, 1.35);
     this.selectSpotLight.position.set(0, 4.3, 12.5);
     this.selectSpotLight.castShadow = !this.isSoftwareGl;
     this.selectSpotLight.shadow.mapSize.set(512, 512);
@@ -629,7 +657,7 @@ export class GameEngine {
     this.characterSelectGroup.add(this.selectSpotLight, this.selectSpotTarget);
 
     // Gentle cool twilight fill so unselected cats stay recognizable in penumbra
-    const twilightFill = new THREE.PointLight(0x6c94c8, 5.2, 18, 1.5);
+    const twilightFill = new THREE.PointLight(0x6c94c8, 3.6, 18, 1.5);
     twilightFill.position.set(0, 2.9, 13.8);
     this.characterSelectGroup.add(twilightFill);
 
@@ -644,7 +672,7 @@ export class GameEngine {
     selConeGeo.rotateX(-Math.PI / 2);
     const selConeMat = createVolumetricBeamMaterial({
       color: 0xe0f2fe,
-      opacity: 0.19,
+      opacity: 0.065,
       waterClip: false,
     });
     this.selectBeamCone = new THREE.Mesh(selConeGeo, selConeMat);
@@ -738,26 +766,52 @@ export class GameEngine {
     this.playerRig.root.position.copy(prevPos);
     this.playerRig.root.rotation.copy(prevRot);
     if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = this.hasBat;
+      this.playerRig.batMesh.visible = this.hasBat && this.postura !== 'acostado';
+    }
+    if (this.playerHiddenInFp) {
+      setCharacterRigLayer(this.playerRig, 1);
     }
     this.level2Scene.group.add(this.playerRig.root);
+
+    // Rebuild first-person cat paw + flashlight/bat viewmodel for the newly chosen cat
+    const prevFpVisible = this.fpHandRig.root.visible;
+    this.level2Scene.group.remove(this.fpHandRig.root);
+    disposeFirstPersonHandRig(this.fpHandRig);
+    this.fpHandRig = this.library.createFirstPersonHandRig(this.selectedCatId);
+    this.fpHandRig.root.visible = prevFpVisible;
+    this.level2Scene.group.add(this.fpHandRig.root);
 
     // Sync ally & Level 1 pool scene (each disposes its replaced rig internally)
     this.ally.setCharacters(this.allyCatId, this.allyName, this.playerName);
     this.level1Scene.setCharacters(this.selectedCatId);
   }
 
-  private setCameraFov(fov: number): void {
-    if (Math.abs(this.camera.fov - fov) < 0.01) return;
+  private setCameraProjection(fov: number, near: number = CAMERA_BALANCE.thirdPersonNear): void {
+    const fovChanged = Math.abs(this.camera.fov - fov) >= 0.01;
+    const nearChanged = Math.abs(this.camera.near - near) >= 0.001;
+    if (!fovChanged && !nearChanged) return;
     this.camera.fov = fov;
+    this.camera.near = near;
     this.camera.updateProjectionMatrix();
+  }
+
+  private setCameraFov(fov: number): void {
+    this.setCameraProjection(fov, CAMERA_BALANCE.thirdPersonNear);
+  }
+
+  private setPlayerFirstPersonVisibility(hidden: boolean): void {
+    if (hidden === this.playerHiddenInFp) return;
+    this.playerHiddenInFp = hidden;
+    setCharacterRigLayer(this.playerRig, hidden ? 1 : 0);
   }
 
   private setIntroSceneMode(mode: IntroSceneMode): void {
     this.titleToSelectActive = false;
     this.titleScene.leave(this.level1Scene, this.camera);
     this.characterSelectGroup.visible = false;
-    this.setCameraFov(62);
+    this.fpHandRig.root.visible = false;
+    this.setPlayerFirstPersonVisibility(false);
+    this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
 
     if (mode === 'pool') {
       this.levelId = 'level1_pool';
@@ -801,12 +855,18 @@ export class GameEngine {
   }
 
   private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
+    if (target !== 'level2_forest') {
+      this.fpHandRig.root.visible = false;
+      this.setPlayerFirstPersonVisibility(false);
+    }
+
     if (target === 'title') {
       this.titleToSelectActive = false;
       this.characterSelectGroup.visible = false;
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
+      this.setCameraProjection(this.camera.fov, CAMERA_BALANCE.thirdPersonNear);
       this.titleScene.setCharacter(this.selectedCatId);
       this.titleScene.enter(this.level1Scene, this.reducedMotion);
 
@@ -859,7 +919,15 @@ export class GameEngine {
     }
 
     this.titleToSelectActive = false;
-    this.setCameraFov(62);
+    if (target === 'level2_forest') {
+      const easedV = easeInOutCubic(this.viewBlend);
+      this.setCameraProjection(
+        THREE.MathUtils.lerp(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.firstPersonFov, easedV),
+        THREE.MathUtils.lerp(CAMERA_BALANCE.thirdPersonNear, CAMERA_BALANCE.firstPersonNear, easedV),
+      );
+    } else {
+      this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
+    }
     this.levelId = target;
     this.level1Scene.group.visible = target === 'level1_pool';
     if (target === 'level1_pool') {
@@ -883,20 +951,25 @@ export class GameEngine {
     cameraYaw: number,
     cameraPitch: number,
     catH: number,
-    isCrouching: boolean,
+    crouchWeight: number,
+    proneWeight: number,
     flashlightFocused: boolean,
     outPos: THREE.Vector3,
     outLook: THREE.Vector3,
   ): void {
-    const crouchDrop = isCrouching ? catH * CAMERA_BALANCE.crouchDropRatio : 0;
-    const camDist = flashlightFocused
-      ? CAMERA_BALANCE.distFocus
-      : isCrouching
-        ? CAMERA_BALANCE.distCrouch
-        : CAMERA_BALANCE.distNormal;
+    const postureDrop =
+      catH *
+      (CAMERA_BALANCE.crouchDropRatio * crouchWeight +
+        CAMERA_BALANCE.proneDropRatio * proneWeight);
+    const standW = Math.max(0, 1 - crouchWeight - proneWeight);
+    const postureDist =
+      CAMERA_BALANCE.distNormal * standW +
+      CAMERA_BALANCE.distCrouch * crouchWeight +
+      CAMERA_BALANCE.distProne * proneWeight;
+    const camDist = flashlightFocused ? Math.min(CAMERA_BALANCE.distFocus, postureDist) : postureDist;
     const baseCamHeight = Math.max(CAMERA_BALANCE.heightMin, catH * CAMERA_BALANCE.heightRatio);
     const camHeight =
-      baseCamHeight - crouchDrop + Math.sin(cameraPitch) * CAMERA_BALANCE.pitchHeightScale;
+      baseCamHeight - postureDrop + Math.sin(cameraPitch) * CAMERA_BALANCE.pitchHeightScale;
     const shoulderOffset = CAMERA_BALANCE.shoulderOffset;
 
     outPos.set(
@@ -909,9 +982,43 @@ export class GameEngine {
 
     outLook.set(
       playerPos.x - Math.sin(cameraYaw) * 5.0,
-      playerPos.y + catH * CAMERA_BALANCE.lookHeightRatio - crouchDrop * 0.65 - Math.sin(cameraPitch) * 1.15,
+      playerPos.y +
+        catH * CAMERA_BALANCE.lookHeightRatio -
+        postureDrop * 0.68 -
+        Math.sin(cameraPitch) * 1.15,
       playerPos.z - Math.cos(cameraYaw) * 5.0,
     );
+  }
+
+  private computeFirstPersonCamera(
+    playerPos: THREE.Vector3,
+    cameraYaw: number,
+    cameraPitch: number,
+    crouchWeight: number,
+    proneWeight: number,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3,
+    outForward: THREE.Vector3,
+  ): void {
+    const standW = Math.max(0, 1 - crouchWeight - proneWeight);
+    const weightSum = Math.max(0.0001, standW + crouchWeight + proneWeight);
+    const eyeHeight =
+      (PLAYER_BALANCE.firstPersonEyeHeight.de_pie * standW +
+        PLAYER_BALANCE.firstPersonEyeHeight.agachado * crouchWeight +
+        PLAYER_BALANCE.firstPersonEyeHeight.acostado * proneWeight) /
+      weightSum;
+
+    const cosPitch = Math.cos(cameraPitch);
+    outForward
+      .set(
+        -Math.sin(cameraYaw) * cosPitch,
+        -Math.sin(cameraPitch),
+        -Math.cos(cameraYaw) * cosPitch,
+      )
+      .normalize();
+
+    outPos.set(playerPos.x, playerPos.y + eyeHeight, playerPos.z);
+    outLook.copy(outPos).addScaledVector(outForward, 10);
   }
 
   private setPlayerNearFade(opacity: number): void {
@@ -944,7 +1051,10 @@ export class GameEngine {
     this.stamina = this.maxStamina;
     this.exhausted = false;
     this.agitatedBreathTimer = 0;
-    this.isCrouching = false;
+    this.postura = 'de_pie';
+    this.crouchWeight = 0;
+    this.proneWeight = 0;
+    this.lowCeilingSquish = 0;
     this.battery = this.maxBattery;
     this.flashlightOn = true;
     this.flashlightFocused = false;
@@ -955,8 +1065,12 @@ export class GameEngine {
     if (this.playerRig.flashlightPivot) {
       this.playerRig.flashlightPivot.visible = true;
     }
-    this.playerCastsShadow = false;
-    setCharacterRigCastShadow(this.playerRig, false);
+    this.viewBlend = this.settings.cameraView === 'first_person' ? 1 : 0;
+    const startInFp = this.viewBlend > 0.5;
+    this.setPlayerFirstPersonVisibility(startInFp);
+    this.fpHandRig.root.visible = startInFp;
+    this.playerCastsShadow = startInFp;
+    setCharacterRigCastShadow(this.playerRig, startInFp);
 
     this.damageFlash = 0;
     this.damageShakeTimer = 0;
@@ -1002,7 +1116,7 @@ export class GameEngine {
       p.mesh.visible = !alreadyCollected;
     }
 
-    // Place protagonist & snap camera smoothly behind facing -Z
+    // Place protagonist & snap camera behind (3P) or at eye height (1P) facing -Z
     const y = forestGroundHeightAt(spawnX, spawnZ);
     this.playerPos.set(spawnX, y, spawnZ);
     this.playerRig.root.position.copy(this.playerPos);
@@ -1010,14 +1124,17 @@ export class GameEngine {
     this.playerRig.root.rotation.set(0, this.playerYaw, 0);
     resetCharacterRigPose(this.playerRig);
     this.cameraYaw = 0;
-    this.cameraPitch = 0.24;
+    this.cameraPitch = startInFp ? 0.04 : 0.24;
+    this.currentAimTwistYaw = 0;
+    this.currentAimPitch = this.cameraPitch;
 
     this.computeChaseCamera(
       this.playerPos,
       this.cameraYaw,
       this.cameraPitch,
       this.playerRig.height,
-      false,
+      0,
+      0,
       false,
       this.cameraCurrentPos,
       this.cameraLookAtCurrent,
@@ -1236,6 +1353,8 @@ export class GameEngine {
     this.pendingDistract = false;
     this.pendingFlashlightToggle = false;
     this.pendingCrouchToggle = false;
+    this.pendingProneToggle = false;
+    this.pendingViewToggle = false;
   }
 
   private exitPointerLockSafely(): void {
@@ -1424,6 +1543,28 @@ export class GameEngine {
     }
   }
 
+  /**
+   * Checks whether the character can transition into the target posture (e.g. standing up under a low ceiling).
+   * Always returns true in the open forest; ready to plug ceiling raycasts/colliders for future enclosed chapters.
+   */
+  public puedeCambiarA(_postura: Postura): boolean {
+    return true;
+  }
+
+  /**
+   * Sets low-ceiling vertical squeeze amount (0 = open sky, 1 = full <= 0.33 m compression).
+   */
+  public setLowCeilingSquish(aplastado: number): void {
+    this.lowCeilingSquish = THREE.MathUtils.clamp(aplastado, 0, 1);
+  }
+
+  /**
+   * Measures the player cat's current world-space bounding height via THREE.Box3.
+   */
+  public getPlayerBoundingHeight(): number {
+    return measureRigWorldHeight(this.playerRig);
+  }
+
   public triggerToggleFlashlight(): void {
     this.audio.unlock();
     this.pendingFlashlightToggle = true;
@@ -1432,6 +1573,16 @@ export class GameEngine {
   public triggerToggleCrouch(): void {
     this.audio.unlock();
     this.pendingCrouchToggle = true;
+  }
+
+  public triggerToggleProne(): void {
+    this.audio.unlock();
+    this.pendingProneToggle = true;
+  }
+
+  public triggerToggleView(): void {
+    this.audio.unlock();
+    this.pendingViewToggle = true;
   }
 
   public triggerBatAttack(): void {
@@ -1509,6 +1660,12 @@ export class GameEngine {
     }
     if (e.code === 'KeyC' && !e.repeat) {
       this.pendingCrouchToggle = true;
+    }
+    if (e.code === 'KeyX' && !e.repeat) {
+      this.pendingProneToggle = true;
+    }
+    if (e.code === 'KeyV' && !e.repeat) {
+      this.pendingViewToggle = true;
     }
     if (e.code === 'Space') {
       this.pendingAttack = true;
@@ -1766,6 +1923,8 @@ export class GameEngine {
       moveY: Math.abs(this.virtualMoveY) > 0.05 ? this.virtualMoveY : kbY,
       sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprintHeld,
       crouchTogglePressed: this.pendingCrouchToggle,
+      proneTogglePressed: this.pendingProneToggle,
+      viewTogglePressed: this.pendingViewToggle,
       lookDeltaX: this.pendingLookX,
       lookDeltaY: this.pendingLookY,
       flashlightTogglePressed: this.pendingFlashlightToggle,
@@ -1778,6 +1937,8 @@ export class GameEngine {
     this.pendingLookY = 0;
     this.pendingFlashlightToggle = false;
     this.pendingCrouchToggle = false;
+    this.pendingProneToggle = false;
+    this.pendingViewToggle = false;
     this.pendingAttack = false;
     this.pendingDistract = false;
     return input;
@@ -1892,7 +2053,7 @@ export class GameEngine {
         entry.rig.flashlightPivot.visible = showLight;
       }
       if (entry.rig.flashlightLensMat) {
-        entry.rig.flashlightLensMat.emissiveIntensity = showLight ? 3.8 * w : 0;
+        entry.rig.flashlightLensMat.emissiveIntensity = showLight ? 1.35 * w : 0;
       }
 
       // Per-cat distinct idle gestures + selected flashlight raise & camera gaze
@@ -2004,7 +2165,7 @@ export class GameEngine {
           this.selectBeamCone.visible = true;
           this.selectBeamCone.position.copy(this._selectTipWorld);
           this.selectBeamCone.lookAt(this._selectBeamTarget);
-          setBeamMaterialOpacity(this.selectBeamCone.material, 0.18 * w);
+          setBeamMaterialOpacity(this.selectBeamCone.material, 0.065 * w);
         } else {
           this.selectBeamCone.visible = false;
         }
@@ -2077,8 +2238,18 @@ export class GameEngine {
         this.playerRig.root.position.copy(this.playerPos);
         this.playerYaw = Math.PI;
         this.playerRig.root.rotation.set(0, Math.PI, 0);
+        this.postura = 'de_pie';
+        this.crouchWeight = 0;
+        this.proneWeight = 0;
+        this.lowCeilingSquish = 0;
+        // Start from Shot 7's exact 3P chase framing and glide into 1P over 0.3 s if 1P is chosen
+        this.viewBlend = 0;
+        this.setPlayerFirstPersonVisibility(false);
+        this.fpHandRig.root.visible = false;
         this.cameraYaw = 0;
         this.cameraPitch = 0.24;
+        this.currentAimTwistYaw = 0;
+        this.currentAimPitch = 0.24;
         this.flashlightOn = true;
         this.flashlightFocused = false;
         this.computeChaseCamera(
@@ -2086,7 +2257,8 @@ export class GameEngine {
           this.cameraYaw,
           this.cameraPitch,
           this.playerRig.height,
-          false,
+          0,
+          0,
           false,
           this.cameraCurrentPos,
           this.cameraLookAtCurrent,
@@ -2113,18 +2285,56 @@ export class GameEngine {
     // --- Level 2: Inverted Forest Playable Update ---
     const input = this.collectInput();
 
-    // 1. Camera yaw / pitch updates
-    this.cameraYaw -= input.lookDeltaX;
-    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + input.lookDeltaY, -0.05, 0.62);
+    // 1. View mode toggle (V / touch button) & smooth 0.3 s 3P <-> 1P blend
+    if (input.viewTogglePressed) {
+      const nextView =
+        this.settings.cameraView === 'first_person' ? 'third_person' : 'first_person';
+      this.settings = saveSettings({ cameraView: nextView }, this.settings);
+      this.emitHud();
+    }
 
-    // 2. Flashlight toggle & battery drain
+    const targetViewBlend = this.settings.cameraView === 'first_person' ? 1 : 0;
+    const viewStep = this.reducedMotion ? 1 : dt / CAMERA_BALANCE.viewTransitionDuration;
+    if (this.viewBlend < targetViewBlend) {
+      this.viewBlend = Math.min(targetViewBlend, this.viewBlend + viewStep);
+    } else if (this.viewBlend > targetViewBlend) {
+      this.viewBlend = Math.max(targetViewBlend, this.viewBlend - viewStep);
+    }
+    const easedViewBlend = easeInOutCubic(this.viewBlend);
+    const inFirstPerson = this.viewBlend > 0.52;
+
+    // Camera yaw / pitch updates (pitch range glides smoothly between 3P and 1P limits)
+    const pitchMin = THREE.MathUtils.lerp(
+      CAMERA_BALANCE.thirdPersonPitchMin,
+      CAMERA_BALANCE.firstPersonPitchMin,
+      easedViewBlend,
+    );
+    const pitchMax = THREE.MathUtils.lerp(
+      CAMERA_BALANCE.thirdPersonPitchMax,
+      CAMERA_BALANCE.firstPersonPitchMax,
+      easedViewBlend,
+    );
+    this.cameraYaw -= input.lookDeltaX;
+    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + input.lookDeltaY, pitchMin, pitchMax);
+
+    // 2. Flashlight toggle, posture toggles & battery drain
     if (input.flashlightTogglePressed) {
       this.flashlightOn = !this.flashlightOn;
       this.audio.playFlashlightClick(this.flashlightOn);
     }
 
     if (input.crouchTogglePressed) {
-      this.isCrouching = !this.isCrouching;
+      const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
+      if (this.puedeCambiarA(targetPostura)) {
+        this.postura = targetPostura;
+      }
+    }
+
+    if (input.proneTogglePressed) {
+      const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
+      if (this.puedeCambiarA(targetPostura)) {
+        this.postura = targetPostura;
+      }
     }
 
     const wantFocus = input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
@@ -2149,13 +2359,8 @@ export class GameEngine {
     }
 
     const lightActive = this.flashlightOn && this.battery > 0.5;
-    const shouldCastShadow = !lightActive;
-    if (shouldCastShadow !== this.playerCastsShadow) {
-      this.playerCastsShadow = shouldCastShadow;
-      setCharacterRigCastShadow(this.playerRig, shouldCastShadow);
-    }
 
-    // 3. Player movement, crouch, stamina & flashlight-aligned body orientation
+    // 3. Player movement, postures, stamina & body orientation
     this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
     this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
     this._moveVec
@@ -2169,14 +2374,19 @@ export class GameEngine {
     const wantsSprint = input.sprint && isMoving && !this.flashlightFocused;
     let isSprinting = false;
     if (wantsSprint && !this.exhausted && this.stamina > 0) {
-      this.isCrouching = false;
-      isSprinting = true;
-      this.stamina = Math.max(0, this.stamina - PLAYER_BALANCE.staminaDrainPerSec * dt);
-      if (this.stamina <= 0) {
-        this.exhausted = true;
-        this.agitatedBreathTimer = 0;
+      if (this.postura !== 'de_pie' && this.puedeCambiarA('de_pie')) {
+        this.postura = 'de_pie';
       }
-    } else {
+      if (this.postura === 'de_pie') {
+        isSprinting = true;
+        this.stamina = Math.max(0, this.stamina - PLAYER_BALANCE.staminaDrainPerSec * dt);
+        if (this.stamina <= 0) {
+          this.exhausted = true;
+          this.agitatedBreathTimer = 0;
+        }
+      }
+    }
+    if (!isSprinting) {
       const regenRate = isMoving
         ? PLAYER_BALANCE.staminaRegenWalkPerSec
         : PLAYER_BALANCE.staminaRegenIdlePerSec;
@@ -2194,17 +2404,63 @@ export class GameEngine {
       }
     }
 
+    // Smooth 0.25 s posture transition weights
+    const postureStep = this.reducedMotion ? 1 : dt / PLAYER_BALANCE.postureTransitionDuration;
+    const targetCrouch = this.postura === 'agachado' ? 1 : 0;
+    const targetProne = this.postura === 'acostado' ? 1 : 0;
+    if (this.crouchWeight < targetCrouch) {
+      this.crouchWeight = Math.min(targetCrouch, this.crouchWeight + postureStep);
+    } else if (this.crouchWeight > targetCrouch) {
+      this.crouchWeight = Math.max(targetCrouch, this.crouchWeight - postureStep);
+    }
+    if (this.proneWeight < targetProne) {
+      this.proneWeight = Math.min(targetProne, this.proneWeight + postureStep);
+    } else if (this.proneWeight > targetProne) {
+      this.proneWeight = Math.max(targetProne, this.proneWeight - postureStep);
+    }
+
+    // Prone hides & disables the improvised bat (flashlight remains usable)
+    if (this.playerRig.batMesh) {
+      this.playerRig.batMesh.visible = this.hasBat && this.postura !== 'acostado';
+    }
+    if (this.postura === 'acostado' && this.batSwingTimer > 0) {
+      this.batSwingTimer = 0;
+      this.batHitEvaluated = true;
+    }
+
     const aimYaw = normalizeAngle(this.cameraYaw + Math.PI);
+
+    // Trigger bat melee swing (disabled while prone)
+    this.batCooldown = Math.max(0, this.batCooldown - dt);
+    if (
+      input.attackPressed &&
+      this.hasBat &&
+      this.postura !== 'acostado' &&
+      this.batCooldown <= 0
+    ) {
+      this.batCooldown = this.batMaxCooldown;
+      this.batSwingTimer = BAT_BALANCE.swingDuration;
+      this.batHitEvaluated = false;
+      this.batSwingForward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)).normalize();
+      this.playerYaw = aimYaw;
+      this.audio.playBatSwing(false);
+    }
+
+    // In 3P: only focused beam or active bat swing locks body facing to camera (cat faces movement otherwise).
+    // In 1P: body aligns with look direction so the player's ground shadow matches their view.
+    const isCombatAiming = this.flashlightFocused || this.batSwingTimer > 0;
+    const lockBodyToCamera = isCombatAiming || inFirstPerson;
     let walkBackward = false;
-    let aimTwistYaw = 0;
 
     if (isMoving) {
       this._moveVec.normalize();
       const baseSpeed = isSprinting
         ? PLAYER_BALANCE.sprintSpeed
-        : this.isCrouching
-          ? PLAYER_BALANCE.crouchSpeed
-          : PLAYER_BALANCE.walkSpeed;
+        : this.postura === 'acostado'
+          ? PLAYER_BALANCE.proneSpeed
+          : this.postura === 'agachado'
+            ? PLAYER_BALANCE.crouchSpeed
+            : PLAYER_BALANCE.walkSpeed;
       const moveSpeed = this.flashlightFocused
         ? baseSpeed * PLAYER_BALANCE.focusSpeedMultiplier
         : baseSpeed;
@@ -2222,33 +2478,50 @@ export class GameEngine {
       const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
       let desiredYaw = moveYaw;
 
-      if (lightActive) {
-        const diffFromMove = normalizeAngle(aimYaw - moveYaw);
-        if (this.flashlightFocused || Math.abs(diffFromMove) > MAX_FLASHLIGHT_TWIST_RAD) {
-          // Aim diverges > 70 deg: face the aim direction and backpedal if walking opposite
-          desiredYaw = aimYaw;
-          const forwardDot =
-            this._moveVec.x * this._forward.x + this._moveVec.z * this._forward.z;
-          walkBackward = forwardDot < -0.15;
-        }
+      if (lockBodyToCamera) {
+        desiredYaw = aimYaw;
+        const forwardDot =
+          this._moveVec.x * this._forward.x + this._moveVec.z * this._forward.z;
+        walkBackward = forwardDot < -0.15;
       }
 
       const diff = normalizeAngle(desiredYaw - this.playerYaw);
-      this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * 12));
-    } else if (lightActive) {
+      const turnRate = lockBodyToCamera ? 14 : 12;
+      this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * turnRate));
+    } else if (lockBodyToCamera) {
       const idleDiff = normalizeAngle(aimYaw - this.playerYaw);
-      if (this.flashlightFocused || Math.abs(idleDiff) > MAX_FLASHLIGHT_TWIST_RAD) {
-        this.playerYaw = normalizeAngle(this.playerYaw + idleDiff * Math.min(1, dt * 12));
+      this.playerYaw = normalizeAngle(this.playerYaw + idleDiff * Math.min(1, dt * 12));
+    }
+
+    // Upper-body / flashlight twist in 3P: tracks camera up to 70 deg, then smoothly returns to cat's front
+    let targetTwist = 0;
+    let targetAimPitch = 0.14;
+    if (lightActive && !inFirstPerson) {
+      const rawDiff = normalizeAngle(aimYaw - this.playerYaw);
+      const absDiff = Math.abs(rawDiff);
+      if (isCombatAiming) {
+        targetTwist = THREE.MathUtils.clamp(rawDiff, -MAX_FLASHLIGHT_TWIST_RAD, MAX_FLASHLIGHT_TWIST_RAD);
+        targetAimPitch = this.cameraPitch;
+      } else if (absDiff <= MAX_FLASHLIGHT_TWIST_RAD) {
+        targetTwist = rawDiff;
+        targetAimPitch = this.cameraPitch;
+      } else {
+        // Continuous smoothstep falloff (70 deg -> 125 deg) so crossing 70 deg or 180 deg never jumps
+        const falloffEnd = THREE.MathUtils.degToRad(125);
+        const u = THREE.MathUtils.clamp(
+          (absDiff - MAX_FLASHLIGHT_TWIST_RAD) / (falloffEnd - MAX_FLASHLIGHT_TWIST_RAD),
+          0,
+          1,
+        );
+        const smoothFade = 1 - u * u * (3 - 2 * u);
+        targetTwist = Math.sign(rawDiff) * MAX_FLASHLIGHT_TWIST_RAD * smoothFade;
+        targetAimPitch = THREE.MathUtils.lerp(0.14, this.cameraPitch, smoothFade);
       }
     }
 
-    if (lightActive) {
-      aimTwistYaw = THREE.MathUtils.clamp(
-        normalizeAngle(aimYaw - this.playerYaw),
-        -MAX_FLASHLIGHT_TWIST_RAD,
-        MAX_FLASHLIGHT_TWIST_RAD,
-      );
-    }
+    const twistSmooth = 1 - Math.exp(-10 * dt);
+    this.currentAimTwistYaw += (targetTwist - this.currentAimTwistYaw) * twistSmooth;
+    this.currentAimPitch += (targetAimPitch - this.currentAimPitch) * twistSmooth;
 
     this.playerPos.y = forestGroundHeightAt(this.playerPos.x, this.playerPos.z);
     this.playerRig.root.position.copy(this.playerPos);
@@ -2266,25 +2539,15 @@ export class GameEngine {
       }
     }
 
-    // 4. Bat melee swing trigger (before cat rig animation so leftArm override stays clean)
-    this.batCooldown = Math.max(0, this.batCooldown - dt);
-    if (input.attackPressed && this.hasBat && this.batCooldown <= 0) {
-      this.batCooldown = this.batMaxCooldown;
-      this.batSwingTimer = BAT_BALANCE.swingDuration;
-      this.batHitEvaluated = false;
-      this.batSwingForward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)).normalize();
-      this.playerYaw = aimYaw;
-      this.playerRig.root.rotation.y = this.playerYaw;
-      this.audio.playBatSwing(false);
-    }
-
-    // Feline procedural animation (with torso/head/arm flashlight twist up to 70 deg)
+    // Feline procedural animation (stand, crouch, prone crawl + optional low-ceiling squish)
     const animSpeed = isMoving
       ? isSprinting
         ? 12.2
-        : this.isCrouching
-          ? 5.6
-          : 8.5
+        : this.postura === 'acostado'
+          ? 4.1
+          : this.postura === 'agachado'
+            ? 5.6
+            : 8.5
       : 2.0;
     this.playerAnimPhase += dt * animSpeed;
 
@@ -2293,7 +2556,14 @@ export class GameEngine {
       const currentStride = Math.floor(this.playerAnimPhase / Math.PI);
       if (currentStride !== this.lastFootstepStep) {
         this.lastFootstepStep = currentStride;
-        this.audio.playCatFootstep(isSprinting ? 'sprint' : this.isCrouching ? 'crouch' : 'walk');
+        const pace = isSprinting
+          ? 'sprint'
+          : this.postura === 'acostado'
+            ? 'prone'
+            : this.postura === 'agachado'
+              ? 'crouch'
+              : 'walk';
+        this.audio.playCatFootstep(pace);
       }
     } else {
       this.lastFootstepStep = Math.floor(this.playerAnimPhase / Math.PI);
@@ -2305,22 +2575,27 @@ export class GameEngine {
       animPhase: this.playerAnimPhase,
       moveMag,
       isSprinting,
-      isCrouching: this.isCrouching,
+      postura: this.postura,
+      crouchWeight: this.crouchWeight,
+      proneWeight: this.proneWeight,
+      aplastado: this.lowCeilingSquish,
       dangerLevel: this.dangerLevel,
       holdingFlashlight: true,
       flashlightOn: lightActive,
       flashlightFocused: this.flashlightFocused,
-      aimTwistYaw,
-      aimPitch: this.cameraPitch,
+      aimTwistYaw: this.currentAimTwistYaw,
+      aimPitch: this.currentAimPitch,
       walkBackward,
       lookTargetWorld: lightActive ? null : nearestThreatPos,
       skipLeftArm: this.batSwingTimer > 0,
     });
 
     // Bat melee swing animation (relative to rest.leftArm) & hit evaluation at midpoint
+    let batSwingProgress = 0;
     if (this.batSwingTimer > 0) {
       this.batSwingTimer = Math.max(0, this.batSwingTimer - dt);
       const swingP = 1 - this.batSwingTimer / BAT_BALANCE.swingDuration;
+      batSwingProgress = swingP;
       const restLeftArm = this.playerRig.rest.leftArm.rotation;
       this.playerRig.leftArm.rotation.x = restLeftArm.x - 1.55 + Math.sin(swingP * Math.PI) * 2.1;
       this.playerRig.leftArm.rotation.z = restLeftArm.z + 0.45 - swingP * 0.85;
@@ -2401,86 +2676,32 @@ export class GameEngine {
       }
     }
 
-    // 5. Update Flashlight SpotLight & volumetric beam cone directly from flashlightTip world position
-    const flIntensity = !this.flashlightOn
-      ? 0
-      : this.battery <= 0.5
-        ? 3.2
-        : this.flashlightFocused
-          ? 52
-          : 22;
-    const flAngle = this.flashlightFocused ? Math.PI / 9.2 : Math.PI / 5.1;
-    const flDist = this.flashlightFocused ? 38 : 26;
-
-    const lowBatFlicker =
-      this.battery < FLASHLIGHT_BALANCE.lowBatteryFlickerThreshold &&
-      this.flashlightOn &&
-      Math.sin(this.elapsed * 34) > 0.72
-        ? 0.35
-        : 1.0;
-    this.flashlight.intensity = flIntensity * lowBatFlicker;
-    this.flashlight.angle = flAngle;
-    this.flashlight.distance = flDist;
-    this.flashlight.color.setHex(this.flashlightFocused ? 0xf0f9ff : 0xdbeafe);
-
+    // 5. Camera update (3P chase camera + 1P eye camera blended smoothly over 0.3 s)
     const catH = this.playerRig.height;
-    const crouchDrop = this.isCrouching ? catH * CAMERA_BALANCE.crouchDropRatio : 0;
+    const postureDrop =
+      catH *
+      (CAMERA_BALANCE.crouchDropRatio * this.crouchWeight +
+        CAMERA_BALANCE.proneDropRatio * this.proneWeight);
 
-    this.playerRig.root.updateMatrixWorld(true);
-    if (this.playerRig.flashlightTip) {
-      this.playerRig.flashlightTip.getWorldPosition(this._lightOrigin);
-    } else {
-      this._lightOrigin.set(
-        this.playerPos.x + Math.sin(this.playerYaw) * 0.35,
-        this.playerPos.y + catH * 0.65 - crouchDrop * 0.6,
-        this.playerPos.z + Math.cos(this.playerYaw) * 0.35,
-      );
-    }
-
-    this._lightDir
-      .set(-Math.sin(this.cameraYaw), -Math.sin(this.cameraPitch) * 0.42 - 0.04, -Math.cos(this.cameraYaw))
-      .normalize();
-
-    this.flashlight.position.copy(this._lightOrigin);
-    this.flashlightTarget.position.copy(this._lightOrigin).addScaledVector(this._lightDir, 12);
-
-    this.flashlightBeamCone.visible = this.flashlightOn && flIntensity > 1;
-    if (this.flashlightBeamCone.visible) {
-      this.flashlightBeamCone.position.copy(this._lightOrigin);
-      this.flashlightBeamCone.lookAt(this.flashlightTarget.position);
-      const coneScale = this.flashlightFocused ? 0.65 : 1.05;
-      this.flashlightBeamCone.scale.set(coneScale, coneScale, this.flashlightFocused ? 1.35 : 0.95);
-      setBeamMaterialOpacity(
-        this.flashlightBeamCone.material,
-        (this.flashlightFocused ? 0.24 : 0.115) * lowBatFlicker,
-      );
-    }
-    if (this.playerRig.flashlightLensMat) {
-      this.playerRig.flashlightLensMat.emissiveIntensity = this.flashlightOn
-        ? this.flashlightFocused
-          ? 4.0
-          : 2.0
-        : 0.05;
-    }
-
-    // 6. Keep directional moonlight shadow frustum centered near player
-    this.moonLight.position.set(this.playerPos.x + 14, this.playerPos.y + 24, this.playerPos.z + 10);
-    this.moonLight.target.position.copy(this.playerPos);
-
-    // 7. Smooth exponential third-person chase camera with obstacle pull-in, cat near-fade, damage shake & sprint bob
+    // 5a. Third-person chase camera with obstacle pull-in
+    const tpPitch = THREE.MathUtils.clamp(
+      this.cameraPitch,
+      CAMERA_BALANCE.thirdPersonPitchMin,
+      CAMERA_BALANCE.thirdPersonPitchMax,
+    );
     this.computeChaseCamera(
       this.playerPos,
       this.cameraYaw,
-      this.cameraPitch,
+      tpPitch,
       catH,
-      this.isCrouching,
+      this.crouchWeight,
+      this.proneWeight,
       this.flashlightFocused,
       this._camDesiredPos,
       this._camDesiredLook,
     );
 
-    // Pull chase camera safely inside trees, rocks & shelter without popping
-    const pivotY = catH * 0.72 - crouchDrop * 0.5;
+    const pivotY = catH * 0.72 - postureDrop * 0.5;
     this._camPivot.set(this.playerPos.x, this.playerPos.y + pivotY, this.playerPos.z);
     const targetObsFactor = resolveCameraObstacleFactor(
       this._camPivot.x,
@@ -2505,37 +2726,238 @@ export class GameEngine {
     this.cameraCurrentPos.lerp(this._camDesiredPos, dampFactor);
     this.cameraLookAtCurrent.lerp(this._camDesiredLook, dampFactor);
 
-    // Smoothly fade the player cat if obstacle avoidance pushes the camera very close
-    const camToCatDist = this.cameraCurrentPos.distanceTo(this._camPivot);
-    const fadeOpacity =
-      camToCatDist < 1.35
-        ? THREE.MathUtils.clamp((camToCatDist - 0.45) / (1.35 - 0.45), 0.18, 1.0)
-        : 1.0;
-    this.setPlayerNearFade(fadeOpacity);
+    // 5b. First-person eye camera
+    this.computeFirstPersonCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.crouchWeight,
+      this.proneWeight,
+      this._fpPos,
+      this._fpLook,
+      this._fpForward,
+    );
 
-    // Apply brief damage shake and very subtle sprint camera bob (respects option & reduced-motion)
+    // 5c. Blend 3P <-> 1P position, look target, FOV (62 -> 75) & near plane (0.1 -> 0.05)
+    this._camBlendedPos.lerpVectors(this.cameraCurrentPos, this._fpPos, easedViewBlend);
+    this._camBlendedLook.lerpVectors(this.cameraLookAtCurrent, this._fpLook, easedViewBlend);
+    this.setCameraProjection(
+      THREE.MathUtils.lerp(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.firstPersonFov, easedViewBlend),
+      THREE.MathUtils.lerp(CAMERA_BALANCE.thirdPersonNear, CAMERA_BALANCE.firstPersonNear, easedViewBlend),
+    );
+
+    // Hide player body/head in 1P via layer 1 while keeping moonlight shadow on the ground!
+    this.setPlayerFirstPersonVisibility(inFirstPerson);
+    const shouldCastShadow = inFirstPerson ? true : !lightActive;
+    if (shouldCastShadow !== this.playerCastsShadow) {
+      this.playerCastsShadow = shouldCastShadow;
+      setCharacterRigCastShadow(this.playerRig, shouldCastShadow);
+    }
+
+    // In 3P, smoothly fade cat if obstacle avoidance pushes camera very close; in 1P keep materials crisp
+    if (inFirstPerson) {
+      this.setPlayerNearFade(1.0);
+    } else {
+      const camToCatDist = this.cameraCurrentPos.distanceTo(this._camPivot);
+      const fadeOpacity =
+        camToCatDist < 1.35
+          ? THREE.MathUtils.clamp((camToCatDist - 0.45) / (1.35 - 0.45), 0.18, 1.0)
+          : 1.0;
+      this.setPlayerNearFade(fadeOpacity);
+    }
+
+    // Apply brief damage shake and subtle stride bob (respects option & prefers-reduced-motion)
     let offsetX = 0;
     let offsetY = 0;
     const allowMotion = this.cameraShakeEnabled && !this.reducedMotion;
     if (this.damageShakeTimer > 0) {
       this.damageShakeTimer = Math.max(0, this.damageShakeTimer - dt);
       if (allowMotion) {
-        const strength = (this.damageShakeTimer / 0.36) * 0.13;
+        const strength = (this.damageShakeTimer / 0.36) * (inFirstPerson ? 0.075 : 0.13);
         offsetX += Math.sin(this.elapsed * 58) * strength;
         offsetY += Math.cos(this.elapsed * 67) * strength * 0.85;
       }
     }
-    if (allowMotion && isSprinting && isMoving) {
-      offsetY += Math.sin(this.playerAnimPhase * 2.0) * 0.032;
-      offsetX += Math.cos(this.playerAnimPhase) * 0.016;
+    if (allowMotion && isMoving) {
+      if (inFirstPerson) {
+        const fpBobAmp = isSprinting
+          ? 0.028
+          : this.postura === 'acostado'
+            ? 0.008
+            : this.postura === 'agachado'
+              ? 0.012
+              : 0.016;
+        offsetY += Math.sin(this.playerAnimPhase * 2.0) * fpBobAmp * moveMag;
+        offsetX += Math.cos(this.playerAnimPhase) * fpBobAmp * 0.45 * moveMag;
+      } else if (isSprinting) {
+        offsetY += Math.sin(this.playerAnimPhase * 2.0) * 0.032;
+        offsetX += Math.cos(this.playerAnimPhase) * 0.016;
+      }
     }
 
     this.camera.position.set(
-      this.cameraCurrentPos.x + offsetX,
-      this.cameraCurrentPos.y + offsetY,
-      this.cameraCurrentPos.z,
+      this._camBlendedPos.x + offsetX,
+      this._camBlendedPos.y + offsetY,
+      this._camBlendedPos.z,
     );
-    this.camera.lookAt(this.cameraLookAtCurrent);
+    this.camera.lookAt(
+      this._camBlendedLook.x + offsetX * 0.35,
+      this._camBlendedLook.y + offsetY * 0.35,
+      this._camBlendedLook.z,
+    );
+    this.camera.updateMatrixWorld(true);
+
+    // 6. First-person cat paw + flashlight / bat viewmodel (zero sway under prefers-reduced-motion)
+    const showFpHand = this.viewBlend > 0.45;
+    this.fpHandRig.root.visible = showFpHand;
+    if (showFpHand) {
+      this.fpHandRig.root.position.copy(this.camera.position);
+      this.fpHandRig.root.quaternion.copy(this.camera.quaternion);
+
+      const fpEnterT = easeOutCubic(THREE.MathUtils.clamp((this.viewBlend - 0.45) / 0.55, 0, 1));
+      const enterDropY = (1 - fpEnterT) * -0.18;
+
+      const swayScale = this.reducedMotion ? 0 : 1;
+      const breathY = Math.sin(this.elapsed * 2.1) * 0.0045 * swayScale;
+      const breathX = Math.cos(this.elapsed * 1.35) * 0.0025 * swayScale;
+      const walkBobAmp = isMoving
+        ? (isSprinting ? 0.016 : this.postura === 'acostado' ? 0.006 : 0.01) * moveMag * swayScale
+        : 0;
+      const swayX = breathX + Math.cos(this.playerAnimPhase) * walkBobAmp;
+      const swayY = breathY + Math.abs(Math.sin(this.playerAnimPhase)) * walkBobAmp * 0.85;
+
+      const showingBatInFp =
+        this.hasBat &&
+        this.postura !== 'acostado' &&
+        (this.batSwingTimer > 0 || !this.flashlightOn);
+
+      this.fpHandRig.pawPivot.visible = !showingBatInFp;
+      this.fpHandRig.batPivot.visible = showingBatInFp;
+
+      // Subtle raise & center pull when focusing flashlight in 1P
+      const focusPull = this.flashlightFocused ? 1 : 0;
+      this.fpHandRig.pawPivot.position.set(
+        0.24 - focusPull * 0.035 + swayX,
+        -0.21 + focusPull * 0.02 + swayY + enterDropY,
+        -0.36 - focusPull * 0.03,
+      );
+      this.fpHandRig.pawPivot.rotation.set(
+        focusPull * 0.04 + swayY * 1.4,
+        -focusPull * 0.06 - swayX * 1.1,
+        swayX * 1.8,
+      );
+
+      // Bat viewmodel idle + decisive diagonal swing animation
+      const swingArc = this.batSwingTimer > 0 ? Math.sin(batSwingProgress * Math.PI) : 0;
+      this.fpHandRig.batPivot.position.set(
+        0.26 - swingArc * 0.28 + swayX,
+        -0.26 + swingArc * 0.09 + swayY + enterDropY,
+        -0.42 - swingArc * 0.14,
+      );
+      this.fpHandRig.batPivot.rotation.set(
+        -0.32 - swingArc * 1.18 + swayY * 1.2,
+        0.24 + swingArc * 1.25 - swayX * 1.1,
+        0.34 + swingArc * 0.78 + swayX * 1.4,
+      );
+
+      if (this.fpHandRig.flashlightLensMat) {
+        this.fpHandRig.flashlightLensMat.emissiveIntensity = this.flashlightOn
+          ? this.flashlightFocused
+            ? 3.2
+            : 1.7
+          : 0.05;
+      }
+
+      this.fpHandRig.root.updateMatrixWorld(true);
+    }
+
+    // 7. Update Flashlight SpotLight & volumetric beam cone
+    const flIntensity = !this.flashlightOn
+      ? 0
+      : this.battery <= 0.5
+        ? 3.2
+        : this.flashlightFocused
+          ? 52
+          : 22;
+    const flAngle = this.flashlightFocused ? Math.PI / 9.2 : Math.PI / 5.1;
+    const flDist = this.flashlightFocused ? 38 : 26;
+
+    const lowBatFlicker =
+      this.battery < FLASHLIGHT_BALANCE.lowBatteryFlickerThreshold &&
+      this.flashlightOn &&
+      Math.sin(this.elapsed * 34) > 0.72
+        ? 0.35
+        : 1.0;
+    this.flashlight.intensity = flIntensity * lowBatFlicker;
+    this.flashlight.angle = flAngle;
+    this.flashlight.distance = flDist;
+    this.flashlight.color.setHex(this.flashlightFocused ? 0xf0f9ff : 0xdbeafe);
+
+    if (inFirstPerson && this.fpHandRig.flashlightTip) {
+      // First person: light originates at the FP cat paw's flashlight tip and aims at exact screen center
+      this.fpHandRig.flashlightTip.getWorldPosition(this._lightOrigin);
+      this._fpScreenTarget.copy(this.camera.position).addScaledVector(this._fpForward, 14);
+      this._lightDir.subVectors(this._fpScreenTarget, this._lightOrigin).normalize();
+    } else {
+      // Third person: light originates at the cat rig's flashlightTip along its real limb/body orientation
+      this.playerRig.root.updateMatrixWorld(true);
+      if (this.playerRig.flashlightTip) {
+        this.playerRig.flashlightTip.getWorldPosition(this._lightOrigin);
+      } else {
+        this._lightOrigin.set(
+          this.playerPos.x + Math.sin(this.playerYaw) * 0.35,
+          this.playerPos.y + catH * 0.65 - postureDrop * 0.6,
+          this.playerPos.z + Math.cos(this.playerYaw) * 0.35,
+        );
+      }
+
+      const bodyDeltaY = this.playerRig.body.rotation.y - this.playerRig.rest.body.rotation.y;
+      const armDeltaY = this.playerRig.rightArm.rotation.y - this.playerRig.rest.rightArm.rotation.y;
+      const actualFlashlightYaw = this.playerYaw + bodyDeltaY + armDeltaY;
+      this._lightDir
+        .set(
+          Math.sin(actualFlashlightYaw),
+          -Math.sin(this.currentAimPitch) * 0.42 - 0.04,
+          Math.cos(actualFlashlightYaw),
+        )
+        .normalize();
+    }
+
+    this.flashlight.position.copy(this._lightOrigin);
+    this.flashlightTarget.position.copy(this._lightOrigin).addScaledVector(this._lightDir, 12);
+
+    this.flashlightBeamCone.visible = this.flashlightOn && flIntensity > 1;
+    if (this.flashlightBeamCone.visible) {
+      this.flashlightBeamCone.position.copy(this._lightOrigin);
+      this.flashlightBeamCone.lookAt(this.flashlightTarget.position);
+      const coneScale = inFirstPerson
+        ? this.flashlightFocused
+          ? 0.46
+          : 0.72
+        : this.flashlightFocused
+          ? 0.65
+          : 1.05;
+      this.flashlightBeamCone.scale.set(coneScale, coneScale, this.flashlightFocused ? 1.35 : 0.95);
+      const baseOpacity = inFirstPerson
+        ? this.flashlightFocused
+          ? 0.165
+          : 0.08
+        : this.flashlightFocused
+          ? 0.24
+          : 0.115;
+      setBeamMaterialOpacity(this.flashlightBeamCone.material, baseOpacity * lowBatFlicker);
+    }
+    if (this.playerRig.flashlightLensMat) {
+      this.playerRig.flashlightLensMat.emissiveIntensity = this.flashlightOn
+        ? this.flashlightFocused
+          ? 4.0
+          : 2.0
+        : 0.05;
+    }
+
+    // Keep directional moonlight shadow frustum centered near player
+    this.moonLight.position.set(this.playerPos.x + 14, this.playerPos.y + 24, this.playerPos.z + 10);
+    this.moonLight.target.position.copy(this.playerPos);
 
     // 8. Pickups collection
     for (const p of this.level2Scene.pickups) {
@@ -2558,7 +2980,9 @@ export class GameEngine {
           );
         } else if (p.data.kind === 'bat') {
           this.hasBat = true;
-          if (this.playerRig.batMesh) this.playerRig.batMesh.visible = true;
+          if (this.playerRig.batMesh) {
+            this.playerRig.batMesh.visible = this.postura !== 'acostado';
+          }
           saveProgress({ hasBat: true });
           this.showSubtitle(
             {
@@ -2619,7 +3043,7 @@ export class GameEngine {
       flashlightFocused: this.flashlightFocused,
       isMoving,
       isSprinting,
-      isCrouching: this.isCrouching,
+      postura: this.postura,
     };
 
     let minEnemyDist = 999;
@@ -2875,7 +3299,8 @@ export class GameEngine {
       stamina: Math.round(this.stamina),
       maxStamina: this.maxStamina,
       exhausted: this.exhausted,
-      isCrouching: this.isCrouching,
+      postura: this.postura,
+      cameraView: this.settings.cameraView,
       battery: Math.round(this.battery),
       maxBattery: this.maxBattery,
       flashlightOn: this.flashlightOn,
@@ -3028,6 +3453,7 @@ export class GameEngine {
 
     this.audio.dispose();
     this.textures.dispose();
+    disposeFirstPersonHandRig(this.fpHandRig);
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

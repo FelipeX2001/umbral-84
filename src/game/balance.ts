@@ -18,8 +18,20 @@ export const PLAYER_BALANCE = {
   walkSpeed: 4.25,
   sprintSpeed: 6.1,
   crouchSpeed: 2.25,
+  proneSpeed: 1.1,
   focusSpeedMultiplier: 0.78,
   actorRadius: 0.42,
+  postureTransitionDuration: 0.25,
+  postureMaxHeight: {
+    de_pie: 1.4,
+    agachado: 0.8,
+    acostado: 0.33,
+  },
+  firstPersonEyeHeight: {
+    de_pie: 1.1,
+    agachado: 0.6,
+    acostado: 0.22,
+  },
   maxStamina: 100,
   staminaDrainPerSec: 28,
   staminaRegenWalkPerSec: 15,
@@ -66,13 +78,24 @@ export const MODEL_SCALES = {
 export const CAMERA_BALANCE = {
   distNormal: 4.15,
   distCrouch: 3.65,
+  distProne: 3.15,
   distFocus: 3.15,
   heightRatio: 1.25, // Multiplier over cat model height + pitch offset
   heightMin: 1.55,
   pitchHeightScale: 1.75,
   lookHeightRatio: 0.78, // Aim near cat head/shoulders
   crouchDropRatio: 0.28,
+  proneDropRatio: 0.54,
   shoulderOffset: 0.48,
+  thirdPersonFov: 62,
+  thirdPersonNear: 0.1,
+  thirdPersonPitchMin: -0.05,
+  thirdPersonPitchMax: 0.62,
+  firstPersonFov: 75,
+  firstPersonNear: 0.05,
+  firstPersonPitchMin: (-75 * Math.PI) / 180,
+  firstPersonPitchMax: (75 * Math.PI) / 180,
+  viewTransitionDuration: 0.3,
 } as const;
 
 export const PHANTOM_BALANCE = {
@@ -151,9 +174,11 @@ export const ENEMY_AI_BALANCE = {
   visionRangeFlashlightOn: 15.5,
   visionRangeDarkStanding: 6.8,
   visionRangeDarkCrouched: 3.1,
+  visionRangeDarkProne: 1.75,
   hearingRangeSprint: 14.0,
   hearingRangeWalk: 5.0,
   hearingRangeCrouchMove: 1.6,
+  hearingRangeProneMove: 0.85,
 } as const;
 
 export const ALLY_BALANCE = {

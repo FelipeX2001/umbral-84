@@ -566,7 +566,7 @@ export class Level2ForestScene {
     const capMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x22d3ee,
-      emissiveIntensity: 1.55,
+      emissiveIntensity: 2.55,
       roughness: 0.35,
       metalness: 0.05,
     });

@@ -12,7 +12,7 @@ import {
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
-import { GameHudState, GameSettings, QualityLevel } from '../game/types';
+import { CameraViewMode, GameHudState, GameSettings, QualityLevel } from '../game/types';
 
 interface GameModalsProps {
   hud: GameHudState;
@@ -41,6 +41,11 @@ const QUALITY_OPTIONS: { id: QualityLevel; label: string }[] = [
   { id: 'low', label: 'Baja' },
   { id: 'medium', label: 'Media' },
   { id: 'high', label: 'Alta' },
+];
+
+const VIEW_OPTIONS: { id: CameraViewMode; label: string }[] = [
+  { id: 'third_person', label: 'Tercera persona' },
+  { id: 'first_person', label: 'Primera persona' },
 ];
 
 const CHECKPOINT_LABELS: Record<string, string> = {
@@ -119,6 +124,35 @@ const OptionsDialog: React.FC<OptionsDialogProps> = ({
                     role="radio"
                     aria-checked={active}
                     onClick={() => onUpdateSettings({ quality: opt.id, qualityAuto: false })}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
+                        : 'bg-slate-900/80 border-slate-700/70 text-slate-300 hover:border-slate-500 hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Vista (Tercera persona / Primera persona) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">Vista</span>
+              <span className="text-[11px] text-slate-400">Tecla V</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Vista">
+              {VIEW_OPTIONS.map((opt) => {
+                const active = settings.cameraView === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ cameraView: opt.id })}
                     className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors ${
                       active
                         ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
@@ -618,8 +652,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <dd className="text-slate-100 font-medium text-right">WASD</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
-                      <dt className="text-slate-400">Correr / Agacharse</dt>
-                      <dd className="text-slate-100 font-medium text-right">Shift / C</dd>
+                      <dt className="text-slate-400">Correr / Levantarse</dt>
+                      <dd className="text-slate-100 font-medium text-right">Shift</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Agacharse / Acostarse</dt>
+                      <dd className="text-slate-100 font-medium text-right">C / X</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Vista (3P / 1P)</dt>
+                      <dd className="text-slate-100 font-medium text-right">V</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
                       <dt className="text-slate-400">Mirar</dt>
@@ -660,22 +702,26 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
                       <dt className="text-slate-400">Correr</dt>
-                      <dd className="text-slate-100 font-medium text-right">Borde del joystick</dd>
+                      <dd className="text-slate-100 font-medium text-right">Borde o botón Correr</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
                       <dt className="text-slate-400">Girar cámara</dt>
                       <dd className="text-slate-100 font-medium text-right">Arrastrar derecha</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
-                      <dt className="text-slate-400">Haz intenso</dt>
-                      <dd className="text-slate-100 font-medium text-right">Mantener botón Haz</dd>
+                      <dt className="text-slate-400">Postura</dt>
+                      <dd className="text-slate-100 font-medium text-right">Toque agacha · Mantener acuesta</dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
-                      <dt className="text-slate-400">Linterna / Agacharse</dt>
-                      <dd className="text-slate-100 font-medium text-right">Botones táctiles</dd>
+                      <dt className="text-slate-400">Vista (3P / 1P)</dt>
+                      <dd className="text-slate-100 font-medium text-right">Botón 3P / 1P</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-slate-800/70 pb-1.5">
+                      <dt className="text-slate-400">Haz intenso</dt>
+                      <dd className="text-slate-100 font-medium text-right">Mantener botón Aturdir</dd>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <dt className="text-slate-400">Bate / Distraer</dt>
+                      <dt className="text-slate-400">Linterna / Bate / Distraer</dt>
                       <dd className="text-slate-100 font-medium text-right">Botones táctiles</dd>
                     </div>
                   </dl>

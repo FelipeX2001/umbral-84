@@ -36,7 +36,8 @@ const INITIAL_HUD: GameHudState = {
   stamina: 100,
   maxStamina: 100,
   exhausted: false,
-  isCrouching: false,
+  postura: 'de_pie',
+  cameraView: 'third_person',
   battery: 100,
   maxBattery: 100,
   flashlightOn: true,
@@ -289,6 +290,8 @@ export default function App() {
           onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
           onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
           onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
+          onToggleProne={() => engineRef.current?.triggerToggleProne()}
+          onToggleView={() => engineRef.current?.triggerToggleView()}
           onBatAttack={() => engineRef.current?.triggerBatAttack()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
         />

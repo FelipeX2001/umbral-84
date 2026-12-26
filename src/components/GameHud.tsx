@@ -14,7 +14,49 @@ import {
   VolumeX,
   Wind,
 } from 'lucide-react';
-import { GameHudState } from '../game/types';
+import { GameHudState, Postura } from '../game/types';
+
+const POSTURE_LABELS: Record<Postura, string> = {
+  de_pie: 'De pie',
+  agachado: 'Agachado',
+  acostado: 'Acostado',
+};
+
+const PostureSilhouetteIcon: React.FC<{ postura: Postura; className?: string }> = ({
+  postura,
+  className = 'w-4 h-4',
+}) => {
+  if (postura === 'agachado') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <circle cx="14.5" cy="7.5" r="2.2" />
+        <path d="M13 10.5 L9.5 13.5 L12.5 16.5 L11.5 20.5" />
+        <path d="M9.5 13.5 L7.5 18.5" />
+        <path d="M13 11.5 L17 13" />
+      </svg>
+    );
+  }
+  if (postura === 'acostado') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <circle cx="18.5" cy="14.5" r="2.1" />
+        <path d="M16 16 L8.5 16.5 L3.5 18" />
+        <path d="M15.5 16.2 L17.5 19" />
+        <path d="M8.5 16.5 L5.5 19" />
+        <line x1="2.5" y1="20.5" x2="21.5" y2="20.5" strokeOpacity="0.45" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="12" cy="5.2" r="2.2" />
+      <path d="M12 8.2 V14.2" />
+      <path d="M8.8 11.2 L12 9.8 L15.2 11.2" />
+      <path d="M12 14.2 L9.5 20.5" />
+      <path d="M12 14.2 L14.5 20.5" />
+    </svg>
+  );
+};
 
 interface GameHudProps {
   hud: GameHudState;
@@ -157,21 +199,39 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Stamina / Crouch */}
+          {/* Stamina / Posture */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <Wind
               className={`w-4 h-4 shrink-0 ${
                 hud.exhausted
                   ? 'text-red-400'
-                  : hud.isCrouching
-                    ? 'text-emerald-300'
-                    : 'text-slate-300'
+                  : hud.postura === 'acostado'
+                    ? 'text-teal-300'
+                    : hud.postura === 'agachado'
+                      ? 'text-emerald-300'
+                      : 'text-slate-300'
               }`}
             />
             <div className="w-16 sm:w-24">
               <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
-                <span className={hud.exhausted ? 'text-red-300' : hud.isCrouching ? 'text-emerald-300' : ''}>
-                  {hud.exhausted ? 'Sin aliento' : hud.isCrouching ? 'Sigilo' : 'Energía'}
+                <span
+                  className={
+                    hud.exhausted
+                      ? 'text-red-300'
+                      : hud.postura === 'acostado'
+                        ? 'text-teal-300'
+                        : hud.postura === 'agachado'
+                          ? 'text-emerald-300'
+                          : ''
+                  }
+                >
+                  {hud.exhausted
+                    ? 'Sin aliento'
+                    : hud.postura === 'acostado'
+                      ? 'Acostado'
+                      : hud.postura === 'agachado'
+                        ? 'Sigilo'
+                        : 'Energía'}
                 </span>
                 <span className="font-mono-tabular">{hud.stamina}%</span>
               </div>
@@ -188,6 +248,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 />
               </div>
             </div>
+          </div>
+
+          {/* Current Posture Icon */}
+          <div
+            className={`h-8 px-2 rounded-md border flex items-center gap-1.5 shrink-0 transition-colors ${
+              hud.postura === 'acostado'
+                ? 'bg-teal-950/75 border-teal-400/60 text-teal-200'
+                : hud.postura === 'agachado'
+                  ? 'bg-emerald-950/75 border-emerald-400/60 text-emerald-200'
+                  : 'bg-slate-900/75 border-slate-700/70 text-slate-300'
+            }`}
+            title={`Postura: ${POSTURE_LABELS[hud.postura]}`}
+            aria-label={`Postura actual: ${POSTURE_LABELS[hud.postura]}`}
+          >
+            <PostureSilhouetteIcon postura={hud.postura} className="w-4 h-4 shrink-0" />
+            <span className="hidden lg:inline text-[11px] font-medium whitespace-nowrap">
+              {POSTURE_LABELS[hud.postura]}
+            </span>
           </div>
 
           {/* Battery */}
@@ -321,9 +399,19 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <strong className="text-slate-100">Shift</strong> Correr
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className={`whitespace-nowrap ${hud.isCrouching ? 'text-emerald-300' : ''}`}>
-                <strong className={hud.isCrouching ? 'text-emerald-200' : 'text-slate-100'}>C</strong>{' '}
-                {hud.isCrouching ? 'Sigilo' : 'Agacharse'}
+              <span className={`whitespace-nowrap ${hud.postura === 'agachado' ? 'text-emerald-300' : ''}`}>
+                <strong className={hud.postura === 'agachado' ? 'text-emerald-200' : 'text-slate-100'}>C</strong>{' '}
+                Agacharse
+              </span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className={`whitespace-nowrap ${hud.postura === 'acostado' ? 'text-teal-300' : ''}`}>
+                <strong className={hud.postura === 'acostado' ? 'text-teal-200' : 'text-slate-100'}>X</strong>{' '}
+                Acostarse
+              </span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-100">V</strong>{' '}
+                {hud.cameraView === 'first_person' ? '1P' : '3P'}
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="whitespace-nowrap">
@@ -335,7 +423,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <Flashlight className="w-3.5 h-3.5 inline -mt-0.5 text-sky-400" />{' '}
                 {hud.flashlightOn ? 'Encendida' : 'Apagada'}
               </span>
-              {hud.hasBat && (
+              {hud.hasBat && hud.postura !== 'acostado' && (
                 <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="whitespace-nowrap text-amber-200">

@@ -672,13 +672,13 @@ export class RetroSynthAudio {
   }
 
   /**
-   * Procedural soft padded cat footsteps scaled by gait (crouch = nearly inaudible, walk = soft, sprint = brisk).
+   * Procedural soft padded cat footsteps scaled by gait (prone = faint crawl, crouch = nearly inaudible, walk = soft, sprint = brisk).
    */
-  public playCatFootstep(pace: 'crouch' | 'walk' | 'sprint'): void {
+  public playCatFootstep(pace: 'prone' | 'crouch' | 'walk' | 'sprint'): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime;
-    const peak = pace === 'crouch' ? 0.02 : pace === 'walk' ? 0.072 : 0.135;
-    const cutoff = pace === 'crouch' ? 320 : pace === 'walk' ? 580 : 920;
+    const peak = pace === 'prone' ? 0.011 : pace === 'crouch' ? 0.02 : pace === 'walk' ? 0.072 : 0.135;
+    const cutoff = pace === 'prone' ? 240 : pace === 'crouch' ? 320 : pace === 'walk' ? 580 : 920;
     const dur = pace === 'sprint' ? 0.065 : 0.085;
 
     // Soft leaf/soil rustle
@@ -699,8 +699,8 @@ export class RetroSynthAudio {
     gain.connect(this.sfxGain);
     noise.start(now, Math.random() * 1.4, dur + 0.02);
 
-    // Subtle padded paw thump (skip when crouching for near-silence)
-    if (pace !== 'crouch') {
+    // Subtle padded paw thump (skip when crouching or prone for near-silence)
+    if (pace !== 'crouch' && pace !== 'prone') {
       const pad = this.ctx.createOscillator();
       const padGain = this.ctx.createGain();
       pad.type = 'sine';

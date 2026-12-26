@@ -11,6 +11,10 @@ export type GameScreen =
 
 export type LevelId = 'level1_pool' | 'level2_forest' | 'level3_town' | 'level4_lab';
 
+export type Postura = 'de_pie' | 'agachado' | 'acostado';
+
+export type CameraViewMode = 'third_person' | 'first_person';
+
 export type EnemyArchetype = 'slow_heavy' | 'fast_weak' | 'phantom' | 'boss_portal';
 
 export type EnemyAIState =
@@ -86,6 +90,7 @@ export interface GameSettings {
   sfxVolume: number; // 0 to 1
   cameraSensitivity: number; // 0.5 to 2.0
   cameraShake: boolean;
+  cameraView: CameraViewMode;
 }
 
 export interface GameHudState {
@@ -102,7 +107,8 @@ export interface GameHudState {
   stamina: number;
   maxStamina: number;
   exhausted: boolean;
-  isCrouching: boolean;
+  postura: Postura;
+  cameraView: CameraViewMode;
   battery: number;
   maxBattery: number;
   flashlightOn: boolean;
@@ -144,6 +150,8 @@ export interface InputState {
   moveY: number; // -1 backward .. +1 forward
   sprint: boolean;
   crouchTogglePressed: boolean;
+  proneTogglePressed: boolean;
+  viewTogglePressed: boolean;
   lookDeltaX: number;
   lookDeltaY: number;
   flashlightTogglePressed: boolean;

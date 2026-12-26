@@ -14,7 +14,7 @@ import {
   hasLineOfSight,
   resolveForestMovement,
 } from '../levels/terrain';
-import { EnemyAIState, EnemyArchetype, EnemySpawnConfig, Vec2 } from '../types';
+import { EnemyAIState, EnemyArchetype, EnemySpawnConfig, Postura, Vec2 } from '../types';
 
 export interface PlayerPerceptionInput {
   playerPos: THREE.Vector3;
@@ -22,7 +22,7 @@ export interface PlayerPerceptionInput {
   flashlightFocused: boolean;
   isMoving: boolean;
   isSprinting: boolean;
-  isCrouching: boolean;
+  postura: Postura;
 }
 
 export interface EnemyUpdateResult {
@@ -252,7 +252,9 @@ export class EnemyAgent {
       visionRange = ENEMY_AI_BALANCE.visionRangeFlashlightFocused;
     } else if (perception.flashlightOn) {
       visionRange = ENEMY_AI_BALANCE.visionRangeFlashlightOn;
-    } else if (perception.isCrouching) {
+    } else if (perception.postura === 'acostado') {
+      visionRange = ENEMY_AI_BALANCE.visionRangeDarkProne;
+    } else if (perception.postura === 'agachado') {
       visionRange = ENEMY_AI_BALANCE.visionRangeDarkCrouched;
     }
 
@@ -274,14 +276,16 @@ export class EnemyAgent {
       }
     }
 
-    // 2. Hearing check (sprinting carries far; crouched movement is nearly silent)
+    // 2. Hearing check (sprinting carries far; prone crawl is quietest)
     let heard = false;
     if (perception.isMoving) {
       const hearingRange = perception.isSprinting
         ? ENEMY_AI_BALANCE.hearingRangeSprint
-        : perception.isCrouching
-          ? ENEMY_AI_BALANCE.hearingRangeCrouchMove
-          : ENEMY_AI_BALANCE.hearingRangeWalk;
+        : perception.postura === 'acostado'
+          ? ENEMY_AI_BALANCE.hearingRangeProneMove
+          : perception.postura === 'agachado'
+            ? ENEMY_AI_BALANCE.hearingRangeCrouchMove
+            : ENEMY_AI_BALANCE.hearingRangeWalk;
       if (dist <= hearingRange) {
         heard = true;
       }

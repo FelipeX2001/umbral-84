@@ -205,8 +205,8 @@ export function createPortalModel(): PortalRig {
     new THREE.TorusGeometry(1.75, 0.08, 10, 32),
     new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 2.5,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 3.1,
       roughness: 0.2,
     }),
   );
@@ -217,7 +217,7 @@ export function createPortalModel(): PortalRig {
     new THREE.MeshStandardMaterial({
       color: 0xf87171,
       emissive: 0xdc2626,
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 5.2,
       roughness: 0.2,
     }),
   );

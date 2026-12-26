@@ -308,7 +308,7 @@ export class AllyAgent {
       animPhase: this.animPhase,
       moveMag,
       isSprinting,
-      isCrouching: false,
+      postura: 'de_pie',
       dangerLevel: allyDanger,
       holdingFlashlight: false,
       flashlightFocused: false,

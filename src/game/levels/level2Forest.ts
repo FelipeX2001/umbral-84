@@ -64,7 +64,7 @@ export class Level2ForestScene {
   private blackoutActive = false;
   private blackoutElapsed = 0;
   private blackoutStepIndex = 0;
-  private readonly blackoutPoleOrder = [4, 3, 2, 1]; // Farthest ahead toward Clara
+  private readonly blackoutPoleOrder = [4, 3, 2, 1]; // Farthest ahead toward protagonist
 
   private silenceTriggered = false;
   private silenceActive = false;
@@ -98,7 +98,7 @@ export class Level2ForestScene {
     // 2. Subtle trail stepping markers / root veins guiding the eye along the forest path
     this.buildTrailMarkers();
 
-    // 3. Starting monster lair organic arches behind Clara (z ≈ 6..9)
+    // 3. Starting monster lair organic arches behind protagonist (z ≈ 6..9)
     this.buildLairArches();
 
     // 4. Instanced dead pine trees (natural forest perimeter + scattered woods)
@@ -191,7 +191,7 @@ export class Level2ForestScene {
     this.spores.frustumCulled = false;
     this.group.add(this.spores);
 
-    // 13. Enemy patrol spawns: slow_heavy -> fast_weak -> slow_heavy
+    // 13. Enemy patrol spawns: slow_heavy (demonio) -> phantom (fantasma) -> fast_weak (lobo) -> slow_heavy (demonio)
     this.enemySpawns = [
       {
         id: 'stalker_1',
@@ -201,6 +201,16 @@ export class Level2ForestScene {
         patrolPoints: [
           { x: forestPathCenterX(-18) - 2.2, z: -18 },
           { x: forestPathCenterX(-25) + 2.6, z: -25 },
+        ],
+      },
+      {
+        id: 'phantom_1',
+        archetype: 'phantom',
+        x: forestPathCenterX(-38) + 1.5,
+        z: -38,
+        patrolPoints: [
+          { x: forestPathCenterX(-35) - 2.6, z: -35 },
+          { x: forestPathCenterX(-41) + 2.8, z: -41 },
         ],
       },
       {
@@ -520,6 +530,7 @@ export class Level2ForestScene {
     playerZ: number,
     audio: RetroSynthAudio,
     finalEnemyAlerted: boolean,
+    allyName: string,
   ): PacingUpdateOutput {
     let cue: SubtitleCue | null = null;
 
@@ -531,7 +542,7 @@ export class Level2ForestScene {
       this.silhouetteMesh.visible = true;
       audio.playSilhouetteSting();
       cue = {
-        speaker: 'Tomás',
+        speaker: allyName,
         text: '¿Viste eso entre la niebla? Algo cruzó el sendero más adelante...',
         tone: 'ally',
       };
@@ -560,14 +571,14 @@ export class Level2ForestScene {
       }
     }
 
-    // Moment 2: Utility poles shut down in a chain moving toward Clara
+    // Moment 2: Utility poles shut down in a chain moving toward the protagonist
     if (!this.blackoutTriggered && playerZ <= PACING_BALANCE.blackoutTriggerZ) {
       this.blackoutTriggered = true;
       this.blackoutActive = true;
       this.blackoutElapsed = 0;
       this.blackoutStepIndex = 0;
       cue = {
-        speaker: 'Tomás',
+        speaker: allyName,
         text: '¡Los postes se están apagando hacia nosotros! ¡Cuidado, viene algo rápido!',
         tone: 'ally',
       };
@@ -602,7 +613,7 @@ export class Level2ForestScene {
       this.silenceRemaining = PACING_BALANCE.silenceDuration;
       audio.setSilence(true);
       cue = {
-        speaker: 'Tomás',
+        speaker: allyName,
         text: 'Espera... ¿escuchas eso? No se oye nada. Apaga la linterna y agáchate.',
         tone: 'ally',
       };

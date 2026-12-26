@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { CAT_ROSTER, CatModelId } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
 import { GameHudState } from '../game/types';
@@ -7,6 +8,8 @@ import { GameHudState } from '../game/types';
 interface GameModalsProps {
   hud: GameHudState;
   onStartStory: () => void;
+  onSelectCat: (catId: CatModelId) => void;
+  onConfirmCharacterSelect: () => void;
   onStartForestDirect: (fromCheckpoint: boolean) => void;
   onResume: () => void;
   onRetryCheckpoint: () => void;
@@ -17,6 +20,8 @@ interface GameModalsProps {
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   onStartStory,
+  onSelectCat,
+  onConfirmCharacterSelect,
   onStartForestDirect,
   onResume,
   onRetryCheckpoint,
@@ -72,9 +77,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
 
             <p className="text-sm sm:text-base text-slate-300 max-w-xl leading-relaxed">
-              Una noche en la piscina municipal de Valdeluna, Clara es arrastrada hacia una
-              dimensión oscura cubierta de niebla y ceniza. Junto a Tomás, deberá cruzar el Bosque
-              Invertido usando su linterna para aturdir a las criaturas y llegar al portal.
+              Una noche en la piscina municipal de Valdeluna, una criatura del fondo te arrastra
+              hacia una dimensión oscura cubierta de niebla y ceniza. Elige tu gato protagonista y,
+              junto a tu compañía fiel, cruza el Bosque Invertido usando la linterna para abrirte
+              paso hasta el portal.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -114,9 +120,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </h2>
             <div className="divide-y divide-slate-800/80">
               {ORDERED_LEVELS.map((lvl) => (
-                <div key={lvl.id} className="py-2.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3">
+                <div
+                  key={lvl.id}
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-3"
+                >
                   <div className="min-w-0">
-                    <p className={`text-sm font-medium truncate ${lvl.implemented ? 'text-slate-100' : 'text-slate-400'}`}>
+                    <p
+                      className={`text-sm font-medium truncate ${
+                        lvl.implemented ? 'text-slate-100' : 'text-slate-400'
+                      }`}
+                    >
                       {lvl.title}
                     </p>
                     <p className="text-xs text-slate-400 truncate">{lvl.subtitle}</p>
@@ -136,8 +149,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
         {/* Quiet footer controls hint */}
         <div className="max-w-5xl w-full mx-auto pt-3 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <span>Escritorio: WASD mover · Mouse apuntar / clic izq. aturdir · E distraer · Espacio bate</span>
-          <span>Móvil: Joystick izquierdo · Arrastrar derecha cámara · Botones táctiles</span>
+          <span>
+            Escritorio: WASD mover · Mouse apuntar / clic izq. aturdir · E distraer · Espacio bate
+          </span>
+          <span>Móvil: Joystick izquierdo (borde corre) · Arrastrar derecha cámara · Botones táctiles</span>
         </div>
 
         {/* Confirmation dialog before overwriting a saved checkpoint */}
@@ -182,6 +197,103 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
+  if (hud.screen === 'character_select') {
+    return (
+      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
+        {/* Top bar — leaves center 3D floor & 4 cats 100% open and clickable */}
+        <div
+          data-ui-control="true"
+          className="pointer-events-auto max-w-5xl w-full mx-auto flex items-center justify-between gap-3"
+        >
+          <button
+            type="button"
+            onClick={onReturnToTitle}
+            className="h-10 px-3.5 rounded-lg bg-[#060b16]/90 border border-slate-700/80 hover:bg-slate-800 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Volver</span>
+          </button>
+
+          <div className="text-center min-w-0">
+            <p className="text-[11px] font-semibold tracking-widest text-red-400">
+              VALDELUNA · 1984
+            </p>
+            <h2 className="font-display text-2xl sm:text-4xl font-bold text-slate-50 leading-tight">
+              Elige tu personaje
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleMute}
+            className="w-10 h-10 rounded-lg bg-[#060b16]/90 border border-slate-700/80 hover:bg-slate-800 text-slate-200 flex items-center justify-center transition-colors shrink-0"
+            aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
+          >
+            {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Bottom character roster & start CTA */}
+        <div
+          data-ui-control="true"
+          className="pointer-events-auto max-w-4xl w-full mx-auto bg-[#050a14]/92 border border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {CAT_ROSTER.map((cat) => {
+              const selected = hud.playerCatId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => onSelectCat(cat.id)}
+                  className={`px-3.5 py-3 rounded-lg border text-left transition-colors ${
+                    selected
+                      ? 'bg-[#0c1d34] border-sky-400 text-slate-50'
+                      : 'bg-[#080f1d]/90 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-xl sm:text-2xl font-bold leading-none">
+                      {cat.name}
+                    </span>
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-white/25 shrink-0"
+                      style={{ backgroundColor: cat.accentHex }}
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">{cat.coatSummary}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-slate-800/80">
+            <div className="text-xs text-slate-300 space-y-0.5">
+              <p>
+                Protagonista: <strong className="text-slate-50">{hud.playerName}</strong>
+                <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
+                Compañía: <strong className="text-sky-300">{hud.allyName}</strong>
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Haz clic o toca cualquier gato · Teclado: ← → para elegir, Enter para comenzar
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onConfirmCharacterSelect}
+              className="px-6 py-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Comenzar historia</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (hud.screen === 'paused') {
     return (
       <div className="fixed inset-0 z-30 bg-[#04070f]/86 flex items-center justify-center p-5">
@@ -192,7 +304,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </div>
 
           <div className="text-xs text-slate-300 space-y-1.5 border-y border-slate-800 py-3">
-            <p>Último control: <strong className="text-slate-100">{hud.activeCheckpointLabel}</strong></p>
+            <p>
+              Personaje: <strong className="text-slate-100">{hud.playerName}</strong> y{' '}
+              <strong className="text-sky-300">{hud.allyName}</strong>
+            </p>
+            <p>
+              Último control: <strong className="text-slate-100">{hud.activeCheckpointLabel}</strong>
+            </p>
             <p>Objetivo: {hud.objectiveText}</p>
           </div>
 
@@ -235,14 +353,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
               La oscuridad cerró el paso antes de alcanzar la grieta. Mantén el haz intenso sobre
-              la criatura para paralizarla y pide a Tomás que la distraiga.
+              la criatura para paralizarla y pide a {hud.allyName} que la distraiga.
             </p>
           </div>
 
           <div className="text-xs text-slate-400 flex items-center gap-2 border-y border-red-950/80 py-3">
-            <span>Punto de control: <strong className="text-slate-200">{hud.activeCheckpointLabel}</strong></span>
+            <span>
+              Punto de control: <strong className="text-slate-200">{hud.activeCheckpointLabel}</strong>
+            </span>
             <span aria-hidden="true">·</span>
-            <span>Portal a <strong className="font-mono-tabular text-slate-200">{hud.portalDistance}m</strong></span>
+            <span>
+              Portal a <strong className="font-mono-tabular text-slate-200">{hud.portalDistance}m</strong>
+            </span>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2.5">
@@ -279,8 +401,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
               Saliste del Bosque Invertido
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Clara y Tomás cruzaron la primera grieta hacia el perímetro de Valdeluna. La base
-              técnica ya está preparada para incorporar los siguientes capítulos.
+              {hud.playerName} y {hud.allyName} cruzaron la primera grieta hacia el perímetro de
+              Valdeluna. La base técnica ya está preparada para incorporar los siguientes capítulos.
             </p>
           </div>
 
@@ -308,8 +430,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
           <div className="space-y-2 text-xs text-slate-300">
             <p className="font-semibold text-slate-200">Próximos capítulos en el registro modular:</p>
             <p className="text-slate-400">
-              Capítulo 3 · Pueblo Abandonado (enemigos rápidos y lentos) · Capítulo 4 · El Laboratorio
-              (portal de regreso y jefe final).
+              Capítulo 3 · Pueblo Abandonado (enemigos rápidos, fantasmas y lentos) · Capítulo 4 · El
+              Laboratorio (portal de regreso y jefe final).
             </p>
           </div>
 

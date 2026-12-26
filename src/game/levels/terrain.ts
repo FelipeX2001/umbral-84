@@ -30,6 +30,20 @@ export function forestGroundHeightAt(x: number, z: number): number {
 }
 
 /**
+ * Keeps an actor inside the natural forested valley bounds without colliding
+ * against trees or boulders (used by ethereal phantom enemies).
+ */
+export function clampForestCorridor(x: number, z: number): { x: number; z: number } {
+  let nx = x;
+  const nz = Math.max(-108, Math.min(10, z));
+  const pathX = forestPathCenterX(nz);
+  const maxCorridorHalfWidth = 14.5;
+  if (nx < pathX - maxCorridorHalfWidth) nx = pathX - maxCorridorHalfWidth;
+  if (nx > pathX + maxCorridorHalfWidth) nx = pathX + maxCorridorHalfWidth;
+  return { x: nx, z: nz };
+}
+
+/**
  * Resolves 2D circle-vs-circle obstacle collisions and keeps actors inside
  * the natural forested valley without hard floating walls.
  */
@@ -39,14 +53,9 @@ export function resolveForestMovement(
   actorRadius: number,
   obstacles: CircleObstacle[],
 ): { x: number; z: number } {
-  let nx = x;
-  let nz = Math.max(-108, Math.min(10, z));
-
-  // Keep player within the natural valley corridor bounded by dense woods & ridges
-  const pathX = forestPathCenterX(nz);
-  const maxCorridorHalfWidth = 14.5;
-  if (nx < pathX - maxCorridorHalfWidth) nx = pathX - maxCorridorHalfWidth;
-  if (nx > pathX + maxCorridorHalfWidth) nx = pathX + maxCorridorHalfWidth;
+  const clamped = clampForestCorridor(x, z);
+  let nx = clamped.x;
+  let nz = clamped.z;
 
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];

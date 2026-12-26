@@ -171,7 +171,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="w-16 sm:w-24">
               <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
                 <span className={hud.exhausted ? 'text-red-300' : hud.isCrouching ? 'text-emerald-300' : ''}>
-                  {hud.exhausted ? 'Agitada' : hud.isCrouching ? 'Sigilo' : 'Energía'}
+                  {hud.exhausted ? 'Sin aliento' : hud.isCrouching ? 'Sigilo' : 'Energía'}
                 </span>
                 <span className="font-mono-tabular">{hud.stamina}%</span>
               </div>
@@ -323,7 +323,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className={`whitespace-nowrap ${hud.isCrouching ? 'text-emerald-300' : ''}`}>
                 <strong className={hud.isCrouching ? 'text-emerald-200' : 'text-slate-100'}>C</strong>{' '}
-                {hud.isCrouching ? 'Agachada' : 'Agacharse'}
+                {hud.isCrouching ? 'Sigilo' : 'Agacharse'}
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="whitespace-nowrap">
@@ -357,8 +357,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <Radio className="w-3.5 h-3.5" />
                 <span>
                   {distractReady
-                    ? 'Tomás: Distraer (E)'
-                    : `Tomás recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
+                    ? `${hud.allyName}: Distraer (E)`
+                    : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
                 </span>
               </button>
             </div>

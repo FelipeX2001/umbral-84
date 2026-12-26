@@ -1,13 +1,15 @@
 import * as THREE from 'three';
-import { createEnemyModel, EnemyRig } from '../assets/models';
+import { CharacterLibrary, EnemyRig } from '../assets/characterLibrary';
 import {
   BAT_BALANCE,
   ENEMY_AI_BALANCE,
   ENEMY_ARCHETYPE_BALANCE,
   EnemyArchetypeStats,
+  PHANTOM_BALANCE,
 } from '../balance';
 import {
   CircleObstacle,
+  clampForestCorridor,
   forestGroundHeightAt,
   hasLineOfSight,
   resolveForestMovement,
@@ -35,6 +37,7 @@ export interface BatHitResult {
   hit: boolean;
   defeated: boolean;
   wasStunned: boolean;
+  blockedByPhantom?: boolean;
 }
 
 export class EnemyAgent {
@@ -64,6 +67,8 @@ export class EnemyAgent {
   private distractTimer = 0;
   private distractTarget = new THREE.Vector3();
   private animPhase = Math.random() * Math.PI * 2;
+  private phantomFloatPhase = Math.random() * Math.PI * 2;
+  private phantomOpacity: number = PHANTOM_BALANCE.darkOpacity;
   private hurtFlashTimer = 0;
   private defeatFallProgress = 0;
 
@@ -73,11 +78,14 @@ export class EnemyAgent {
   private readonly _alertColor = new THREE.Color(0xff3b30);
   private readonly _resistColor = new THREE.Color(0xd97706);
   private readonly _stunColor = new THREE.Color(0xbae6fd);
-  private readonly _baseBodyColor = new THREE.Color(0x0f121a);
-  private readonly _fastBodyColor = new THREE.Color(0x141b29);
-  private readonly _hitBodyColor = new THREE.Color(0x475569);
+  private readonly _phantomGlowColor = new THREE.Color(0x93c5fd);
+  private readonly _hitEmissiveColor = new THREE.Color(0x94a3b8);
 
-  constructor(spawn: EnemySpawnConfig, contactShadowTex: THREE.Texture) {
+  constructor(
+    spawn: EnemySpawnConfig,
+    library: CharacterLibrary,
+    contactShadowTex: THREE.Texture,
+  ) {
     this.id = spawn.id;
     this.archetype = spawn.archetype;
     this.spawn = spawn;
@@ -85,8 +93,25 @@ export class EnemyAgent {
     this.health = this.stats.maxHealth;
     this.patrolPoints =
       spawn.patrolPoints.length > 0 ? spawn.patrolPoints : [{ x: spawn.x, z: spawn.z }];
-    this.rig = createEnemyModel(spawn.archetype, contactShadowTex);
+    this.rig = library.createEnemyRig(spawn.archetype, contactShadowTex);
     this.reset();
+  }
+
+  private setGlow(color: THREE.Color, intensity: number): void {
+    this.rig.eyeCoreMat.emissive.copy(color);
+    this.rig.eyeCoreMat.emissiveIntensity = intensity;
+    if (this.rig.secondaryGlowMat) {
+      this.rig.secondaryGlowMat.emissive.copy(color);
+      this.rig.secondaryGlowMat.emissiveIntensity = intensity * 0.92;
+    }
+  }
+
+  private applyPhantomOpacity(opacity: number): void {
+    for (let i = 0; i < this.rig.allMaterials.length; i++) {
+      const mat = this.rig.allMaterials[i];
+      mat.opacity = opacity;
+    }
+    (this.rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = opacity * 0.42;
   }
 
   public reset(): void {
@@ -104,16 +129,42 @@ export class EnemyAgent {
     this.hurtFlashTimer = 0;
     this.defeatFallProgress = 0;
     this.patrolIndex = 0;
+    this.phantomOpacity = PHANTOM_BALANCE.darkOpacity;
 
     const y = forestGroundHeightAt(this.spawn.x, this.spawn.z);
     this.rig.root.position.set(this.spawn.x, y, this.spawn.z);
     this.rig.root.rotation.set(0, 0, 0);
     this.rig.root.visible = true;
-    this.rig.torso.position.y = this.archetype === 'fast_weak' ? 0.76 : 0.96;
-    this.rig.torso.rotation.set(0, 0, 0);
-    this.rig.head.rotation.set(0, 0, 0);
-    this.rig.eyeCoreMat.emissive.copy(this._redColor);
-    this.rig.eyeCoreMat.emissiveIntensity = 2.4;
+
+    // Restore every animated node to its exact GLB rest pose
+    this.rig.torso.position.copy(this.rig.rest.torso.position);
+    this.rig.torso.rotation.copy(this.rig.rest.torso.rotation);
+    this.rig.head.position.copy(this.rig.rest.head.position);
+    this.rig.head.rotation.copy(this.rig.rest.head.rotation);
+    this.rig.leftArm.position.copy(this.rig.rest.leftArm.position);
+    this.rig.leftArm.rotation.copy(this.rig.rest.leftArm.rotation);
+    this.rig.rightArm.position.copy(this.rig.rest.rightArm.position);
+    this.rig.rightArm.rotation.copy(this.rig.rest.rightArm.rotation);
+    this.rig.leftLeg.position.copy(this.rig.rest.leftLeg.position);
+    this.rig.leftLeg.rotation.copy(this.rig.rest.leftLeg.rotation);
+    this.rig.rightLeg.position.copy(this.rig.rest.rightLeg.position);
+    this.rig.rightLeg.rotation.copy(this.rig.rest.rightLeg.rotation);
+    this.rig.tail.position.copy(this.rig.rest.tail.position);
+    this.rig.tail.rotation.copy(this.rig.rest.tail.rotation);
+    this.rig.jaw.position.copy(this.rig.rest.jaw.position);
+    this.rig.jaw.rotation.copy(this.rig.rest.jaw.rotation);
+
+    // Keep pelaje color white (vertex colors intact); reset emissive flash
+    this.rig.bodyMat.color.setHex(0xffffff);
+    this.rig.bodyMat.emissive.setHex(0x000000);
+    this.rig.bodyMat.emissiveIntensity = 0;
+
+    if (this.archetype === 'phantom') {
+      this.setGlow(this._phantomGlowColor, 1.8);
+      this.applyPhantomOpacity(PHANTOM_BALANCE.darkOpacity);
+    } else {
+      this.setGlow(this._redColor, 2.4);
+    }
   }
 
   public getPosition(): THREE.Vector3 {
@@ -135,6 +186,7 @@ export class EnemyAgent {
 
   /**
    * Applies a bat strike.
+   * - Phantom: immune to the bat unless stunned first.
    * - Stunned enemy: full damage and stronger collision-safe knockback.
    * - Unstunned enemy: low damage, light knockback, NO stun.
    */
@@ -148,20 +200,24 @@ export class EnemyAgent {
     }
 
     const wasStunned = this.state === 'stunned';
+    if (this.archetype === 'phantom' && !wasStunned) {
+      return { hit: false, defeated: false, wasStunned: false, blockedByPhantom: true };
+    }
+
     const damage = wasStunned ? BAT_BALANCE.damageStunned : BAT_BALANCE.damageUnstunned;
     const pushDist = wasStunned ? BAT_BALANCE.knockbackStunned : BAT_BALANCE.knockbackUnstunned;
 
     this.health -= damage;
     this.hurtFlashTimer = 0.24;
 
-    // Collision-respecting knockback
+    // Knockback: phantom passes through trees/rocks; solid enemies respect obstacles
     const pos = this.rig.root.position;
-    const resolved = resolveForestMovement(
-      pos.x + knockbackDir.x * pushDist,
-      pos.z + knockbackDir.z * pushDist,
-      this.stats.actorRadius,
-      obstacles,
-    );
+    const nextX = pos.x + knockbackDir.x * pushDist;
+    const nextZ = pos.z + knockbackDir.z * pushDist;
+    const resolved =
+      this.archetype === 'phantom'
+        ? clampForestCorridor(nextX, nextZ)
+        : resolveForestMovement(nextX, nextZ, this.stats.actorRadius, obstacles);
     pos.x = resolved.x;
     pos.z = resolved.z;
     pos.y = forestGroundHeightAt(pos.x, pos.z);
@@ -250,6 +306,7 @@ export class EnemyAgent {
     dt: number,
     perception: PlayerPerceptionInput,
     isHitByFocusedLight: boolean,
+    isIlluminatedByLight: boolean,
     obstacles: CircleObstacle[],
   ): EnemyUpdateResult {
     const result: EnemyUpdateResult = {
@@ -260,13 +317,23 @@ export class EnemyAgent {
       distanceToPlayer: 999,
     };
 
+    const isPhantom = this.archetype === 'phantom';
+    const isFast = this.archetype === 'fast_weak';
+    const rest = this.rig.rest;
+
     if (this.state === 'defeated') {
       this.defeatFallProgress = Math.min(1, this.defeatFallProgress + dt * 2.2);
-      this.rig.root.rotation.x = this.defeatFallProgress * (Math.PI * 0.48);
-      this.rig.eyeCoreMat.emissiveIntensity = Math.max(0, 2.5 * (1 - this.defeatFallProgress));
-      if (this.defeatFallProgress >= 1) {
-        this.rig.root.position.y -= dt * 0.35;
+      if (isPhantom) {
+        this.applyPhantomOpacity(Math.max(0, this.phantomOpacity * (1 - this.defeatFallProgress)));
+        this.rig.root.position.y += dt * 0.45;
+      } else {
+        this.rig.root.rotation.x = this.defeatFallProgress * (Math.PI * 0.48);
+        if (this.defeatFallProgress >= 1) {
+          this.rig.root.position.y -= dt * 0.35;
+        }
       }
+      this.setGlow(isPhantom ? this._phantomGlowColor : this._redColor, Math.max(0, 2.5 * (1 - this.defeatFallProgress)));
+      this.rig.bodyMat.emissiveIntensity = 0;
       return result;
     }
 
@@ -299,7 +366,7 @@ export class EnemyAgent {
     }
 
     const senses = this.sensePlayer(perception, dist, obstacles);
-    const isFast = this.archetype === 'fast_weak';
+    const defaultGlow = isPhantom ? this._phantomGlowColor : this._redColor;
 
     let moveSpeed = 0;
     let targetX = pos.x;
@@ -307,16 +374,9 @@ export class EnemyAgent {
 
     if (this.state === 'stunned') {
       this.stunTimer -= dt;
-      this.rig.torso.rotation.x = -0.32 + Math.sin(this.animPhase * 12) * 0.08;
-      this.rig.leftArm.rotation.x = -2.15 + Math.sin(this.animPhase * 10) * 0.24;
-      this.rig.rightArm.rotation.x = -2.15 - Math.sin(this.animPhase * 10) * 0.24;
-      this.rig.head.rotation.y = Math.sin(this.animPhase * 18) * 0.36;
-      this.rig.head.rotation.z = Math.cos(this.animPhase * 14) * 0.14;
-      this.rig.eyeCoreMat.emissive.copy(this._stunColor);
-      this.rig.eyeCoreMat.emissiveIntensity = 3.2;
+      this.setGlow(this._stunColor, 3.2);
 
       if (this.stunTimer <= 0) {
-        // 3s resistance to flashlight stun upon recovering
         this.lightResistTimer = ENEMY_AI_BALANCE.lightResistanceDuration;
         if (senses.detected) {
           this.lastKnownPlayerPos.copy(playerPos);
@@ -334,21 +394,18 @@ export class EnemyAgent {
       targetZ = this.distractTarget.z;
       const dDist = Math.hypot(targetX - pos.x, targetZ - pos.z);
       moveSpeed = dDist > 1.2 ? this.stats.patrolSpeed * 1.25 : 0;
-      this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._redColor);
-      this.rig.eyeCoreMat.emissiveIntensity = 1.9;
+      this.setGlow(this.lightResistTimer > 0 ? this._resistColor : defaultGlow, 1.9);
 
       if (this.distractTimer <= 0) {
         this.state = 'patrol';
       }
     } else if (this.state === 'alert') {
-      // Stops, turns head, growls for 0.8s before chasing
       this.alertTimer -= dt;
       if (senses.detected) {
         this.lastKnownPlayerPos.copy(playerPos);
       }
       this.turnToward(this.lastKnownPlayerPos.x, this.lastKnownPlayerPos.z, dt, 5.5);
-      this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._alertColor);
-      this.rig.eyeCoreMat.emissiveIntensity = 3.4;
+      this.setGlow(this.lightResistTimer > 0 ? this._resistColor : this._alertColor, 3.4);
 
       if (this.alertTimer <= 0) {
         this.searchingLastKnown = !senses.detected;
@@ -356,23 +413,23 @@ export class EnemyAgent {
         this.state = 'chase';
       }
     } else if (this.state === 'attack') {
-      // 0.5s visible windup -> strike check (only hits if Clara is still in range) -> 0.7s recovery
       this.attackTimer -= dt;
-      this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._alertColor);
-      this.rig.eyeCoreMat.emissiveIntensity = this.attackHitApplied ? 2.2 : 3.8;
+      this.setGlow(
+        this.lightResistTimer > 0 ? this._resistColor : this._alertColor,
+        this.attackHitApplied ? 2.2 : 3.8,
+      );
 
       if (!this.attackHitApplied) {
-        // Track player slightly during windup telegraph
         this.turnToward(playerPos.x, playerPos.z, dt, 6.0);
         if (this.attackTimer <= 0) {
           this.attackHitApplied = true;
           this.attackTimer = ENEMY_AI_BALANCE.attackRecovery;
 
-          // Damage ONLY lands if Clara is still within hit range and unobstructed
-          if (
+          // Damage ONLY lands if protagonist is still within hit range (and unobstructed for physical enemies)
+          const canReach =
             dist <= this.stats.attackHitRange &&
-            hasLineOfSight(pos.x, pos.z, playerPos.x, playerPos.z, obstacles)
-          ) {
+            (isPhantom || hasLineOfSight(pos.x, pos.z, playerPos.x, playerPos.z, obstacles));
+          if (canReach) {
             result.didAttackPlayer = true;
             result.damage = this.stats.attackDamage;
           }
@@ -394,8 +451,7 @@ export class EnemyAgent {
         this.searchingLastKnown = false;
         this.searchTimer = ENEMY_AI_BALANCE.searchDuration;
 
-        // Enter telegraphed attack if in range with clear line of sight
-        if (dist <= this.stats.attackRange && senses.hasSight) {
+        if (dist <= this.stats.attackRange && (isPhantom || senses.hasSight)) {
           this.state = 'attack';
           this.attackTimer = ENEMY_AI_BALANCE.attackWindup;
           this.attackHitApplied = false;
@@ -405,10 +461,8 @@ export class EnemyAgent {
           targetZ = playerPos.z;
           moveSpeed = dist > this.stats.attackRange * 0.78 ? this.stats.chaseSpeed : 0;
         }
-        this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._redColor);
-        this.rig.eyeCoreMat.emissiveIntensity = 3.1;
+        this.setGlow(this.lightResistTimer > 0 ? this._resistColor : defaultGlow, 3.1);
       } else {
-        // Lost sight/sound: move to last known position and search before returning to patrol
         this.searchingLastKnown = true;
         targetX = this.lastKnownPlayerPos.x;
         targetZ = this.lastKnownPlayerPos.z;
@@ -424,8 +478,7 @@ export class EnemyAgent {
             this.state = 'patrol';
           }
         }
-        this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._redColor);
-        this.rig.eyeCoreMat.emissiveIntensity = 2.3;
+        this.setGlow(this.lightResistTimer > 0 ? this._resistColor : defaultGlow, 2.3);
       }
     } else {
       // Patrol state
@@ -444,125 +497,228 @@ export class EnemyAgent {
           this.patrolIndex = (this.patrolIndex + 1) % this.patrolPoints.length;
         }
         moveSpeed = this.stats.patrolSpeed;
-        this.rig.eyeCoreMat.emissive.copy(this.lightResistTimer > 0 ? this._resistColor : this._redColor);
-        this.rig.eyeCoreMat.emissiveIntensity = 1.9;
+        this.setGlow(this.lightResistTimer > 0 ? this._resistColor : defaultGlow, 1.9);
       }
     }
 
-    // Apply movement & smooth yaw
+    // Apply movement & smooth yaw (phantom glides through trees and rocks)
     this._toTarget.set(targetX - pos.x, 0, targetZ - pos.z);
     const targetDist = this._toTarget.length();
     if (moveSpeed > 0 && targetDist > 0.05) {
       this._toTarget.divideScalar(targetDist);
       const nextX = pos.x + this._toTarget.x * moveSpeed * dt;
       const nextZ = pos.z + this._toTarget.z * moveSpeed * dt;
-      const resolved = resolveForestMovement(nextX, nextZ, this.stats.actorRadius, obstacles);
+      const resolved = isPhantom
+        ? clampForestCorridor(nextX, nextZ)
+        : resolveForestMovement(nextX, nextZ, this.stats.actorRadius, obstacles);
       pos.x = resolved.x;
       pos.z = resolved.z;
 
-      this.turnToward(targetX, targetZ, dt, isFast ? 9.0 : 6.5);
+      this.turnToward(targetX, targetZ, dt, isFast ? 9.0 : isPhantom ? 5.2 : 6.5);
     }
 
     // Ground snap
     pos.y = forestGroundHeightAt(pos.x, pos.z);
 
-    // Procedural animation (archetype-specific posture & state cues)
-    const phaseRate = isFast
-      ? moveSpeed > 0.1
-        ? 5.2 + moveSpeed * 2.1
-        : 2.4
-      : moveSpeed > 0.1
-        ? 3.2 + moveSpeed * 1.4
-        : 1.6;
+    // Procedural animation — ALL offsets are strictly relative to rest poses
+    const phaseRate = isPhantom
+      ? PHANTOM_BALANCE.floatSpeed
+      : isFast
+        ? moveSpeed > 0.1
+          ? 5.2 + moveSpeed * 2.1
+          : 2.4
+        : moveSpeed > 0.1
+          ? 3.2 + moveSpeed * 1.4
+          : 1.6;
     this.animPhase += dt * phaseRate;
+    this.phantomFloatPhase += dt * PHANTOM_BALANCE.floatSpeed;
 
-    if (this.state !== 'stunned') {
-      this.rig.head.rotation.z = 0;
+    // Jaw opening amount (growling in alert, snapping in attack)
+    let jawOpen = 0;
+    if (this.state === 'alert') {
+      const alertP = 1 - Math.max(0, this.alertTimer) / ENEMY_AI_BALANCE.alertDuration;
+      jawOpen = 0.45 + Math.sin(alertP * Math.PI) * 0.22 + Math.sin(this.animPhase * 12) * 0.04;
+    } else if (this.state === 'attack') {
+      if (!this.attackHitApplied) {
+        const windP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackWindup;
+        jawOpen = 0.28 + windP * 0.34;
+      } else {
+        const recP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackRecovery;
+        jawOpen = Math.max(0, 0.72 * (1 - recP * 1.35));
+      }
+    } else if (this.state === 'stunned') {
+      jawOpen = 0.24 + Math.sin(this.animPhase * 10) * 0.08;
+    } else if (this.state === 'chase' && !this.searchingLastKnown) {
+      jawOpen = 0.14 + Math.sin(this.animPhase * 1.5) * 0.05;
+    }
+    this.rig.jaw.rotation.x = rest.jaw.rotation.x + jawOpen;
 
-      if (this.state === 'alert') {
-        // Stops, braces torso, snaps head sharply toward sound/sight
+    if (isPhantom) {
+      // Phantom transparency: nearly invisible in dark (0.14), solid under flashlight (0.94)
+      const shouldReveal = isIlluminatedByLight || isHitByFocusedLight || this.state === 'stunned';
+      const targetOpacity = shouldReveal ? PHANTOM_BALANCE.litOpacity : PHANTOM_BALANCE.darkOpacity;
+      this.phantomOpacity +=
+        (targetOpacity - this.phantomOpacity) * Math.min(1, dt * PHANTOM_BALANCE.opacityLerpSpeed);
+      this.applyPhantomOpacity(this.phantomOpacity);
+
+      // Float & undulate smoothly; keep arms near their forward-extended rest pose!
+      const bob = Math.sin(this.phantomFloatPhase) * PHANTOM_BALANCE.floatAmplitude;
+      const sway = Math.sin(this.phantomFloatPhase * 0.72);
+      this.rig.torso.position.y = rest.torso.position.y + PHANTOM_BALANCE.floatHeight + bob;
+      this.rig.torso.rotation.z = rest.torso.rotation.z + sway * 0.09;
+
+      if (this.state === 'stunned') {
+        this.rig.torso.rotation.x = rest.torso.rotation.x - 0.16 + Math.sin(this.animPhase * 8) * 0.08;
+        this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 12) * 0.34;
+        this.rig.head.rotation.z = rest.head.rotation.z + Math.cos(this.animPhase * 10) * 0.12;
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + Math.sin(this.animPhase * 9) * 0.14;
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - Math.sin(this.animPhase * 9) * 0.14;
+      } else if (this.state === 'alert') {
         const alertP = 1 - Math.max(0, this.alertTimer) / ENEMY_AI_BALANCE.alertDuration;
-        this.rig.leftLeg.rotation.x = 0.08;
-        this.rig.rightLeg.rotation.x = -0.08;
-        this.rig.torso.position.y = isFast ? 0.68 : 0.94;
-        this.rig.torso.rotation.x = isFast ? 0.58 - alertP * 0.14 : -0.06 + alertP * 0.18;
-        this.rig.head.rotation.y = Math.sin(alertP * Math.PI * 1.6) * 0.55;
-        this.rig.head.rotation.z = isFast ? 0.28 : 0.16;
-        this.rig.leftArm.rotation.x = isFast ? -0.85 : -0.65;
-        this.rig.rightArm.rotation.x = isFast ? -0.85 : -0.65;
+        this.rig.torso.rotation.x = rest.torso.rotation.x - 0.08 + alertP * 0.12;
+        this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(alertP * Math.PI * 1.5) * 0.42;
+        this.rig.head.rotation.z = rest.head.rotation.z + 0.14;
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + Math.sin(alertP * Math.PI) * 0.1;
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x + Math.sin(alertP * Math.PI) * 0.1;
       } else if (this.state === 'attack') {
         if (!this.attackHitApplied) {
-          // Visible 0.5s windup telegraph
           const windP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackWindup;
-          this.rig.leftLeg.rotation.x = -0.22 * windP;
-          this.rig.rightLeg.rotation.x = 0.22 * windP;
-          if (isFast) {
-            // Coils low like a hound ready to pounce
-            this.rig.torso.position.y = 0.76 - windP * 0.22;
-            this.rig.torso.rotation.x = 0.65 + windP * 0.25;
-            this.rig.leftArm.rotation.x = -1.65 - windP * 0.65;
-            this.rig.rightArm.rotation.x = -1.65 - windP * 0.65;
-          } else {
-            // Rears up and raises both heavy claws high
-            this.rig.torso.position.y = 0.96 + windP * 0.08;
-            this.rig.torso.rotation.x = -0.22 * windP;
-            this.rig.leftArm.rotation.x = -2.45 * windP - 0.35;
-            this.rig.rightArm.rotation.x = -2.45 * windP - 0.35;
-          }
-          this.rig.head.rotation.y = 0;
+          this.rig.torso.position.y = rest.torso.position.y + PHANTOM_BALANCE.floatHeight + windP * 0.16;
+          this.rig.torso.rotation.x = rest.torso.rotation.x - 0.14 * windP;
+          this.rig.leftArm.rotation.x = rest.leftArm.rotation.x - 0.14 * windP;
+          this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - 0.14 * windP;
+          this.rig.head.rotation.y = rest.head.rotation.y;
+          this.rig.head.rotation.z = rest.head.rotation.z;
         } else {
-          // Strike lunge + 0.7s recovery follow-through
+          const recP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackRecovery;
+          const lunge = Math.max(0, 1 - recP * 1.5);
+          this.rig.torso.rotation.x = rest.torso.rotation.x + 0.24 * lunge;
+          this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + 0.18 * lunge;
+          this.rig.rightArm.rotation.x = rest.rightArm.rotation.x + 0.18 * lunge;
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(recP * Math.PI) * 0.14;
+          this.rig.head.rotation.z = rest.head.rotation.z;
+        }
+      } else {
+        const chasing = this.state === 'chase' && !this.searchingLastKnown;
+        this.rig.torso.rotation.x = rest.torso.rotation.x + (chasing ? 0.16 : 0.06);
+        this.rig.head.rotation.y =
+          rest.head.rotation.y +
+          (this.searchingLastKnown && moveSpeed < 0.1
+            ? Math.sin(this.phantomFloatPhase * 1.6) * 0.55
+            : Math.sin(this.phantomFloatPhase * 0.85) * 0.16);
+        this.rig.head.rotation.z = rest.head.rotation.z + sway * 0.08;
+        // Subtle ghostly float drift around extended rest arm pose
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + Math.sin(this.phantomFloatPhase * 1.1) * 0.08;
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - Math.sin(this.phantomFloatPhase * 1.1) * 0.08;
+      }
+    } else if (this.state === 'stunned') {
+      this.rig.torso.position.y = rest.torso.position.y;
+      this.rig.torso.rotation.x = rest.torso.rotation.x - 0.28 + Math.sin(this.animPhase * 10) * 0.07;
+      this.rig.torso.rotation.z = rest.torso.rotation.z;
+      this.rig.leftArm.rotation.x = rest.leftArm.rotation.x - 1.35 + Math.sin(this.animPhase * 9) * 0.22;
+      this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - 1.35 - Math.sin(this.animPhase * 9) * 0.22;
+      this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 14) * 0.34;
+      this.rig.head.rotation.z = rest.head.rotation.z + Math.cos(this.animPhase * 12) * 0.14;
+      this.rig.tail.rotation.y = rest.tail.rotation.y + Math.sin(this.animPhase * 12) * 0.2;
+    } else {
+      this.rig.head.rotation.z = rest.head.rotation.z;
+      this.rig.torso.rotation.z = rest.torso.rotation.z;
+
+      if (this.state === 'alert') {
+        const alertP = 1 - Math.max(0, this.alertTimer) / ENEMY_AI_BALANCE.alertDuration;
+        this.rig.leftLeg.rotation.x = rest.leftLeg.rotation.x + 0.08;
+        this.rig.rightLeg.rotation.x = rest.rightLeg.rotation.x - 0.08;
+        this.rig.torso.position.y = rest.torso.position.y + (isFast ? -0.06 : -0.02);
+        this.rig.torso.rotation.x =
+          rest.torso.rotation.x + (isFast ? 0.32 - alertP * 0.12 : -0.06 + alertP * 0.16);
+        this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(alertP * Math.PI * 1.6) * 0.5;
+        this.rig.head.rotation.z = rest.head.rotation.z + (isFast ? 0.24 : 0.14);
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + (isFast ? -0.6 : -0.5);
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x + (isFast ? -0.6 : -0.5);
+        this.rig.tail.rotation.y = rest.tail.rotation.y + Math.sin(alertP * Math.PI * 3) * 0.32;
+      } else if (this.state === 'attack') {
+        if (!this.attackHitApplied) {
+          const windP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackWindup;
+          this.rig.leftLeg.rotation.x = rest.leftLeg.rotation.x - 0.22 * windP;
+          this.rig.rightLeg.rotation.x = rest.rightLeg.rotation.x + 0.22 * windP;
+          if (isFast) {
+            this.rig.torso.position.y = rest.torso.position.y - windP * 0.14;
+            this.rig.torso.rotation.x = rest.torso.rotation.x + 0.34 + windP * 0.22;
+            this.rig.leftArm.rotation.x = rest.leftArm.rotation.x - 0.95 - windP * 0.55;
+            this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - 0.95 - windP * 0.55;
+          } else {
+            this.rig.torso.position.y = rest.torso.position.y + windP * 0.07;
+            this.rig.torso.rotation.x = rest.torso.rotation.x - 0.2 * windP;
+            this.rig.leftArm.rotation.x = rest.leftArm.rotation.x - 1.75 * windP - 0.3;
+            this.rig.rightArm.rotation.x = rest.rightArm.rotation.x - 1.75 * windP - 0.3;
+          }
+          this.rig.head.rotation.y = rest.head.rotation.y;
+        } else {
           const recP = 1 - Math.max(0, this.attackTimer) / ENEMY_AI_BALANCE.attackRecovery;
           const strikeFade = Math.max(0, 1 - recP * 1.4);
-          this.rig.torso.position.y = isFast ? 0.72 + strikeFade * 0.08 : 0.92;
-          this.rig.torso.rotation.x = (isFast ? 0.85 : 0.48) * strikeFade + (isFast ? 0.45 : 0.12) * (1 - strikeFade);
-          this.rig.leftArm.rotation.x = -0.35 * strikeFade - 0.55 * (1 - strikeFade);
-          this.rig.rightArm.rotation.x = -0.35 * strikeFade - 0.55 * (1 - strikeFade);
-          this.rig.head.rotation.y = Math.sin(recP * Math.PI) * 0.18;
+          this.rig.torso.position.y =
+            rest.torso.position.y + (isFast ? -0.04 + strikeFade * 0.06 : -0.03);
+          this.rig.torso.rotation.x =
+            rest.torso.rotation.x +
+            (isFast ? 0.52 : 0.36) * strikeFade +
+            (isFast ? 0.24 : 0.1) * (1 - strikeFade);
+          this.rig.leftArm.rotation.x =
+            rest.leftArm.rotation.x - 0.25 * strikeFade - 0.4 * (1 - strikeFade);
+          this.rig.rightArm.rotation.x =
+            rest.rightArm.rotation.x - 0.25 * strikeFade - 0.4 * (1 - strikeFade);
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(recP * Math.PI) * 0.18;
         }
       } else if (isFast) {
-        // Distinct hunched prowling / scuttling runner animation
-        const stride = moveSpeed > 0.1 ? (this.state === 'chase' && !this.searchingLastKnown ? 0.82 : 0.56) : 0.08;
-        this.rig.leftLeg.rotation.x = Math.sin(this.animPhase) * stride;
-        this.rig.rightLeg.rotation.x = -Math.sin(this.animPhase) * stride;
-        const bob = moveSpeed > 0.1 ? Math.abs(Math.sin(this.animPhase)) * 0.09 : 0;
-        this.rig.torso.position.y = (this.state === 'chase' && !this.searchingLastKnown ? 0.66 : 0.74) - bob;
-        this.rig.torso.rotation.x = this.state === 'chase' && !this.searchingLastKnown ? 0.74 : 0.46;
+        // Wolf (lobo): predatory low hunch and snappy stride
+        const chasing = this.state === 'chase' && !this.searchingLastKnown;
+        const stride = moveSpeed > 0.1 ? (chasing ? 0.78 : 0.52) : 0.06;
+        this.rig.leftLeg.rotation.x = rest.leftLeg.rotation.x + Math.sin(this.animPhase) * stride;
+        this.rig.rightLeg.rotation.x = rest.rightLeg.rotation.x - Math.sin(this.animPhase) * stride;
+        const bob = moveSpeed > 0.1 ? Math.abs(Math.sin(this.animPhase)) * 0.07 : 0;
+        this.rig.torso.position.y = rest.torso.position.y + (chasing ? -0.08 : -0.02) - bob;
+        this.rig.torso.rotation.x = rest.torso.rotation.x + (chasing ? 0.42 : 0.22);
 
-        // Twitchy predatory head scans when searching or prowling
         if (this.searchingLastKnown && moveSpeed < 0.1) {
-          this.rig.head.rotation.y = Math.sin(this.animPhase * 1.1) * 0.68;
-          this.rig.head.rotation.z = Math.cos(this.animPhase * 1.1) * 0.2;
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 1.1) * 0.62;
+          this.rig.head.rotation.z = rest.head.rotation.z + Math.cos(this.animPhase * 1.1) * 0.18;
         } else {
-          this.rig.head.rotation.y = Math.sin(this.animPhase * 0.9) * 0.24;
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 0.9) * 0.2;
         }
 
-        const armBase = this.state === 'chase' && !this.searchingLastKnown ? -1.15 : -0.68;
-        this.rig.leftArm.rotation.x = armBase - Math.sin(this.animPhase) * stride * 0.75;
-        this.rig.rightArm.rotation.x = armBase + Math.sin(this.animPhase) * stride * 0.75;
+        const armBase = chasing ? -0.78 : -0.38;
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + armBase - Math.sin(this.animPhase) * stride * 0.65;
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x + armBase + Math.sin(this.animPhase) * stride * 0.65;
+        this.rig.tail.rotation.y = rest.tail.rotation.y + Math.sin(this.animPhase * 1.2) * 0.34;
       } else {
-        // Heavy, towering stalker gait
-        const stride = moveSpeed > 0.1 ? 0.55 : 0.05;
-        this.rig.leftLeg.rotation.x = Math.sin(this.animPhase) * stride;
-        this.rig.rightLeg.rotation.x = -Math.sin(this.animPhase) * stride;
-        this.rig.torso.position.y = 0.96 + (moveSpeed > 0.1 ? Math.abs(Math.sin(this.animPhase)) * 0.04 : 0);
-        this.rig.torso.rotation.x = this.state === 'chase' && !this.searchingLastKnown ? 0.24 : 0.1;
+        // Demon (demonio): heavy stalking gait
+        const chasing = this.state === 'chase' && !this.searchingLastKnown;
+        const stride = moveSpeed > 0.1 ? 0.5 : 0.04;
+        this.rig.leftLeg.rotation.x = rest.leftLeg.rotation.x + Math.sin(this.animPhase) * stride;
+        this.rig.rightLeg.rotation.x = rest.rightLeg.rotation.x - Math.sin(this.animPhase) * stride;
+        this.rig.torso.position.y =
+          rest.torso.position.y + (moveSpeed > 0.1 ? Math.abs(Math.sin(this.animPhase)) * 0.04 : 0);
+        this.rig.torso.rotation.x = rest.torso.rotation.x + (chasing ? 0.2 : 0.08);
 
         if (this.searchingLastKnown && moveSpeed < 0.1) {
-          this.rig.head.rotation.y = Math.sin(this.animPhase * 0.9) * 0.62;
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 0.9) * 0.58;
         } else {
-          this.rig.head.rotation.y = Math.sin(this.animPhase * 0.5) * 0.15;
+          this.rig.head.rotation.y = rest.head.rotation.y + Math.sin(this.animPhase * 0.5) * 0.14;
         }
 
-        const armBase = this.state === 'chase' && !this.searchingLastKnown ? -0.9 : -0.25;
-        this.rig.leftArm.rotation.x = armBase - Math.sin(this.animPhase) * stride * 0.5;
-        this.rig.rightArm.rotation.x = armBase + Math.sin(this.animPhase) * stride * 0.5;
+        const armBase = chasing ? -0.72 : -0.2;
+        this.rig.leftArm.rotation.x = rest.leftArm.rotation.x + armBase - Math.sin(this.animPhase) * stride * 0.45;
+        this.rig.rightArm.rotation.x = rest.rightArm.rotation.x + armBase + Math.sin(this.animPhase) * stride * 0.45;
+        this.rig.tail.rotation.y = rest.tail.rotation.y + Math.sin(this.animPhase * 0.8) * 0.26;
       }
     }
 
-    // Visual flash when hit by light or bat
-    const baseColor = isFast ? this._fastBodyColor : this._baseBodyColor;
-    this.rig.bodyMat.color.copy(this.hurtFlashTimer > 0 ? this._hitBodyColor : baseColor);
+    // Visual flash when hit by light or bat: use emissive, NEVER darken pelaje base color!
+    if (this.hurtFlashTimer > 0) {
+      this.rig.bodyMat.emissive.copy(this._hitEmissiveColor);
+      this.rig.bodyMat.emissiveIntensity = 0.85;
+    } else {
+      this.rig.bodyMat.emissiveIntensity = 0;
+    }
 
     return result;
   }

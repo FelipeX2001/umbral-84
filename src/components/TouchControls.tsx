@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { ArrowDownToLine, Flashlight, Radio, ShieldAlert, Sun } from 'lucide-react';
+import { ArrowDownToLine, Flashlight, Footprints, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState } from '../game/types';
 
 interface TouchControlsProps {
   hud: GameHudState;
   onMove: (x: number, y: number) => void;
+  onSprintChange: (sprinting: boolean) => void;
   onLook: (dx: number, dy: number) => void;
   onFocusChange: (held: boolean) => void;
   onToggleFlashlight: () => void;
@@ -16,6 +17,7 @@ interface TouchControlsProps {
 export const TouchControls: React.FC<TouchControlsProps> = ({
   hud,
   onMove,
+  onSprintChange,
   onLook,
   onFocusChange,
   onToggleFlashlight,
@@ -27,10 +29,20 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const stickPointerId = useRef<number | null>(null);
   const lookPointerId = useRef<number | null>(null);
   const focusPointerId = useRef<number | null>(null);
+  const sprintPointerId = useRef<number | null>(null);
+  const stickSprintRef = useRef(false);
+  const buttonSprintRef = useRef(false);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [stickEdgeSprint, setStickEdgeSprint] = useState(false);
+  const [buttonSprintActive, setButtonSprintActive] = useState(false);
 
   const maxRadius = 38;
+  const edgeSprintThreshold = maxRadius * 0.88;
+
+  const syncSprint = () => {
+    onSprintChange(stickSprintRef.current || buttonSprintRef.current);
+  };
 
   const updateStickFromPoint = (clientX: number, clientY: number) => {
     const rect = padRef.current?.getBoundingClientRect();
@@ -40,12 +52,19 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     let dx = clientX - cx;
     let dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
+    const isAtEdge = dist >= edgeSprintThreshold;
     if (dist > maxRadius) {
       dx = (dx / dist) * maxRadius;
       dy = (dy / dist) * maxRadius;
     }
     setKnobOffset({ x: dx, y: dy });
     onMove(dx / maxRadius, -dy / maxRadius);
+
+    if (stickSprintRef.current !== isAtEdge) {
+      stickSprintRef.current = isAtEdge;
+      setStickEdgeSprint(isAtEdge);
+      syncSprint();
+    }
   };
 
   const handleStickDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -68,6 +87,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     stickPointerId.current = null;
     setKnobOffset({ x: 0, y: 0 });
     onMove(0, 0);
+    if (stickSprintRef.current) {
+      stickSprintRef.current = false;
+      setStickEdgeSprint(false);
+      syncSprint();
+    }
   };
 
   const handleLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -105,7 +129,27 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     onFocusChange(false);
   };
 
+  const handleSprintDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (sprintPointerId.current !== null) return;
+    sprintPointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    buttonSprintRef.current = true;
+    setButtonSprintActive(true);
+    syncSprint();
+  };
+
+  const handleSprintEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (e.pointerId !== sprintPointerId.current) return;
+    sprintPointerId.current = null;
+    buttonSprintRef.current = false;
+    setButtonSprintActive(false);
+    syncSprint();
+  };
+
   const distractReady = hud.allyDistractCooldown <= 0.1;
+  const sprintingVisual = (stickEdgeSprint || buttonSprintActive) && !hud.exhausted;
 
   return (
     <>
@@ -120,7 +164,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         aria-label="Girar cámara"
       />
 
-      {/* Left Virtual Thumbstick */}
+      {/* Left Virtual Thumbstick (push to edge to sprint) */}
       <div
         ref={padRef}
         data-ui-control="true"
@@ -129,24 +173,50 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         onPointerUp={handleStickEnd}
         onPointerCancel={handleStickEnd}
         onLostPointerCapture={handleStickEnd}
-        className="fixed bottom-5 left-5 z-20 w-28 h-28 rounded-full bg-[#060b16]/75 border border-slate-500/45 flex items-center justify-center touch-none"
-        aria-label="Mover a Clara"
+        className={`fixed bottom-5 left-5 z-20 w-28 h-28 rounded-full bg-[#060b16]/75 border flex items-center justify-center touch-none transition-colors ${
+          stickEdgeSprint && !hud.exhausted ? 'border-amber-400/80' : 'border-slate-500/45'
+        }`}
+        aria-label={`Mover a ${hud.playerName}`}
       >
         <div className="w-14 h-14 rounded-full border border-slate-600/35 pointer-events-none" />
         <div
-          className="absolute w-12 h-12 rounded-full bg-slate-200/85 border-2 border-sky-400/80 shadow-md pointer-events-none"
+          className={`absolute w-12 h-12 rounded-full border-2 shadow-md pointer-events-none transition-colors ${
+            stickEdgeSprint && !hud.exhausted
+              ? 'bg-amber-200/95 border-amber-400'
+              : 'bg-slate-200/85 border-sky-400/80'
+          }`}
           style={{
             transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
           }}
         />
       </div>
 
-      {/* Right Ergonomic Action Buttons (>= 48px touch targets) */}
+      {/* Right Ergonomic Action Buttons (>= 48px touch targets, Pointer Events only) */}
       <div
         data-ui-control="true"
         className="fixed bottom-5 right-5 z-20 flex flex-col items-end gap-2.5 touch-none"
       >
         <div className="flex items-center gap-2">
+          {/* Hold to Sprint */}
+          <button
+            type="button"
+            onPointerDown={handleSprintDown}
+            onPointerUp={handleSprintEnd}
+            onPointerCancel={handleSprintEnd}
+            onLostPointerCapture={handleSprintEnd}
+            className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              sprintingVisual
+                ? 'bg-amber-500/90 border-amber-300 text-slate-950'
+                : hud.exhausted
+                  ? 'bg-[#060b16]/70 border-red-900/60 text-red-400/80'
+                  : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
+            }`}
+            aria-label="Correr"
+          >
+            <Footprints className="w-4 h-4" />
+            <span>Correr</span>
+          </button>
+
           {/* Crouch Toggle */}
           <button
             type="button"

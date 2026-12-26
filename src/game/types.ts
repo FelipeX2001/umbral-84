@@ -1,5 +1,8 @@
+import { CatModelId } from './characters';
+
 export type GameScreen =
   | 'title'
+  | 'character_select'
   | 'cinematic_pool'
   | 'playing'
   | 'paused'
@@ -8,7 +11,7 @@ export type GameScreen =
 
 export type LevelId = 'level1_pool' | 'level2_forest' | 'level3_town' | 'level4_lab';
 
-export type EnemyArchetype = 'slow_heavy' | 'fast_weak' | 'boss_portal';
+export type EnemyArchetype = 'slow_heavy' | 'fast_weak' | 'phantom' | 'boss_portal';
 
 export type EnemyAIState =
   | 'patrol'
@@ -79,6 +82,10 @@ export interface GameHudState {
   levelId: LevelId;
   levelTitle: string;
   objectiveText: string;
+  playerCatId: CatModelId;
+  playerName: string;
+  allyCatId: CatModelId;
+  allyName: string;
   health: number;
   maxHealth: number;
   stamina: number;
@@ -114,6 +121,7 @@ export interface SavedProgress {
   hasBat: boolean;
   completedIntro: boolean;
   muted: boolean;
+  selectedCat: CatModelId;
 }
 
 export interface InputState {

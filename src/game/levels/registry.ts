@@ -13,7 +13,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     subtitle: 'Intro cinematográfica',
     implemented: true,
     description:
-      'Noche de verano de 1984. Clara nada sola en la piscina municipal cuando las luces parpadean y algo emerge del fondo.',
+      'Noche de verano de 1984. Una visita solitaria a la piscina municipal se tuerce cuando las luces parpadean y un demonio emerge del fondo.',
     plannedEnemies: ['slow_heavy'],
     environmentMood: {
       fogColor: 0x050b16,
@@ -31,8 +31,8 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     subtitle: 'Prototipo jugable',
     implemented: true,
     description:
-      'Tomás libera a Clara de la guarida en el Umbral. Cruza el sendero entre la niebla con la linterna, encuentra el bate improvisado y alcanza la grieta hacia el pueblo.',
-    plannedEnemies: ['slow_heavy'],
+      'Tras escapar de la guarida en el Umbral, cruza el sendero entre la niebla con la linterna, evita a las criaturas y alcanza la grieta hacia el pueblo.',
+    plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom'],
     environmentMood: {
       fogColor: 0x060b16,
       fogDensity: 0.044,
@@ -50,7 +50,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     implemented: false,
     description:
       'Calles desiertas, semáforos rotos y bicicletas tiradas bajo una lluvia de ceniza. Introduce rastreadores rápidos y emboscadas coordinadas.',
-    plannedEnemies: ['slow_heavy', 'fast_weak'],
+    plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom'],
     environmentMood: {
       fogColor: 0x080c15,
       fogDensity: 0.04,
@@ -68,7 +68,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     implemented: false,
     description:
       'Pasillos con sirenas rojas de emergencia y el generador abierto hacia el mundo real, custodiado por el Guardián del Umbral.',
-    plannedEnemies: ['slow_heavy', 'fast_weak', 'boss_portal'],
+    plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom', 'boss_portal'],
     environmentMood: {
       fogColor: 0x12060b,
       fogDensity: 0.048,

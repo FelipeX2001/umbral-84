@@ -1,7 +1,13 @@
 import * as THREE from 'three';
-import { createEnemyModel, createPlayerModel, CharacterRig, EnemyRig } from '../assets/models';
+import {
+  CharacterLibrary,
+  CharacterRig,
+  EnemyRig,
+  resetCharacterRigPose,
+} from '../assets/characterLibrary';
 import { ProceduralTextureSet } from '../assets/textures';
 import { RetroSynthAudio } from '../audio/synthAudio';
+import { CatModelId } from '../characters';
 import { SubtitleCue } from '../types';
 
 export interface PoolCinematicState {
@@ -15,12 +21,19 @@ export interface PoolCinematicState {
 export class Level1PoolScene {
   public readonly group = new THREE.Group();
 
+  private readonly library: CharacterLibrary;
+  private readonly contactShadowTex: THREE.Texture;
+  private catId: CatModelId;
+  private playerName: string;
+  private allyName: string;
+
   private waterMesh: THREE.Mesh;
   private waterGeo: THREE.PlaneGeometry;
   private waterBasePositions: Float32Array;
   private waterMat: THREE.MeshStandardMaterial;
 
-  private clara: CharacterRig;
+  private protagonist: CharacterRig;
+  private swimSurfaceY: number;
   private creature: EnemyRig;
 
   private poolLights: THREE.PointLight[] = [];
@@ -42,7 +55,19 @@ export class Level1PoolScene {
   private readonly _colorTeal = new THREE.Color(0x0b4c6b);
   private readonly _colorAbyss = new THREE.Color(0x03060d);
 
-  constructor(textures: ProceduralTextureSet) {
+  constructor(
+    textures: ProceduralTextureSet,
+    library: CharacterLibrary,
+    initialCatId: CatModelId,
+    playerName: string,
+    allyName: string,
+  ) {
+    this.library = library;
+    this.contactShadowTex = textures.contactShadow;
+    this.catId = initialCatId;
+    this.playerName = playerName;
+    this.allyName = allyName;
+
     // Ground surrounding deck (extends far to merge into fog)
     const lawnMat = new THREE.MeshStandardMaterial({
       color: 0x0b141e,
@@ -235,15 +260,18 @@ export class Level1PoolScene {
     canopies.computeBoundingSphere();
     this.group.add(trunks, canopies);
 
-    // Clara swimming in the pool
-    this.clara = createPlayerModel(textures.contactShadow);
-    this.clara.root.position.set(0, -1.02, 2.2);
-    this.clara.root.rotation.y = Math.PI;
-    if (this.clara.flashlightPivot) this.clara.flashlightPivot.visible = false;
-    this.group.add(this.clara.root);
+    // Chosen cat swimming in the pool
+    this.protagonist = this.library.createCatRig(initialCatId, textures.contactShadow, {
+      withBat: false,
+      showFlashlight: false,
+    });
+    this.swimSurfaceY = -0.22 - this.protagonist.height * 0.52;
+    this.protagonist.root.position.set(0, this.swimSurfaceY, 2.2);
+    this.protagonist.root.rotation.y = Math.PI;
+    this.group.add(this.protagonist.root);
 
-    // Dark-dimension creature lurking beneath pool water
-    this.creature = createEnemyModel('slow_heavy', textures.contactShadow);
+    // Dark-dimension demon lurking beneath pool water
+    this.creature = this.library.createEnemyRig('slow_heavy', textures.contactShadow);
     this.creature.root.position.set(0, -4.4, -1.4);
     this.group.add(this.creature.root);
 
@@ -269,6 +297,26 @@ export class Level1PoolScene {
     this.group.add(this.spores);
   }
 
+  public setCharacters(catId: CatModelId, playerName: string, allyName: string): void {
+    this.playerName = playerName;
+    this.allyName = allyName;
+    if (catId === this.catId) return;
+
+    const prevPos = this.protagonist.root.position.clone();
+    const prevRot = this.protagonist.root.rotation.clone();
+    this.group.remove(this.protagonist.root);
+
+    this.catId = catId;
+    this.protagonist = this.library.createCatRig(catId, this.contactShadowTex, {
+      withBat: false,
+      showFlashlight: false,
+    });
+    this.swimSurfaceY = -0.22 - this.protagonist.height * 0.52;
+    this.protagonist.root.position.set(prevPos.x, this.swimSurfaceY, prevPos.z);
+    this.protagonist.root.rotation.copy(prevRot);
+    this.group.add(this.protagonist.root);
+  }
+
   public reset(): void {
     this.elapsed = 0;
     this.triggeredFlickerSound = false;
@@ -287,25 +335,23 @@ export class Level1PoolScene {
     this.emergencyLight.intensity = 0.2;
     this.emergencyBulbMat.emissiveIntensity = 0.2;
 
-    // Restore Clara's position and full rig rotations
-    this.clara.root.position.set(0, -1.02, 2.2);
-    this.clara.root.rotation.set(0, Math.PI, 0);
-    this.clara.body.rotation.set(0, 0, 0);
-    this.clara.head.rotation.set(0, 0, 0);
-    this.clara.leftArm.rotation.set(0, 0, 0);
-    this.clara.rightArm.rotation.set(0, 0, 0);
-    this.clara.leftLeg.rotation.set(0, 0, 0);
-    this.clara.rightLeg.rotation.set(0, 0, 0);
+    // Restore protagonist position and full rest pose
+    this.protagonist.root.position.set(0, this.swimSurfaceY, 2.2);
+    this.protagonist.root.rotation.set(0, Math.PI, 0);
+    resetCharacterRigPose(this.protagonist);
 
-    // Restore creature's position and full rig rotations
+    // Restore demon creature position and full rest pose (including jaw & tail)
     this.creature.root.position.set(0, -4.4, -1.4);
     this.creature.root.rotation.set(0, 0, 0);
-    this.creature.torso.rotation.set(0, 0, 0);
-    this.creature.head.rotation.set(0, 0, 0);
-    this.creature.leftArm.rotation.set(0, 0, 0);
-    this.creature.rightArm.rotation.set(0, 0, 0);
-    this.creature.leftLeg.rotation.set(0, 0, 0);
-    this.creature.rightLeg.rotation.set(0, 0, 0);
+    this.creature.torso.position.copy(this.creature.rest.torso.position);
+    this.creature.torso.rotation.copy(this.creature.rest.torso.rotation);
+    this.creature.head.rotation.copy(this.creature.rest.head.rotation);
+    this.creature.leftArm.rotation.copy(this.creature.rest.leftArm.rotation);
+    this.creature.rightArm.rotation.copy(this.creature.rest.rightArm.rotation);
+    this.creature.leftLeg.rotation.copy(this.creature.rest.leftLeg.rotation);
+    this.creature.rightLeg.rotation.copy(this.creature.rest.rightLeg.rotation);
+    this.creature.tail.rotation.copy(this.creature.rest.tail.rotation);
+    this.creature.jaw.rotation.copy(this.creature.rest.jaw.rotation);
 
     // Restore water color, flat base wave positions, and spores opacity
     this.waterMat.color.copy(this._colorTeal);
@@ -353,6 +399,9 @@ export class Level1PoolScene {
       spAttr.needsUpdate = true;
     }
 
+    const pRest = this.protagonist.rest;
+    const cRest = this.creature.rest;
+
     // Lighting & story choreography
     let phaseLabel = 'La Piscina · 23:18';
     let subtitle: SubtitleCue | null = null;
@@ -364,13 +413,18 @@ export class Level1PoolScene {
       subtitle =
         t < 2.1
           ? { speaker: 'Valdeluna, 1984', text: 'Piscina municipal. Última hora de la noche.', tone: 'system' }
-          : { speaker: 'Clara', text: 'Solo un largo más antes de volver a casa...', tone: 'normal' };
+          : { speaker: this.playerName, text: 'Solo un largo más antes de volver a casa...', tone: 'normal' };
 
       const swimZ = 2.6 - t * 0.55;
-      this.clara.root.position.set(Math.sin(t * 1.4) * 0.18, -1.0 + Math.sin(t * 3.5) * 0.04, swimZ);
-      this.clara.leftArm.rotation.x = -1.2 + Math.sin(t * 5.0) * 0.55;
-      this.clara.rightArm.rotation.x = -1.2 - Math.sin(t * 5.0) * 0.55;
-      this.clara.body.rotation.x = 0.25;
+      this.protagonist.root.position.set(
+        Math.sin(t * 1.4) * 0.18,
+        this.swimSurfaceY + Math.sin(t * 3.5) * 0.04,
+        swimZ,
+      );
+      this.protagonist.leftArm.rotation.x = pRest.leftArm.rotation.x - 1.1 + Math.sin(t * 5.0) * 0.45;
+      this.protagonist.rightArm.rotation.x = pRest.rightArm.rotation.x - 1.1 - Math.sin(t * 5.0) * 0.45;
+      this.protagonist.body.rotation.x = pRest.body.rotation.x + 0.22;
+      this.protagonist.tail.rotation.y = pRest.tail.rotation.y + Math.sin(t * 3.2) * 0.25;
 
       // Smooth orbital camera
       const angle = 0.45 + t * 0.12;
@@ -391,8 +445,8 @@ export class Level1PoolScene {
 
       subtitle =
         t < 6.4
-          ? { speaker: 'Clara', text: '¿Qué pasa con los focos? ¿Hay alguien en la caseta?', tone: 'normal' }
-          : { speaker: 'Clara', text: 'El agua... está helada. Algo se mueve abajo.', tone: 'warning' };
+          ? { speaker: this.playerName, text: '¿Qué pasa con los focos? ¿Hay alguien en la caseta?', tone: 'normal' }
+          : { speaker: this.playerName, text: 'El agua... está helada. Algo se mueve abajo.', tone: 'warning' };
 
       const darkenT = (t - 4.5) / 4.0;
       this.waterMat.color.copy(this._colorTeal).lerp(this._colorAbyss, darkenT);
@@ -410,20 +464,22 @@ export class Level1PoolScene {
       this.emergencyLight.intensity = redPulse;
       this.emergencyBulbMat.emissiveIntensity = 3.2;
 
-      // Clara treads water nervously looking around
-      this.clara.root.position.set(0, -1.04 + Math.sin(t * 4.5) * 0.05, 0.2);
-      this.clara.body.rotation.x = 0.04;
-      this.clara.head.rotation.y = Math.sin(t * 2.4) * 0.65;
-      this.clara.leftArm.rotation.x = -0.3 + Math.sin(t * 6) * 0.2;
-      this.clara.rightArm.rotation.x = -0.3 - Math.sin(t * 6) * 0.2;
+      // Protagonist treads water nervously looking around, tail bristled
+      this.protagonist.root.position.set(0, this.swimSurfaceY - 0.02 + Math.sin(t * 4.5) * 0.05, 0.2);
+      this.protagonist.body.rotation.x = pRest.body.rotation.x + 0.04;
+      this.protagonist.head.rotation.y = pRest.head.rotation.y + Math.sin(t * 2.4) * 0.65;
+      this.protagonist.leftArm.rotation.x = pRest.leftArm.rotation.x - 0.3 + Math.sin(t * 6) * 0.2;
+      this.protagonist.rightArm.rotation.x = pRest.rightArm.rotation.x - 0.3 - Math.sin(t * 6) * 0.2;
+      this.protagonist.tail.rotation.x = pRest.tail.rotation.x + 0.45;
+      this.protagonist.tail.rotation.y = pRest.tail.rotation.y + Math.sin(t * 18) * 0.12;
 
-      // Creature rises subtly just beneath the surface
+      // Demon rises subtly just beneath the surface
       this.creature.root.position.set(0, -4.4 + darkenT * 2.3, -1.25);
 
       camera.position.set(5.4 - darkenT * 1.4, 2.4 - darkenT * 0.4, 5.2 - darkenT * 1.2);
       camera.lookAt(0, 0.1, -0.3);
     } else if (t < 13.0) {
-      // Phase 3: Creature emerges and drags Clara into the Dark Dimension
+      // Phase 3: Demon emerges with open jaw and drags protagonist into the Dark Dimension
       phaseLabel = 'El Umbral se abre';
       dangerLevel = 1.0;
       const p = (t - 8.5) / 4.5;
@@ -440,8 +496,8 @@ export class Level1PoolScene {
 
       subtitle =
         p < 0.55
-          ? { speaker: 'Clara', text: '¡NO! ¡SUÉLTAME!', tone: 'warning' }
-          : { speaker: 'El Umbral', text: 'El agua la arrastra hacia el otro lado...', tone: 'system' };
+          ? { speaker: this.playerName, text: '¡NO! ¡SUÉLTAME!', tone: 'warning' }
+          : { speaker: 'El Umbral', text: 'El agua te arrastra hacia el otro lado...', tone: 'system' };
 
       // Pool lamps die completely, only red emergency light remains
       this.poolLights.forEach((l, i) => {
@@ -453,15 +509,17 @@ export class Level1PoolScene {
       if (p < 0.45) {
         const rise = p / 0.45;
         this.creature.root.position.set(0, -2.1 + rise * 1.95, -1.1 + rise * 0.55);
-        this.creature.leftArm.rotation.x = -1.65;
-        this.creature.rightArm.rotation.x = -1.65;
-        this.clara.root.position.set(0, -1.0, 0.2 + rise * 0.15);
+        this.creature.leftArm.rotation.x = cRest.leftArm.rotation.x - 1.35;
+        this.creature.rightArm.rotation.x = cRest.rightArm.rotation.x - 1.35;
+        this.creature.jaw.rotation.x = cRest.jaw.rotation.x + 0.65 * rise;
+        this.protagonist.root.position.set(0, this.swimSurfaceY, 0.2 + rise * 0.15);
       } else {
         const drag = (p - 0.45) / 0.55;
         this.creature.root.position.set(0, -0.15 - drag * 2.9, -0.55);
-        this.clara.root.position.set(0, -1.0 - drag * 2.2, 0.35 - drag * 0.45);
-        this.clara.leftArm.rotation.x = -2.6;
-        this.clara.rightArm.rotation.x = -2.5;
+        this.creature.jaw.rotation.x = cRest.jaw.rotation.x + 0.55;
+        this.protagonist.root.position.set(0, this.swimSurfaceY - drag * 2.2, 0.35 - drag * 0.45);
+        this.protagonist.leftArm.rotation.x = pRest.leftArm.rotation.x - 2.1;
+        this.protagonist.rightArm.rotation.x = pRest.rightArm.rotation.x - 2.0;
       }
 
       // Dramatic shaky zoom toward the pool surface
@@ -473,7 +531,7 @@ export class Level1PoolScene {
       );
       camera.lookAt(0, Math.max(-1.6, 0.25 - p * 1.5), -0.2);
     } else {
-      // Phase 4: Transition beat — Tomás rescues Clara in the lair
+      // Phase 4: Transition beat — companion rescues protagonist in the lair
       phaseLabel = 'Despertar en el Umbral';
       dangerLevel = 0.35;
       if (!this.triggeredRescueCue) {
@@ -484,12 +542,12 @@ export class Level1PoolScene {
       subtitle =
         t < 15.2
           ? {
-              speaker: 'Tomás',
-              text: '¡Clara! ¡Despierta! Logré sacarte de su guarida antes de que volviera.',
+              speaker: this.allyName,
+              text: `¡${this.playerName}! ¡Despierta! Logré sacarte de su guarida antes de que volviera.`,
               tone: 'ally',
             }
           : {
-              speaker: 'Tomás',
+              speaker: this.allyName,
               text: 'Toma mi linterna. La luz intensa los paraliza. ¡Sigamos el sendero hacia el portal!',
               tone: 'ally',
             };

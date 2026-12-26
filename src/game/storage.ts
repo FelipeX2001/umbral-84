@@ -1,3 +1,4 @@
+import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
 import { LevelId, SavedProgress } from './types';
 
 const STORAGE_KEY = 'umbral84_progress_v1';
@@ -8,6 +9,7 @@ const DEFAULT_PROGRESS: SavedProgress = {
   hasBat: false,
   completedIntro: false,
   muted: false,
+  selectedCat: DEFAULT_PLAYER_CAT,
 };
 
 export function loadProgress(): SavedProgress {
@@ -21,6 +23,9 @@ export function loadProgress(): SavedProgress {
       hasBat: Boolean(parsed.hasBat),
       completedIntro: Boolean(parsed.completedIntro),
       muted: Boolean(parsed.muted),
+      selectedCat: isCatModelId(parsed.selectedCat)
+        ? parsed.selectedCat
+        : DEFAULT_PROGRESS.selectedCat,
     };
   } catch {
     return { ...DEFAULT_PROGRESS };

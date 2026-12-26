@@ -20,6 +20,7 @@ export class RetroSynthAudio {
   private dangerLevel = 0;
   private mode: 'title' | 'pool' | 'forest' | 'paused' = 'title';
   private muted = false;
+  private silenced = false;
   private unlocked = false;
 
   // Classic 80s dark minor arpeggio (D minor / Phrygian tension)
@@ -70,10 +71,29 @@ export class RetroSynthAudio {
     return this.muted;
   }
 
+  public setSilence(silent: boolean): void {
+    if (this.silenced === silent) return;
+    this.silenced = silent;
+    if (!this.ctx || !this.musicGain || !this.droneGain) return;
+    const now = this.ctx.currentTime;
+    if (silent) {
+      this.musicGain.gain.setTargetAtTime(0.0001, now, 0.14);
+      this.droneGain.gain.setTargetAtTime(0.0001, now, 0.12);
+    } else {
+      const targetMusic = this.mode === 'paused' ? 0.14 : this.mode === 'title' ? 0.32 : 0.44;
+      this.musicGain.gain.setTargetAtTime(targetMusic, now, 0.35);
+      this.droneGain.gain.setTargetAtTime(0.18 + this.dangerLevel * 0.16, now, 0.3);
+    }
+  }
+
   public setMode(mode: 'title' | 'pool' | 'forest' | 'paused'): void {
     this.mode = mode;
     if (!this.ctx || !this.musicGain || !this.droneFilter) return;
     const now = this.ctx.currentTime;
+    if (this.silenced) {
+      this.musicGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      return;
+    }
     if (mode === 'paused') {
       this.musicGain.gain.setTargetAtTime(0.14, now, 0.2);
     } else if (mode === 'title') {
@@ -87,6 +107,11 @@ export class RetroSynthAudio {
     this.dangerLevel = dangerLevel;
     if (!this.ctx || !this.droneFilter || !this.droneGain || this.muted) return;
     const now = this.ctx.currentTime;
+    if (this.silenced) {
+      this.droneGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      return;
+    }
+
     const cutoff = this.mode === 'pool' ? 240 + dangerLevel * 380 : 180 + dangerLevel * 540;
     this.droneFilter.frequency.setTargetAtTime(cutoff, now, 0.15);
     this.droneGain.gain.setTargetAtTime(0.18 + dangerLevel * 0.16, now, 0.2);
@@ -133,7 +158,7 @@ export class RetroSynthAudio {
   private startArpeggiator(): void {
     if (this.arpTimer !== null) window.clearInterval(this.arpTimer);
     this.arpTimer = window.setInterval(() => {
-      if (!this.ctx || !this.musicGain || this.muted || this.ctx.state !== 'running') return;
+      if (!this.ctx || !this.musicGain || this.muted || this.silenced || this.ctx.state !== 'running') return;
       if (this.mode === 'paused') return;
 
       const notes = this.mode === 'pool' ? this.arpNotesPool : this.arpNotesForest;
@@ -391,6 +416,110 @@ export class RetroSynthAudio {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.32);
+  }
+
+  public playAgitatedBreath(intensity = 0.65): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const phases = [
+      { offset: 0, duration: 0.24, freqStart: 920, freqEnd: 620, peak: 0.14 * intensity },
+      { offset: 0.28, duration: 0.28, freqStart: 540, freqEnd: 310, peak: 0.18 * intensity },
+    ];
+    for (const p of phases) {
+      const start = now + p.offset;
+      const sampleCount = Math.floor(this.ctx.sampleRate * p.duration);
+      const buffer = this.ctx.createBuffer(1, sampleCount, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < sampleCount; i++) {
+        const env = Math.sin((i / sampleCount) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(p.freqStart, start);
+      filter.frequency.exponentialRampToValueAtTime(p.freqEnd, start + p.duration);
+      filter.Q.value = 2.6;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(p.peak, start + p.duration * 0.35);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + p.duration);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      noise.start(start);
+    }
+  }
+
+  public playSilhouetteSting(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(110, now);
+    osc1.frequency.exponentialRampToValueAtTime(92.5, now + 1.45);
+
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(116.54, now);
+    osc2.frequency.exponentialRampToValueAtTime(98.0, now + 1.45);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(340, now);
+    filter.frequency.exponentialRampToValueAtTime(140, now + 1.45);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.32);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 1.55);
+    osc2.stop(now + 1.55);
+  }
+
+  public playPolePowerDown(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Relay clack
+    const clack = this.ctx.createOscillator();
+    const clackGain = this.ctx.createGain();
+    clack.type = 'square';
+    clack.frequency.setValueAtTime(640, now);
+    clack.frequency.exponentialRampToValueAtTime(160, now + 0.04);
+    clackGain.gain.setValueAtTime(0.2, now);
+    clackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    clack.connect(clackGain);
+    clackGain.connect(this.sfxGain);
+    clack.start(now);
+    clack.stop(now + 0.05);
+
+    // Dying electrical hum
+    const hum = this.ctx.createOscillator();
+    const humGain = this.ctx.createGain();
+    hum.type = 'sawtooth';
+    hum.frequency.setValueAtTime(120, now + 0.02);
+    hum.frequency.exponentialRampToValueAtTime(42, now + 0.36);
+    humGain.gain.setValueAtTime(0.14, now + 0.02);
+    humGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    hum.connect(humGain);
+    humGain.connect(this.sfxGain);
+    hum.start(now + 0.02);
+    hum.stop(now + 0.4);
   }
 
   public dispose(): void {

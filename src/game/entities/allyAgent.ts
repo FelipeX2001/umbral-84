@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CharacterRig, createAllyModel } from '../assets/models';
+import { ALLY_BALANCE } from '../balance';
 import { CircleObstacle, forestGroundHeightAt, resolveForestMovement } from '../levels/terrain';
 import { AllyAIState, SubtitleCue } from '../types';
 import { EnemyAgent } from './enemyAgent';
@@ -19,10 +20,11 @@ export interface AllyUpdateOutput {
 export class AllyAgent {
   public readonly rig: CharacterRig;
   public state: AllyAIState = 'follow';
-  public readonly distractMaxCooldown = 14.0;
+  public readonly distractMaxCooldown = ALLY_BALANCE.distractCooldown;
   public distractCooldown = 0;
 
   private animPhase = 0;
+  private stuckTimer = 0;
   private flareMesh: THREE.Mesh;
   private flareLight: THREE.PointLight;
   private flareTimer = 0;
@@ -39,21 +41,22 @@ export class AllyAgent {
     sceneGroup.add(this.rig.root);
 
     // Distraction spark/flare pebble tossed by Tomás
+    // Keep flareLight always visible in sceneGroup with intensity = 0 when inactive to avoid shader recompilation
     const flareMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
     this.flareMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), flareMat);
     this.flareMesh.visible = false;
-    this.flareLight = new THREE.PointLight(0xf97316, 4.5, 11, 1.8);
-    this.flareLight.visible = false;
-    this.flareMesh.add(this.flareLight);
+    this.flareLight = new THREE.PointLight(0xf97316, 0, 11, 1.8);
     sceneGroup.add(this.flareMesh);
+    sceneGroup.add(this.flareLight);
   }
 
   public resetNear(playerPos: THREE.Vector3, keepSpoken = false): void {
     this.state = 'follow';
     this.distractCooldown = 0;
+    this.stuckTimer = 0;
     this.flareTimer = 0;
     this.flareMesh.visible = false;
-    this.flareLight.visible = false;
+    this.flareLight.intensity = 0;
     this.hintCooldown = 1.5;
     if (!keepSpoken) this.spokenFlags.clear();
 
@@ -93,16 +96,20 @@ export class AllyAgent {
 
     this.flareMesh.position.copy(this.flarePos);
     this.flareMesh.visible = true;
-    this.flareLight.visible = true;
-    this.flareTimer = 6.2;
+    this.flareLight.position.copy(this.flarePos);
+    this.flareLight.intensity = 4.5;
+    this.flareTimer = ALLY_BALANCE.flareDuration;
     this.distractCooldown = this.distractMaxCooldown;
     this.state = 'distract';
 
     // Lure all nearby enemies toward the thrown flare
     let lured = 0;
     for (const e of enemies) {
-      if (e.state !== 'defeated' && e.getPosition().distanceTo(this.flarePos) < 22) {
-        e.distractTo(this.flarePos, 6.2);
+      if (
+        e.state !== 'defeated' &&
+        e.getPosition().distanceTo(this.flarePos) < ALLY_BALANCE.flareLureRadius
+      ) {
+        e.distractTo(this.flarePos, ALLY_BALANCE.flareDuration);
         lured += 1;
       }
     }
@@ -143,7 +150,7 @@ export class AllyAgent {
       this.flareLight.intensity = 3.5 + Math.sin(this.flareTimer * 26) * 1.4;
       if (this.flareTimer <= 0) {
         this.flareMesh.visible = false;
-        this.flareLight.visible = false;
+        this.flareLight.intensity = 0;
         this.state = 'follow';
       }
     }
@@ -161,25 +168,54 @@ export class AllyAgent {
     );
 
     const pos = this.rig.root.position;
+    const distToPlayer = Math.hypot(playerPos.x - pos.x, playerPos.z - pos.z);
     this._moveDir.set(this._desiredPos.x - pos.x, 0, this._desiredPos.z - pos.z);
     const distToSpot = this._moveDir.length();
 
     let speed = 0;
     if (distToSpot > 0.75) {
       this._moveDir.divideScalar(distToSpot);
-      speed = distToSpot > 5.5 ? 5.6 : distToSpot > 2.2 ? 4.1 : 2.5;
+      // Scale speed smoothly with distance so Tomás keeps up even when Clara sprints
+      speed = THREE.MathUtils.clamp(
+        2.4 + distToSpot * ALLY_BALANCE.speedDistanceSlope,
+        ALLY_BALANCE.minSpeed,
+        ALLY_BALANCE.maxSpeed,
+      );
+      const prevX = pos.x;
+      const prevZ = pos.z;
       const nextX = pos.x + this._moveDir.x * speed * dt;
       const nextZ = pos.z + this._moveDir.z * speed * dt;
       const resolved = resolveForestMovement(nextX, nextZ, 0.42, obstacles);
       pos.x = resolved.x;
       pos.z = resolved.z;
 
+      const moved = Math.hypot(pos.x - prevX, pos.z - prevZ);
+      if (distToSpot > 2.4 && moved < speed * dt * 0.25) {
+        this.stuckTimer += dt;
+      } else {
+        this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
+      }
+
       const desiredYaw = Math.atan2(this._moveDir.x, this._moveDir.z);
       let diff = desiredYaw - this.rig.root.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.rig.root.rotation.y += diff * Math.min(1, dt * 8);
+    } else {
+      this.stuckTimer = 0;
     }
+
+    // If too far or stuck on obstacles, warp behind Clara out of camera view
+    if (distToPlayer > ALLY_BALANCE.warpDistance || this.stuckTimer > ALLY_BALANCE.stuckWarpTime) {
+      const warpX = playerPos.x + backX * ALLY_BALANCE.warpBehindDistance + leftX * 1.5;
+      const warpZ = playerPos.z + backZ * ALLY_BALANCE.warpBehindDistance + leftZ * 1.5;
+      const resolvedWarp = resolveForestMovement(warpX, warpZ, 0.42, obstacles);
+      pos.x = resolvedWarp.x;
+      pos.z = resolvedWarp.z;
+      this.rig.root.rotation.y = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+      this.stuckTimer = 0;
+    }
+
     pos.y = forestGroundHeightAt(pos.x, pos.z);
 
     // Limb animation
@@ -198,7 +234,11 @@ export class AllyAgent {
       if (d < nearestEnemyDist) nearestEnemyDist = d;
     }
 
-    if (nearestEnemyDist < 4.8 && playerHealth <= 55 && this.distractCooldown <= 0) {
+    if (
+      nearestEnemyDist < ALLY_BALANCE.autoDistractEnemyDist &&
+      playerHealth <= ALLY_BALANCE.autoDistractHealthThreshold &&
+      this.distractCooldown <= 0
+    ) {
       const auto = this.triggerDistraction(playerPos, playerYaw, enemies);
       if (auto.success) {
         triggeredDistraction = true;
@@ -213,7 +253,7 @@ export class AllyAgent {
         this.spokenFlags.add('start_guide');
         hintCue = {
           speaker: 'Tomás',
-          text: 'Sigue los postes parpadeantes. Mantén la luz intensa sobre los monstruos para paralizarlos.',
+          text: 'Sigue los postes. Si apagas la linterna y te agachas detrás de los árboles, casi no te ven.',
           tone: 'ally',
         };
         this.hintCooldown = 6.5;
@@ -222,7 +262,7 @@ export class AllyAgent {
         this.state = 'warn';
         hintCue = {
           speaker: 'Tomás',
-          text: '¡Shh! Uno de ellos patrulla adelante. Apunta con el haz fuerte o dime que lo distraiga.',
+          text: '¡Shh! Uno patrulla adelante. Rodéalo a oscuras, paralízalo con el haz fuerte o dime que lo distraiga.',
           tone: 'ally',
         };
         this.hintCooldown = 6.0;
@@ -230,7 +270,7 @@ export class AllyAgent {
         this.spokenFlags.add('bat_hint');
         hintCue = {
           speaker: 'Tomás',
-          text: 'Mira esa caseta del guardabosques a la derecha... hay un bate en la caja. Te servirá.',
+          text: 'En esa caseta a la derecha hay un bate, por si quieres defenderte... o podemos seguir en silencio.',
           tone: 'ally',
         };
         this.hintCooldown = 6.0;

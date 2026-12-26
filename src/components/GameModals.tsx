@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
@@ -23,8 +23,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onReturnToTitle,
   onToggleMute,
 }) => {
-  const saved = loadProgress();
+  const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  useEffect(() => {
+    setConfirmResetOpen(false);
+  }, [hud.screen]);
+
+  const handleStartStoryClick = () => {
+    if (hasSavedCheckpoint) {
+      setConfirmResetOpen(true);
+    } else {
+      onStartStory();
+    }
+  };
 
   if (hud.screen === 'title') {
     return (
@@ -67,7 +80,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onStartStory}
+                onClick={handleStartStoryClick}
                 className="px-6 py-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
                 <Play className="w-4 h-4 fill-current" />
@@ -126,6 +139,45 @@ export const GameModals: React.FC<GameModalsProps> = ({
           <span>Escritorio: WASD mover · Mouse apuntar / clic izq. aturdir · E distraer · Espacio bate</span>
           <span>Móvil: Joystick izquierdo · Arrastrar derecha cámara · Botones táctiles</span>
         </div>
+
+        {/* Confirmation dialog before overwriting a saved checkpoint */}
+        {confirmResetOpen && (
+          <div className="fixed inset-0 z-40 bg-[#04070f]/86 flex items-center justify-center p-5">
+            <div className="w-full max-w-sm bg-[#080f1e] border border-slate-700/80 rounded-xl p-6 space-y-5">
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold tracking-wider text-red-400">
+                  PARTIDA GUARDADA
+                </p>
+                <h2 className="font-display text-3xl font-bold text-slate-50">
+                  ¿Reiniciar historia?
+                </h2>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Tienes un punto de control guardado. Si empiezas desde el Nivel 1 se borrará tu
+                  progreso actual.
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmResetOpen(false);
+                    onStartStory();
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-semibold transition-colors whitespace-nowrap"
+                >
+                  Borrar y empezar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetOpen(false)}
+                  className="py-2.5 px-4 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium transition-colors whitespace-nowrap"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

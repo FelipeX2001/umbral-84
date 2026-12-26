@@ -298,18 +298,19 @@ export function createEnemyModel(
   contactShadowTex: THREE.Texture,
 ): EnemyRig {
   const root = new THREE.Group();
-  const scale = archetype === 'boss_portal' ? 1.55 : archetype === 'fast_weak' ? 0.85 : 1.15;
-  root.add(createContactShadow(contactShadowTex, 0.8 * scale));
+  const isFast = archetype === 'fast_weak';
+  const scale = archetype === 'boss_portal' ? 1.55 : isFast ? 0.92 : 1.15;
+  root.add(createContactShadow(contactShadowTex, (isFast ? 0.68 : 0.8) * scale));
 
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: archetype === 'fast_weak' ? 0x161b28 : 0x0f121a,
-    roughness: 0.78,
-    metalness: 0.18,
+    color: isFast ? 0x141b29 : 0x0f121a,
+    roughness: isFast ? 0.68 : 0.78,
+    metalness: isFast ? 0.24 : 0.18,
   });
   const ridgeMat = new THREE.MeshStandardMaterial({
-    color: 0x222938,
-    roughness: 0.38,
-    metalness: 0.55,
+    color: isFast ? 0x2a3447 : 0x222938,
+    roughness: 0.36,
+    metalness: 0.58,
   });
   const eyeCoreMat = new THREE.MeshStandardMaterial({
     color: 0xff2233,
@@ -319,7 +320,108 @@ export function createEnemyModel(
     metalness: 0.1,
   });
 
-  // Articulated legs
+  if (isFast) {
+    // "Rastreador" (fast_weak): lower, leaner, digitigrade crouched stalker silhouette
+    const legUpperGeo = new THREE.CylinderGeometry(0.062, 0.042, 0.82, 7);
+    const leftLeg = new THREE.Group();
+    leftLeg.position.set(-0.22, 0.76, -0.08);
+    const lLeg = new THREE.Mesh(legUpperGeo, bodyMat);
+    lLeg.position.set(0, -0.38, 0.06);
+    lLeg.rotation.x = -0.22;
+    lLeg.castShadow = true;
+    leftLeg.add(lLeg);
+
+    const rightLeg = new THREE.Group();
+    rightLeg.position.set(0.22, 0.76, -0.08);
+    const rLeg = new THREE.Mesh(legUpperGeo, bodyMat);
+    rLeg.position.set(0, -0.38, 0.06);
+    rLeg.rotation.x = -0.22;
+    rLeg.castShadow = true;
+    rightLeg.add(rLeg);
+
+    const torso = new THREE.Group();
+    torso.position.set(0, 0.76, 0);
+
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.14, 0.78, 8), bodyMat);
+    chest.position.set(0, 0.36, 0.14);
+    chest.rotation.x = 0.56;
+    chest.castShadow = true;
+    torso.add(chest);
+
+    // Swept-back sharp dorsal fins (distinct from slow_heavy spikes)
+    const finGeo = new THREE.ConeGeometry(0.045, 0.34, 4);
+    for (let i = 0; i < 4; i++) {
+      const fin = new THREE.Mesh(finGeo, ridgeMat);
+      fin.position.set(0, 0.26 + i * 0.15, -0.14 + i * 0.05);
+      fin.rotation.x = -1.25;
+      torso.add(fin);
+    }
+
+    // Elongated predatory head jutting forward with horizontal crimson slit
+    const head = new THREE.Group();
+    head.position.set(0, 0.68, 0.42);
+    const cranium = new THREE.Mesh(new THREE.DodecahedronGeometry(0.21, 1), bodyMat);
+    cranium.scale.set(0.78, 0.82, 1.38);
+    cranium.castShadow = true;
+    const visorSlit = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.048, 0.07), eyeCoreMat);
+    visorSlit.position.set(0, 0.01, 0.25);
+    const earL = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.34, 4), ridgeMat);
+    earL.position.set(-0.13, 0.12, -0.1);
+    earL.rotation.set(-0.7, 0, 0.38);
+    const earR = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.34, 4), ridgeMat);
+    earR.position.set(0.13, 0.12, -0.1);
+    earR.rotation.set(-0.7, 0, -0.38);
+    head.add(cranium, visorSlit, earL, earR);
+    torso.add(head);
+
+    // Thin, whip-like elongated prowling arms with long blades/claws
+    const fastArmGeo = new THREE.CylinderGeometry(0.048, 0.032, 0.96, 6);
+    const fastClawGeo = new THREE.ConeGeometry(0.024, 0.28, 4);
+
+    const leftArm = new THREE.Group();
+    leftArm.position.set(-0.3, 0.58, 0.28);
+    const lArmMesh = new THREE.Mesh(fastArmGeo, bodyMat);
+    lArmMesh.position.y = -0.45;
+    lArmMesh.castShadow = true;
+    leftArm.add(lArmMesh);
+    for (let c = -1; c <= 1; c += 2) {
+      const claw = new THREE.Mesh(fastClawGeo, ridgeMat);
+      claw.position.set(c * 0.035, -1.0, 0.05);
+      claw.rotation.x = Math.PI + 0.3;
+      leftArm.add(claw);
+    }
+
+    const rightArm = new THREE.Group();
+    rightArm.position.set(0.3, 0.58, 0.28);
+    const rArmMesh = new THREE.Mesh(fastArmGeo, bodyMat);
+    rArmMesh.position.y = -0.45;
+    rArmMesh.castShadow = true;
+    rightArm.add(rArmMesh);
+    for (let c = -1; c <= 1; c += 2) {
+      const claw = new THREE.Mesh(fastClawGeo, ridgeMat);
+      claw.position.set(c * 0.035, -1.0, 0.05);
+      claw.rotation.x = Math.PI + 0.3;
+      rightArm.add(claw);
+    }
+
+    torso.add(leftArm, rightArm);
+    root.add(leftLeg, rightLeg, torso);
+    root.scale.setScalar(scale);
+
+    return {
+      root,
+      torso,
+      head,
+      leftArm,
+      rightArm,
+      leftLeg,
+      rightLeg,
+      eyeCoreMat,
+      bodyMat,
+    };
+  }
+
+  // Articulated legs (slow_heavy / boss_portal)
   const legGeo = new THREE.CylinderGeometry(0.095, 0.055, 0.95, 8);
   const leftLeg = new THREE.Group();
   leftLeg.position.set(-0.24, 0.95, 0);
@@ -424,6 +526,37 @@ export function createEnemyModel(
     eyeCoreMat,
     bodyMat,
   };
+}
+
+/**
+ * Misty featureless silhouette for scripted tension moments (no gore, no glowing eyes).
+ */
+export function createSilhouetteModel(): { group: THREE.Group; material: THREE.MeshBasicMaterial } {
+  const group = new THREE.Group();
+  const material = new THREE.MeshBasicMaterial({
+    color: 0x050811,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.5, 8), material);
+  body.position.y = 1.4;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), material);
+  head.position.set(0, 2.32, 0.08);
+  const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.05, 0.95, 6), material);
+  lLeg.position.set(-0.16, 0.48, 0);
+  const rLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.05, 0.95, 6), material);
+  rLeg.position.set(0.16, 0.48, 0);
+  const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 1.05, 6), material);
+  lArm.position.set(-0.34, 1.48, 0.04);
+  lArm.rotation.z = 0.14;
+  const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 1.05, 6), material);
+  rArm.position.set(0.34, 1.48, 0.04);
+  rArm.rotation.z = -0.14;
+
+  group.add(body, head, lLeg, rLeg, lArm, rArm);
+  return { group, material };
 }
 
 export function createBatGeometryGroup(): THREE.Group {

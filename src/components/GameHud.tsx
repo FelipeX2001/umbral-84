@@ -12,6 +12,7 @@ import {
   Radio,
   Volume2,
   VolumeX,
+  Wind,
 } from 'lucide-react';
 import { GameHudState } from '../game/types';
 
@@ -111,6 +112,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   if (hud.screen !== 'playing') return null;
 
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
+  const staminaPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
   const batteryPct = Math.max(0, Math.min(100, (hud.battery / hud.maxBattery) * 100));
   const distractReady = hud.allyDistractCooldown <= 0.1;
 
@@ -130,16 +132,16 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Slim Top Status Bar (<= 12% mobile height, zero clutter) */}
       <header
         data-ui-control="true"
-        className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#050912]/88 border-b border-slate-800/80 flex items-center justify-between gap-3"
+        className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#050912]/88 border-b border-slate-800/80 flex items-center justify-between gap-2 sm:gap-3"
       >
-        {/* Left: Health & Flashlight Battery */}
-        <div className="flex items-center gap-3 sm:gap-5 min-w-0">
+        {/* Left: Health, Stamina & Flashlight Battery */}
+        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
           {/* Health */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <Heart
               className={`w-4 h-4 shrink-0 ${healthPct <= 35 ? 'text-red-500' : 'text-slate-300'}`}
             />
-            <div className="w-20 sm:w-28">
+            <div className="w-16 sm:w-24">
               <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
                 <span>Salud</span>
                 <span className="font-mono-tabular">{hud.health}%</span>
@@ -155,16 +157,49 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
+          {/* Stamina / Crouch */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Wind
+              className={`w-4 h-4 shrink-0 ${
+                hud.exhausted
+                  ? 'text-red-400'
+                  : hud.isCrouching
+                    ? 'text-emerald-300'
+                    : 'text-slate-300'
+              }`}
+            />
+            <div className="w-16 sm:w-24">
+              <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
+                <span className={hud.exhausted ? 'text-red-300' : hud.isCrouching ? 'text-emerald-300' : ''}>
+                  {hud.exhausted ? 'Agitada' : hud.isCrouching ? 'Sigilo' : 'Energía'}
+                </span>
+                <span className="font-mono-tabular">{hud.stamina}%</span>
+              </div>
+              <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
+                <div
+                  className={`h-full transition-transform duration-150 origin-left ${
+                    hud.exhausted
+                      ? 'bg-red-500'
+                      : staminaPct <= 25
+                        ? 'bg-amber-400'
+                        : 'bg-slate-200'
+                  }`}
+                  style={{ transform: `scaleX(${staminaPct / 100})` }}
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Battery */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <BatteryCharging
               className={`w-4 h-4 shrink-0 ${
                 batteryPct <= 22 ? 'text-amber-400' : hud.flashlightFocused ? 'text-sky-300' : 'text-sky-400'
               }`}
             />
-            <div className="w-20 sm:w-28">
+            <div className="w-16 sm:w-24">
               <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
-                <span>{hud.flashlightFocused ? 'Haz intenso' : 'Batería'}</span>
+                <span>{hud.flashlightFocused ? 'Intenso' : 'Batería'}</span>
                 <span className="font-mono-tabular">{hud.battery}%</span>
               </div>
               <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
@@ -283,7 +318,16 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="whitespace-nowrap">
-                <strong className="text-slate-100">Arrastrar / F</strong> Apuntar y aturdir
+                <strong className="text-slate-100">Shift</strong> Correr
+              </span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className={`whitespace-nowrap ${hud.isCrouching ? 'text-emerald-300' : ''}`}>
+                <strong className={hud.isCrouching ? 'text-emerald-200' : 'text-slate-100'}>C</strong>{' '}
+                {hud.isCrouching ? 'Agachada' : 'Agacharse'}
+              </span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="whitespace-nowrap">
+                <strong className="text-slate-100">Clic / F</strong> Haz intenso
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span className="whitespace-nowrap">

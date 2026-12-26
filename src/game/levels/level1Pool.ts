@@ -275,10 +275,44 @@ export class Level1PoolScene {
     this.triggeredSplashSound = false;
     this.triggeredDragSound = false;
     this.triggeredRescueCue = false;
+
+    // Restore pool lights and bulbs so returning to title never stays dark
+    this.poolLights.forEach((l) => {
+      l.intensity = 7.5;
+    });
+    this.poolBulbMats.forEach((m) => {
+      m.emissiveIntensity = 2.6;
+    });
+    this.underWaterLight.intensity = 5.5;
+    this.emergencyLight.intensity = 0.2;
+    this.emergencyBulbMat.emissiveIntensity = 0.2;
+
+    // Restore Clara's position and full rig rotations
     this.clara.root.position.set(0, -1.02, 2.2);
     this.clara.root.rotation.set(0, Math.PI, 0);
+    this.clara.body.rotation.set(0, 0, 0);
+    this.clara.head.rotation.set(0, 0, 0);
+    this.clara.leftArm.rotation.set(0, 0, 0);
+    this.clara.rightArm.rotation.set(0, 0, 0);
+    this.clara.leftLeg.rotation.set(0, 0, 0);
+    this.clara.rightLeg.rotation.set(0, 0, 0);
+
+    // Restore creature's position and full rig rotations
     this.creature.root.position.set(0, -4.4, -1.4);
+    this.creature.root.rotation.set(0, 0, 0);
+    this.creature.torso.rotation.set(0, 0, 0);
+    this.creature.head.rotation.set(0, 0, 0);
+    this.creature.leftArm.rotation.set(0, 0, 0);
+    this.creature.rightArm.rotation.set(0, 0, 0);
+    this.creature.leftLeg.rotation.set(0, 0, 0);
+    this.creature.rightLeg.rotation.set(0, 0, 0);
+
+    // Restore water color, flat base wave positions, and spores opacity
     this.waterMat.color.copy(this._colorTeal);
+    const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
+    (pos.array as Float32Array).set(this.waterBasePositions);
+    pos.needsUpdate = true;
+    this.waterGeo.computeVertexNormals();
     (this.spores.material as THREE.PointsMaterial).opacity = 0;
   }
 

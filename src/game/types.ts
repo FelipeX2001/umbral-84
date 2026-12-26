@@ -81,6 +81,10 @@ export interface GameHudState {
   objectiveText: string;
   health: number;
   maxHealth: number;
+  stamina: number;
+  maxStamina: number;
+  exhausted: boolean;
+  isCrouching: boolean;
   battery: number;
   maxBattery: number;
   flashlightOn: boolean;
@@ -116,6 +120,7 @@ export interface InputState {
   moveX: number; // -1 left .. +1 right
   moveY: number; // -1 backward .. +1 forward
   sprint: boolean;
+  crouchTogglePressed: boolean;
   lookDeltaX: number;
   lookDeltaY: number;
   flashlightTogglePressed: boolean;

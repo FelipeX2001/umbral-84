@@ -5,10 +5,13 @@ import {
   createBatteryPickupModel,
   createCheckpointBeaconModel,
   createPortalModel,
+  createSilhouetteModel,
   PortalRig,
 } from '../assets/models';
 import { ProceduralTextureSet } from '../assets/textures';
-import { CheckpointData, EnemySpawnConfig, PickupData } from '../types';
+import { RetroSynthAudio } from '../audio/synthAudio';
+import { PACING_BALANCE } from '../balance';
+import { CheckpointData, EnemySpawnConfig, PickupData, SubtitleCue } from '../types';
 import { CircleObstacle, forestGroundHeightAt, forestPathCenterX } from './terrain';
 
 export interface ActivePickup {
@@ -23,10 +26,17 @@ export interface ActiveCheckpoint {
 }
 
 export interface FlickerPole {
+  z: number;
   light: THREE.PointLight;
   bulbMat: THREE.MeshStandardMaterial;
   baseIntensity: number;
   phase: number;
+  blackoutTimer: number;
+}
+
+export interface PacingUpdateOutput {
+  cue: SubtitleCue | null;
+  silenceActive: boolean;
 }
 
 export class Level2ForestScene {
@@ -42,6 +52,23 @@ export class Level2ForestScene {
   private flickerPoles: FlickerPole[] = [];
   private spores: THREE.Points;
   private sporeOffsets: Float32Array;
+
+  // Scripted horror pacing moments
+  private silhouetteMesh: THREE.Group;
+  private silhouetteMat: THREE.MeshBasicMaterial;
+  private silhouetteTriggered = false;
+  private silhouetteActive = false;
+  private silhouetteElapsed = 0;
+
+  private blackoutTriggered = false;
+  private blackoutActive = false;
+  private blackoutElapsed = 0;
+  private blackoutStepIndex = 0;
+  private readonly blackoutPoleOrder = [4, 3, 2, 1]; // Farthest ahead toward Clara
+
+  private silenceTriggered = false;
+  private silenceActive = false;
+  private silenceRemaining = 0;
 
   constructor(textures: ProceduralTextureSet) {
     this.playerStart.y = forestGroundHeightAt(this.playerStart.x, this.playerStart.z);
@@ -109,10 +136,10 @@ export class Level2ForestScene {
       rig.group.position.set(cp.x, y, cp.z);
       this.group.add(rig.group);
       this.checkpoints.push({ data: cp, rig });
-      this.obstacles.push({ x: cp.x, z: cp.z, radius: 0.45 });
+      this.obstacles.push({ x: cp.x, z: cp.z, radius: 0.45, blocksVision: false });
     });
 
-    // 9. Collectible batteries + improvised bat
+    // 9. Collectible batteries + improvised bat (optional)
     const pickupDefs: PickupData[] = [
       { id: 'bat_1', kind: 'battery', x: forestPathCenterX(-9) + 2.1, z: -9, collected: false },
       { id: 'bat_2', kind: 'battery', x: forestPathCenterX(-26) - 2.8, z: -26, collected: false },
@@ -134,7 +161,14 @@ export class Level2ForestScene {
     this.portalRig.group.position.copy(this.portalPosition);
     this.group.add(this.portalRig.group);
 
-    // 11. Floating dark-dimension spore particles (wrap around player position)
+    // 11. Distant shadow silhouette for Pacing Moment 1 (hidden until triggered)
+    const sil = createSilhouetteModel();
+    this.silhouetteMesh = sil.group;
+    this.silhouetteMat = sil.material;
+    this.silhouetteMesh.visible = false;
+    this.group.add(this.silhouetteMesh);
+
+    // 12. Floating dark-dimension spore particles (wrap around player position)
     const sporeCount = 650;
     this.sporeOffsets = new Float32Array(sporeCount * 3);
     for (let i = 0; i < sporeCount; i++) {
@@ -157,7 +191,7 @@ export class Level2ForestScene {
     this.spores.frustumCulled = false;
     this.group.add(this.spores);
 
-    // 12. Enemy patrol spawns (slow_heavy Stalker archetype for Level 2 prototype)
+    // 13. Enemy patrol spawns: slow_heavy -> fast_weak -> slow_heavy
     this.enemySpawns = [
       {
         id: 'stalker_1',
@@ -170,8 +204,8 @@ export class Level2ForestScene {
         ],
       },
       {
-        id: 'stalker_2',
-        archetype: 'slow_heavy',
+        id: 'runner_2',
+        archetype: 'fast_weak',
         x: forestPathCenterX(-54) - 2.0,
         z: -54,
         patrolPoints: [
@@ -269,7 +303,7 @@ export class Level2ForestScene {
 
       // Only register collision for trees near the playable corridor
       if (offset < 16.5) {
-        this.obstacles.push({ x, z, radius: 0.48 * scale });
+        this.obstacles.push({ x, z, radius: 0.48 * scale, blocksVision: true });
       }
     }
 
@@ -365,7 +399,7 @@ export class Level2ForestScene {
       inst.setMatrixAt(i, dummy.matrix);
 
       if (offset < 13) {
-        this.obstacles.push({ x, z, radius: 0.78 * s });
+        this.obstacles.push({ x, z, radius: 0.78 * s, blocksVision: true });
       }
     }
     inst.computeBoundingSphere();
@@ -410,13 +444,15 @@ export class Level2ForestScene {
 
       poleGroup.add(shaft, crossArm, bracket, bulb, light);
       this.group.add(poleGroup);
-      this.obstacles.push({ x, z, radius: 0.35 });
+      this.obstacles.push({ x, z, radius: 0.35, blocksVision: false });
 
       this.flickerPoles.push({
+        z,
         light,
         bulbMat,
         baseIntensity: isRed ? 4.8 : 4.2,
         phase: idx * 2.13,
+        blackoutTimer: 0,
       });
     });
   }
@@ -457,13 +493,142 @@ export class Level2ForestScene {
 
     shelter.add(backWall, roof);
     this.group.add(shelter);
-    this.obstacles.push({ x: sx, z: sz, radius: 1.85 });
+    this.obstacles.push({ x: sx, z: sz, radius: 1.85, blocksVision: true });
+  }
+
+  public resetPacingEvents(startZ: number): void {
+    this.silhouetteTriggered = startZ <= PACING_BALANCE.silhouetteTriggerZ - 2;
+    this.silhouetteActive = false;
+    this.silhouetteElapsed = 0;
+    this.silhouetteMesh.visible = false;
+
+    this.blackoutTriggered = startZ <= PACING_BALANCE.blackoutTriggerZ - 2;
+    this.blackoutActive = false;
+    this.blackoutElapsed = 0;
+    this.blackoutStepIndex = 0;
+    for (const p of this.flickerPoles) {
+      p.blackoutTimer = 0;
+    }
+
+    this.silenceTriggered = startZ <= PACING_BALANCE.silenceTriggerZ - 2;
+    this.silenceActive = false;
+    this.silenceRemaining = 0;
+  }
+
+  public updatePacingEvents(
+    dt: number,
+    playerZ: number,
+    audio: RetroSynthAudio,
+    finalEnemyAlerted: boolean,
+  ): PacingUpdateOutput {
+    let cue: SubtitleCue | null = null;
+
+    // Moment 1: Distant silhouette crosses the foggy trail and vanishes
+    if (!this.silhouetteTriggered && playerZ <= PACING_BALANCE.silhouetteTriggerZ) {
+      this.silhouetteTriggered = true;
+      this.silhouetteActive = true;
+      this.silhouetteElapsed = 0;
+      this.silhouetteMesh.visible = true;
+      audio.playSilhouetteSting();
+      cue = {
+        speaker: 'Tomás',
+        text: '¿Viste eso entre la niebla? Algo cruzó el sendero más adelante...',
+        tone: 'ally',
+      };
+    }
+
+    if (this.silhouetteActive) {
+      this.silhouetteElapsed += dt;
+      const t = Math.min(1, this.silhouetteElapsed / PACING_BALANCE.silhouetteDuration);
+      const sz = PACING_BALANCE.silhouetteZ;
+      const centerX = forestPathCenterX(sz);
+      const sx = THREE.MathUtils.lerp(
+        centerX + PACING_BALANCE.silhouetteStartOffsetX,
+        centerX + PACING_BALANCE.silhouetteEndOffsetX,
+        t,
+      );
+      const sy = forestGroundHeightAt(sx, sz);
+      this.silhouetteMesh.position.set(sx, sy + Math.abs(Math.sin(t * Math.PI * 5)) * 0.08, sz);
+      this.silhouetteMesh.rotation.y = Math.PI * 0.5;
+      // Fade in briefly then vanish smoothly into the dark woods
+      const fade = t < 0.15 ? t / 0.15 : t > 0.72 ? Math.max(0, (1 - t) / 0.28) : 1;
+      this.silhouetteMat.opacity = 0.76 * fade;
+
+      if (t >= 1) {
+        this.silhouetteActive = false;
+        this.silhouetteMesh.visible = false;
+      }
+    }
+
+    // Moment 2: Utility poles shut down in a chain moving toward Clara
+    if (!this.blackoutTriggered && playerZ <= PACING_BALANCE.blackoutTriggerZ) {
+      this.blackoutTriggered = true;
+      this.blackoutActive = true;
+      this.blackoutElapsed = 0;
+      this.blackoutStepIndex = 0;
+      cue = {
+        speaker: 'Tomás',
+        text: '¡Los postes se están apagando hacia nosotros! ¡Cuidado, viene algo rápido!',
+        tone: 'ally',
+      };
+    }
+
+    if (this.blackoutActive) {
+      this.blackoutElapsed += dt;
+      while (
+        this.blackoutStepIndex < this.blackoutPoleOrder.length &&
+        this.blackoutElapsed >= this.blackoutStepIndex * PACING_BALANCE.blackoutStepInterval
+      ) {
+        const poleIdx = this.blackoutPoleOrder[this.blackoutStepIndex];
+        const pole = this.flickerPoles[poleIdx];
+        if (pole) {
+          pole.blackoutTimer = PACING_BALANCE.blackoutRestoreDelay;
+          pole.light.intensity = 0;
+          pole.bulbMat.emissiveIntensity = 0;
+          audio.playPolePowerDown();
+        }
+        this.blackoutStepIndex += 1;
+      }
+
+      if (this.blackoutStepIndex >= this.blackoutPoleOrder.length) {
+        this.blackoutActive = false;
+      }
+    }
+
+    // Moment 3: Total silence right before the final stalker
+    if (!this.silenceTriggered && playerZ <= PACING_BALANCE.silenceTriggerZ) {
+      this.silenceTriggered = true;
+      this.silenceActive = true;
+      this.silenceRemaining = PACING_BALANCE.silenceDuration;
+      audio.setSilence(true);
+      cue = {
+        speaker: 'Tomás',
+        text: 'Espera... ¿escuchas eso? No se oye nada. Apaga la linterna y agáchate.',
+        tone: 'ally',
+      };
+    }
+
+    if (this.silenceActive) {
+      this.silenceRemaining -= dt;
+      if (this.silenceRemaining <= 0 || finalEnemyAlerted) {
+        this.silenceActive = false;
+        audio.setSilence(false);
+      }
+    }
+
+    return { cue, silenceActive: this.silenceActive };
   }
 
   public updateAtmosphere(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
-    // 1. Flickering utility poles
+    // 1. Flickering utility poles (respecting blackout chain without toggling light.visible)
     for (let i = 0; i < this.flickerPoles.length; i++) {
       const p = this.flickerPoles[i];
+      if (p.blackoutTimer > 0) {
+        p.blackoutTimer = Math.max(0, p.blackoutTimer - dt);
+        p.light.intensity = 0;
+        p.bulbMat.emissiveIntensity = 0.02;
+        continue;
+      }
       const wave = Math.sin(elapsed * 19 + p.phase) * Math.sin(elapsed * 7.3 + p.phase * 1.7);
       const mult = wave > -0.42 ? 1.0 : 0.15;
       p.light.intensity = p.baseIntensity * mult;

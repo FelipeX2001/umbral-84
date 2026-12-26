@@ -2,6 +2,7 @@ export interface CircleObstacle {
   x: number;
   z: number;
   radius: number;
+  blocksVision?: boolean;
 }
 
 /**
@@ -62,4 +63,41 @@ export function resolveForestMovement(
   }
 
   return { x: nx, z: nz };
+}
+
+/**
+ * Checks whether a straight 2D ray from (ax, az) to (bx, bz) is unobstructed
+ * by solid trees, boulders, or structures. Used for enemy vision and flashlight beam occlusion.
+ */
+export function hasLineOfSight(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  obstacles: CircleObstacle[],
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 0.0001) return true;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if (obs.blocksVision === false) continue;
+
+    const toObsX = obs.x - ax;
+    const toObsZ = obs.z - az;
+    const t = (toObsX * dx + toObsZ * dz) / lenSq;
+    // Ignore obstacles behind origin or past target
+    if (t <= 0.04 || t >= 0.96) continue;
+
+    const closestX = ax + dx * t;
+    const closestZ = az + dz * t;
+    const distSq = (obs.x - closestX) * (obs.x - closestX) + (obs.z - closestZ) * (obs.z - closestZ);
+    const blockR = obs.radius * 0.92;
+    if (distSq < blockR * blockR) {
+      return false;
+    }
+  }
+  return true;
 }

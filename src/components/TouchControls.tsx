@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Flashlight, Radio, ShieldAlert, Sun } from 'lucide-react';
+import { ArrowDownToLine, Flashlight, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState } from '../game/types';
 
 interface TouchControlsProps {
@@ -8,6 +8,7 @@ interface TouchControlsProps {
   onLook: (dx: number, dy: number) => void;
   onFocusChange: (held: boolean) => void;
   onToggleFlashlight: () => void;
+  onToggleCrouch: () => void;
   onBatAttack: () => void;
   onAllyDistract: () => void;
 }
@@ -18,12 +19,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onLook,
   onFocusChange,
   onToggleFlashlight,
+  onToggleCrouch,
   onBatAttack,
   onAllyDistract,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
-  const stickTouchId = useRef<number | null>(null);
-  const lookTouchId = useRef<number | null>(null);
+  const stickPointerId = useRef<number | null>(null);
+  const lookPointerId = useRef<number | null>(null);
+  const focusPointerId = useRef<number | null>(null);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -45,60 +48,61 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     onMove(dx / maxRadius, -dy / maxRadius);
   };
 
-  const handleStickStart = (e: React.TouchEvent) => {
+  const handleStickDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    if (stickTouchId.current !== null) return;
-    const t = e.changedTouches[0];
-    stickTouchId.current = t.identifier;
-    updateStickFromPoint(t.clientX, t.clientY);
+    if (stickPointerId.current !== null) return;
+    stickPointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    updateStickFromPoint(e.clientX, e.clientY);
   };
 
-  const handleStickMove = (e: React.TouchEvent) => {
+  const handleStickMove = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      if (t.identifier === stickTouchId.current) {
-        updateStickFromPoint(t.clientX, t.clientY);
-      }
-    }
+    if (e.pointerId !== stickPointerId.current) return;
+    updateStickFromPoint(e.clientX, e.clientY);
   };
 
-  const handleStickEnd = (e: React.TouchEvent) => {
+  const handleStickEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === stickTouchId.current) {
-        stickTouchId.current = null;
-        setKnobOffset({ x: 0, y: 0 });
-        onMove(0, 0);
-      }
-    }
+    if (e.pointerId !== stickPointerId.current) return;
+    stickPointerId.current = null;
+    setKnobOffset({ x: 0, y: 0 });
+    onMove(0, 0);
   };
 
-  const handleLookStart = (e: React.TouchEvent) => {
-    if (lookTouchId.current !== null) return;
-    const t = e.changedTouches[0];
-    lookTouchId.current = t.identifier;
-    lastLookPos.current = { x: t.clientX, y: t.clientY };
+  const handleLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lookPointerId.current !== null) return;
+    lookPointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    lastLookPos.current = { x: e.clientX, y: e.clientY };
   };
 
-  const handleLookMove = (e: React.TouchEvent) => {
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      if (t.identifier === lookTouchId.current) {
-        const dx = t.clientX - lastLookPos.current.x;
-        const dy = t.clientY - lastLookPos.current.y;
-        lastLookPos.current = { x: t.clientX, y: t.clientY };
-        onLook(dx * 0.0062, dy * 0.0046);
-      }
-    }
+  const handleLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== lookPointerId.current) return;
+    const dx = e.clientX - lastLookPos.current.x;
+    const dy = e.clientY - lastLookPos.current.y;
+    lastLookPos.current = { x: e.clientX, y: e.clientY };
+    onLook(dx * 0.0062, dy * 0.0046);
   };
 
-  const handleLookEnd = (e: React.TouchEvent) => {
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === lookTouchId.current) {
-        lookTouchId.current = null;
-      }
-    }
+  const handleLookEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerId !== lookPointerId.current) return;
+    lookPointerId.current = null;
+  };
+
+  const handleFocusDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (focusPointerId.current !== null) return;
+    focusPointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    onFocusChange(true);
+  };
+
+  const handleFocusEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (e.pointerId !== focusPointerId.current) return;
+    focusPointerId.current = null;
+    onFocusChange(false);
   };
 
   const distractReady = hud.allyDistractCooldown <= 0.1;
@@ -108,10 +112,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       {/* Right-half invisible swipe surface for smooth camera look */}
       <div
         className="fixed inset-y-16 right-0 w-1/2 z-10 touch-none"
-        onTouchStart={handleLookStart}
-        onTouchMove={handleLookMove}
-        onTouchEnd={handleLookEnd}
-        onTouchCancel={handleLookEnd}
+        onPointerDown={handleLookDown}
+        onPointerMove={handleLookMove}
+        onPointerUp={handleLookEnd}
+        onPointerCancel={handleLookEnd}
+        onLostPointerCapture={handleLookEnd}
         aria-label="Girar cámara"
       />
 
@@ -119,10 +124,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       <div
         ref={padRef}
         data-ui-control="true"
-        onTouchStart={handleStickStart}
-        onTouchMove={handleStickMove}
-        onTouchEnd={handleStickEnd}
-        onTouchCancel={handleStickEnd}
+        onPointerDown={handleStickDown}
+        onPointerMove={handleStickMove}
+        onPointerUp={handleStickEnd}
+        onPointerCancel={handleStickEnd}
+        onLostPointerCapture={handleStickEnd}
         className="fixed bottom-5 left-5 z-20 w-28 h-28 rounded-full bg-[#060b16]/75 border border-slate-500/45 flex items-center justify-center touch-none"
         aria-label="Mover a Clara"
       >
@@ -140,15 +146,30 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         data-ui-control="true"
         className="fixed bottom-5 right-5 z-20 flex flex-col items-end gap-2.5 touch-none"
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          {/* Crouch Toggle */}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleCrouch();
+            }}
+            className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              hud.isCrouching
+                ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-200'
+                : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
+            }`}
+            aria-label="Agacharse o levantarse"
+          >
+            <ArrowDownToLine className="w-4 h-4" />
+            <span>{hud.isCrouching ? 'Sigilo' : 'Agachar'}</span>
+          </button>
+
           {/* Ally Distract */}
           <button
             type="button"
-            onTouchStart={(e) => {
+            onPointerDown={(e) => {
               e.stopPropagation();
-              if (distractReady) onAllyDistract();
-            }}
-            onClick={() => {
               if (distractReady) onAllyDistract();
             }}
             disabled={!distractReady}
@@ -165,11 +186,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           {/* Toggle Flashlight On/Off */}
           <button
             type="button"
-            onTouchStart={(e) => {
+            onPointerDown={(e) => {
               e.stopPropagation();
               onToggleFlashlight();
             }}
-            onClick={onToggleFlashlight}
             className={`w-12 h-12 rounded-lg border flex items-center justify-center transition-colors ${
               hud.flashlightOn
                 ? 'bg-[#0b1526]/90 border-sky-400/60 text-sky-300'
@@ -186,11 +206,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           {hud.hasBat && (
             <button
               type="button"
-              onTouchStart={(e) => {
+              onPointerDown={(e) => {
                 e.stopPropagation();
                 onBatAttack();
               }}
-              onClick={onBatAttack}
               className="h-14 px-4 rounded-xl bg-red-950/90 border border-red-500/70 text-red-100 text-xs font-semibold flex items-center gap-1.5 active:bg-red-800/90 whitespace-nowrap shrink-0"
             >
               <ShieldAlert className="w-4 h-4" />
@@ -201,21 +220,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           {/* Hold to Focus / Stun Flashlight Beam */}
           <button
             type="button"
-            onTouchStart={(e) => {
-              e.stopPropagation();
-              onFocusChange(true);
-            }}
-            onTouchEnd={(e) => {
-              e.stopPropagation();
-              onFocusChange(false);
-            }}
-            onTouchCancel={(e) => {
-              e.stopPropagation();
-              onFocusChange(false);
-            }}
-            onMouseDown={() => onFocusChange(true)}
-            onMouseUp={() => onFocusChange(false)}
-            onMouseLeave={() => onFocusChange(false)}
+            onPointerDown={handleFocusDown}
+            onPointerUp={handleFocusEnd}
+            onPointerCancel={handleFocusEnd}
+            onLostPointerCapture={handleFocusEnd}
             className={`h-16 px-5 rounded-xl border text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
               hud.flashlightFocused
                 ? 'bg-sky-500 border-sky-200 text-slate-950'

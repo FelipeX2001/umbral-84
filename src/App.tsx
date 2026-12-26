@@ -16,6 +16,10 @@ const INITIAL_HUD: GameHudState = {
   objectiveText: 'Intro cinematográfica: La Piscina',
   health: 100,
   maxHealth: 100,
+  stamina: 100,
+  maxStamina: 100,
+  exhausted: false,
+  isCrouching: false,
   battery: 100,
   maxBattery: 100,
   flashlightOn: true,
@@ -99,6 +103,7 @@ export default function App() {
           onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
           onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
           onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
+          onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
           onBatAttack={() => engineRef.current?.triggerBatAttack()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
         />

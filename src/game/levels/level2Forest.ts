@@ -48,6 +48,10 @@ export class Level2ForestScene {
   public readonly portalRig: PortalRig;
   public readonly enemySpawns: EnemySpawnConfig[];
   public readonly playerStart = new THREE.Vector3(forestPathCenterX(4), 0, 4);
+  public readonly lairRoots = new THREE.Group();
+
+  private lairRootMeshes: { mesh: THREE.Mesh; baseY: number }[] = [];
+  private lairRootMat!: THREE.MeshStandardMaterial;
 
   private flickerPoles: FlickerPole[] = [];
   private spores: THREE.Points;
@@ -98,8 +102,9 @@ export class Level2ForestScene {
     // 2. Subtle trail stepping markers / root veins guiding the eye along the forest path
     this.buildTrailMarkers();
 
-    // 3. Starting monster lair organic arches behind protagonist (z ≈ 6..9)
+    // 3. Starting monster lair organic arches behind protagonist (z ≈ 6..9) + retractable roots for intro rescue
     this.buildLairArches();
+    this.buildLairRoots();
 
     // 4. Instanced dead pine trees (natural forest perimeter + scattered woods)
     this.buildInstancedForest(textures);
@@ -278,6 +283,69 @@ export class Level2ForestScene {
       arch.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.18;
       this.group.add(arch);
     }
+  }
+
+  private buildLairRoots(): void {
+    this.lairRootMat = new THREE.MeshStandardMaterial({
+      color: 0x161b26,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0,
+      roughness: 0.78,
+      metalness: 0.14,
+    });
+
+    const sx = this.playerStart.x;
+    const sz = this.playerStart.z;
+    const sy = this.playerStart.y;
+    this.lairRoots.position.set(sx, sy, sz);
+
+    const rootConfigs: { angle: number; reach: number; arcHeight: number; radius: number }[] = [
+      { angle: 0.3, reach: 1.45, arcHeight: 0.72, radius: 0.065 },
+      { angle: 1.15, reach: 1.32, arcHeight: 0.62, radius: 0.055 },
+      { angle: 2.05, reach: 1.5, arcHeight: 0.78, radius: 0.07 },
+      { angle: 2.85, reach: 1.25, arcHeight: 0.56, radius: 0.055 },
+      { angle: 3.75, reach: 1.42, arcHeight: 0.68, radius: 0.06 },
+      { angle: 4.7, reach: 1.35, arcHeight: 0.58, radius: 0.055 },
+      { angle: 5.55, reach: 1.48, arcHeight: 0.74, radius: 0.065 },
+    ];
+
+    for (const cfg of rootConfigs) {
+      const ox = Math.cos(cfg.angle) * cfg.reach;
+      const oz = Math.sin(cfg.angle) * cfg.reach;
+      const midX = Math.cos(cfg.angle + 0.18) * (cfg.reach * 0.52);
+      const midZ = Math.sin(cfg.angle + 0.18) * (cfg.reach * 0.52);
+      const tipX = Math.cos(cfg.angle + 0.35) * 0.24;
+      const tipZ = Math.sin(cfg.angle + 0.35) * 0.24;
+
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(ox, -0.12, oz),
+        new THREE.Vector3(midX, cfg.arcHeight, midZ),
+        new THREE.Vector3(tipX, 0.34, tipZ),
+        new THREE.Vector3(-tipX * 0.5, 0.12, -tipZ * 0.5),
+      ]);
+      const tubeGeo = new THREE.TubeGeometry(curve, 14, cfg.radius, 6, false);
+      const mesh = new THREE.Mesh(tubeGeo, this.lairRootMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.lairRoots.add(mesh);
+      this.lairRootMeshes.push({ mesh, baseY: 0 });
+    }
+
+    this.lairRoots.visible = false;
+    this.group.add(this.lairRoots);
+  }
+
+  public setLairRootsState(visible: boolean, retractProgress = 0, beamReact = 0): void {
+    this.lairRoots.visible = visible;
+    const p = THREE.MathUtils.clamp(retractProgress, 0, 1);
+    const scaleXZ = 1 - p * 0.38;
+    const scaleY = Math.max(0.05, 1 - p * 0.94);
+    for (let i = 0; i < this.lairRootMeshes.length; i++) {
+      const entry = this.lairRootMeshes[i];
+      entry.mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+      entry.mesh.position.y = entry.baseY - p * 0.45;
+    }
+    this.lairRootMat.emissiveIntensity = THREE.MathUtils.clamp(beamReact, 0, 1) * 0.9;
   }
 
   private buildInstancedForest(textures: ProceduralTextureSet): void {
@@ -663,6 +731,10 @@ export class Level2ForestScene {
     this.portalRig.light.intensity = 7.5 + Math.sin(elapsed * 4.2) * 1.8;
 
     // 4. Drifting dark-dimension spores centered around player
+    this.updateSporesOnly(dt, elapsed, playerPos);
+  }
+
+  public updateSporesOnly(dt: number, elapsed: number, focusPos: THREE.Vector3): void {
     const spAttr = this.spores.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < spAttr.count; i++) {
       const ox = this.sporeOffsets[i * 3];
@@ -671,8 +743,8 @@ export class Level2ForestScene {
       if (oy > 8.8) oy = 0.25;
       this.sporeOffsets[i * 3 + 1] = oy;
 
-      const wx = playerPos.x + ox + Math.sin(elapsed * 0.6 + i) * 0.45;
-      const wz = playerPos.z + oz + Math.cos(elapsed * 0.5 + i * 0.7) * 0.45;
+      const wx = focusPos.x + ox + Math.sin(elapsed * 0.6 + i) * 0.45;
+      const wz = focusPos.z + oz + Math.cos(elapsed * 0.5 + i * 0.7) * 0.45;
       const wy = forestGroundHeightAt(wx, wz) + oy;
       spAttr.setXYZ(i, wx, wy, wz);
     }

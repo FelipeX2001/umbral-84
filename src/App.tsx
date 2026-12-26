@@ -54,7 +54,8 @@ const INITIAL_HUD: GameHudState = {
   damageFlash: 0,
   subtitle: null,
   cinematicProgress: 0,
-  cinematicPhaseLabel: 'La Piscina · 23:18',
+  cinematicPhaseLabel: 'La Piscina · Valdeluna, 1984',
+  cinematicFade: 0,
   isTouchDevice: false,
   muted: false,
 };
@@ -220,6 +221,14 @@ export default function App() {
           />
         )}
 
+      {/* Cinematic black transition fade (Shot 4 -> Shot 5) below letterbox bars */}
+      {loadState.status === 'ready' && hud.screen === 'cinematic_pool' && hud.cinematicFade > 0.005 && (
+        <div
+          className="fixed inset-0 pointer-events-none z-15 bg-black"
+          style={{ opacity: hud.cinematicFade }}
+        />
+      )}
+
       {/* Gameplay & Cinematic HUD */}
       {loadState.status === 'ready' && (
         <GameHud
@@ -254,6 +263,7 @@ export default function App() {
           hud={hud}
           onStartStory={() => engineRef.current?.openCharacterSelect()}
           onSelectCat={(catId) => engineRef.current?.selectCat(catId)}
+          onCycleCat={(delta) => engineRef.current?.cycleCat(delta)}
           onConfirmCharacterSelect={() => engineRef.current?.confirmCharacterAndStartStory()}
           onStartForestDirect={(fromCp) => engineRef.current?.startLevel2Direct(fromCp)}
           onResume={() => engineRef.current?.setPaused(false)}

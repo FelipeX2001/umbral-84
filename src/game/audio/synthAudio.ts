@@ -6,6 +6,7 @@
 export class RetroSynthAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterFilter: BiquadFilterNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
 
@@ -21,6 +22,7 @@ export class RetroSynthAudio {
   private mode: 'title' | 'pool' | 'forest' | 'paused' = 'title';
   private muted = false;
   private silenced = false;
+  private underwaterFiltered = false;
   private unlocked = false;
 
   // Classic 80s dark minor arpeggio (D minor / Phrygian tension)
@@ -47,17 +49,31 @@ export class RetroSynthAudio {
     this.masterGain.gain.value = this.muted ? 0 : 0.72;
     this.masterGain.connect(this.ctx.destination);
 
+    this.masterFilter = this.ctx.createBiquadFilter();
+    this.masterFilter.type = 'lowpass';
+    this.masterFilter.frequency.value = this.underwaterFiltered ? 340 : 18000;
+    this.masterFilter.Q.value = this.underwaterFiltered ? 2.2 : 0.7;
+    this.masterFilter.connect(this.masterGain);
+
     this.musicGain = this.ctx.createGain();
     this.musicGain.gain.value = 0.42;
-    this.musicGain.connect(this.masterGain);
+    this.musicGain.connect(this.masterFilter);
 
     this.sfxGain = this.ctx.createGain();
     this.sfxGain.gain.value = 0.85;
-    this.sfxGain.connect(this.masterGain);
+    this.sfxGain.connect(this.masterFilter);
 
     this.startDrone();
     this.startArpeggiator();
     this.unlocked = true;
+  }
+
+  public setUnderwaterFilter(active: boolean): void {
+    this.underwaterFiltered = active;
+    if (!this.ctx || !this.masterFilter) return;
+    const now = this.ctx.currentTime;
+    this.masterFilter.frequency.setTargetAtTime(active ? 340 : 18000, now, active ? 0.12 : 0.16);
+    this.masterFilter.Q.setTargetAtTime(active ? 2.4 : 0.7, now, 0.14);
   }
 
   public setMuted(muted: boolean): void {
@@ -328,6 +344,48 @@ export class RetroSynthAudio {
 
     osc.start(now);
     osc.stop(now + 0.66);
+  }
+
+  public playDistantGrowl(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(68, now);
+    osc.frequency.linearRampToValueAtTime(48, now + 1.15);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(175, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+
+    osc.start(now);
+    osc.stop(now + 1.25);
+  }
+
+  public playSelectTick(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(610, now + 0.055);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
   }
 
   public playBatSwing(hit: boolean): void {

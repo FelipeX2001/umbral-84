@@ -7,6 +7,7 @@ export interface ProceduralTextureSet {
   bark: THREE.CanvasTexture;
   sporeParticle: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
+  softHalo: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -133,6 +134,18 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   shCtx.fillRect(0, 0, 128, 128);
   const contactShadow = new THREE.CanvasTexture(shCanvas);
 
+  // 7. Soft radial floor halo (white alpha mask tinted via material.color)
+  const [hlCanvas, hlCtx] = createCanvas(128);
+  const hlGrad = hlCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  hlGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  hlGrad.addColorStop(0.38, 'rgba(255, 255, 255, 0.34)');
+  hlGrad.addColorStop(0.72, 'rgba(255, 255, 255, 0.08)');
+  hlGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  hlCtx.fillStyle = hlGrad;
+  hlCtx.fillRect(0, 0, 128, 128);
+  const softHalo = new THREE.CanvasTexture(hlCanvas);
+  softHalo.colorSpace = THREE.SRGBColorSpace;
+
   return {
     forestGround,
     poolTiles,
@@ -140,6 +153,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     bark,
     sporeParticle,
     contactShadow,
+    softHalo,
     dispose: () => {
       forestGround.dispose();
       poolTiles.dispose();
@@ -147,6 +161,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       bark.dispose();
       sporeParticle.dispose();
       contactShadow.dispose();
+      softHalo.dispose();
     },
   };
 }

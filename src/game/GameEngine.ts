@@ -4,7 +4,9 @@ import {
   animateCatRig,
   CharacterLibrary,
   CharacterRig,
+  disposeCharacterRig,
   resetCharacterRigPose,
+  setCharacterRigCastShadow,
 } from './assets/characterLibrary';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
@@ -21,6 +23,12 @@ import {
   getAllyCatId,
   getCatProfile,
 } from './characters';
+import { CinematicPlayer, easeOutCubic } from './cinematics/cinematicPlayer';
+import {
+  createIntroShots,
+  IntroCinematicContext,
+  IntroSceneMode,
+} from './cinematics/introSequence';
 import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { Level1PoolScene } from './levels/level1Pool';
@@ -44,12 +52,25 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+const MAX_FLASHLIGHT_TWIST_RAD = THREE.MathUtils.degToRad(70);
+const SELECT_TRANSITION_DURATION = 0.35;
+
 interface ShowcaseCatEntry {
   id: CatModelId;
+  accentColor: THREE.Color;
   rig: CharacterRig;
+  hitbox: THREE.Mesh;
   baseX: number;
   baseZ: number;
   baseYaw: number;
+  selectWeight: number;
 }
 
 export class GameEngine {
@@ -71,24 +92,45 @@ export class GameEngine {
   private flashlightTarget: THREE.Object3D;
   private flashlightBeamCone: THREE.Mesh;
 
-  // Level scenes & 3D character selector showcase
+  // Level scenes & 3D character selector showcase (staged on the south pool deck)
   private level1Scene: Level1PoolScene;
   private level2Scene: Level2ForestScene;
   private characterSelectGroup = new THREE.Group();
   private showcaseCats: ShowcaseCatEntry[] = [];
   private selectPickTargets: THREE.Object3D[] = [];
-  private selectRingMesh!: THREE.Mesh;
+  private selectHaloMesh!: THREE.Mesh;
+  private selectHaloMat!: THREE.MeshBasicMaterial;
   private selectSpotLight!: THREE.SpotLight;
   private selectSpotTarget = new THREE.Object3D();
+  private selectBeamCone!: THREE.Mesh;
+  private selectCamX = 0;
+  private selectCamZ = 12.6;
+  private selectLookX = 0;
+  private selectedDragYaw = 0;
 
-  // Active character selection
+  // Character select pointer drag state
+  private selectPointerActive = false;
+  private selectPointerId = -1;
+  private selectDownX = 0;
+  private selectDownY = 0;
+  private selectLastX = 0;
+  private selectDidDrag = false;
+  private selectDragHitSelected = false;
+
+  // Shot-based 42s intro cinematic player
+  private introPlayer: CinematicPlayer<IntroCinematicContext>;
+  private introContext: IntroCinematicContext;
+
+  // Active character selection (appliedCatId tracks what Level 1 & 2 currently hold)
   private selectedCatId: CatModelId;
+  private appliedCatId: CatModelId;
   private playerName: string;
   private allyCatId: CatModelId;
   private allyName: string;
 
   // Gameplay actors (Level 2)
   private playerRig: CharacterRig;
+  private playerCastsShadow = true;
   private ally: AllyAgent;
   private enemies: EnemyAgent[] = [];
 
@@ -133,7 +175,10 @@ export class GameEngine {
   private subtitleTimer = 0;
   private cinematicProgress = 0;
   private cinematicPhaseLabel = '';
+  private cinematicFade = 0;
   private isTouchDevice: boolean;
+  private reducedMotion = false;
+  private reducedMotionQuery: MediaQueryList | null = null;
 
   // Input buffers
   private keys = new Set<string>();
@@ -173,6 +218,8 @@ export class GameEngine {
   private readonly _lightDir = new THREE.Vector3();
   private readonly _toEnemy = new THREE.Vector3();
   private readonly _knockDir = new THREE.Vector3();
+  private readonly _selectTipWorld = new THREE.Vector3();
+  private readonly _selectBeamTarget = new THREE.Vector3();
   private readonly _raycaster = new THREE.Raycaster();
   private readonly _ndc = new THREE.Vector2();
 
@@ -189,8 +236,14 @@ export class GameEngine {
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth < 820);
 
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = this.reducedMotionQuery.matches;
+    }
+
     const saved = loadProgress();
     this.selectedCatId = saved.selectedCat;
+    this.appliedCatId = saved.selectedCat;
     this.playerName = getCatProfile(this.selectedCatId).name;
     this.allyCatId = getAllyCatId(this.selectedCatId);
     this.allyName = getCatProfile(this.allyCatId).name;
@@ -256,13 +309,11 @@ export class GameEngine {
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
-    // 5. Build Level 1, Level 2 & 3D Character Select Showcase
+    // 5. Build Level 1, Level 2 & Pool-Deck 3D Character Select Showcase
     this.level1Scene = new Level1PoolScene(
       this.textures,
       this.library,
       this.selectedCatId,
-      this.playerName,
-      this.allyName,
     );
     this.level2Scene = new Level2ForestScene(this.textures);
     this.buildCharacterSelectScene();
@@ -274,7 +325,9 @@ export class GameEngine {
     this.playerRig = this.library.createCatRig(this.selectedCatId, this.textures.contactShadow, {
       withBat: true,
       showFlashlight: true,
+      castShadow: false,
     });
+    this.playerCastsShadow = false;
     this.level2Scene.group.add(this.playerRig.root);
 
     this.flashlight = new THREE.SpotLight(0xdbeafe, 24, 34, Math.PI / 5.4, 0.52, 1.35);
@@ -315,6 +368,42 @@ export class GameEngine {
       return agent;
     });
 
+    // 8. Shot-based 42s intro & lair rescue player
+    this.introContext = {
+      camera: this.camera,
+      audio: this.audio,
+      level1: this.level1Scene,
+      level2: this.level2Scene,
+      getPlayerRig: () => this.playerRig,
+      ally: this.ally,
+      flashlight: this.flashlight,
+      flashlightTarget: this.flashlightTarget,
+      flashlightBeamCone: this.flashlightBeamCone,
+      playerStart: this.level2Scene.playerStart,
+      getPlayerName: () => this.playerName,
+      getAllyName: () => this.allyName,
+      isReducedMotion: () => this.reducedMotion,
+      setSceneMode: (mode) => this.setIntroSceneMode(mode),
+      computeGameplayChaseCamera: (outPos, outLook) =>
+        this.computeChaseCamera(
+          this.level2Scene.playerStart,
+          0,
+          0.24,
+          this.playerRig.height,
+          false,
+          false,
+          outPos,
+          outLook,
+        ),
+      setFade: (alpha) => {
+        this.cinematicFade = THREE.MathUtils.clamp(alpha, 0, 1);
+      },
+      setDanger: (level) => {
+        this.dangerLevel = THREE.MathUtils.clamp(level, 0, 1);
+      },
+    };
+    this.introPlayer = new CinematicPlayer(createIntroShots());
+
     // Show Level 1 atmospheric pool behind the title screen
     this.setActiveSceneVisibility('level1_pool');
     this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
@@ -334,84 +423,110 @@ export class GameEngine {
   private buildCharacterSelectScene(): void {
     this.characterSelectGroup.visible = false;
 
-    // Dark atmospheric floor
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: this.textures.concreteDeck,
-      color: 0x101827,
-      roughness: 0.42,
-      metalness: 0.22,
-    });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(42, 30), floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    this.characterSelectGroup.add(floor);
-
-    // Glowing ground ring highlighting the currently selected cat
-    const ringGeo = new THREE.RingGeometry(0.56, 0.7, 36);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+    // Soft radial halo on the south concrete deck tinted with the selected cat's accentHex
+    const haloGeo = new THREE.PlaneGeometry(2.15, 2.15);
+    haloGeo.rotateX(-Math.PI / 2);
+    this.selectHaloMat = new THREE.MeshBasicMaterial({
+      map: this.textures.softHalo,
+      color: new THREE.Color(getCatProfile(this.selectedCatId).accentHex),
       transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
-    this.selectRingMesh = new THREE.Mesh(ringGeo, ringMat);
-    this.selectRingMesh.position.set(0, 0.025, 0);
-    this.characterSelectGroup.add(this.selectRingMesh);
+    this.selectHaloMesh = new THREE.Mesh(haloGeo, this.selectHaloMat);
+    this.selectHaloMesh.position.set(0, 0.018, 9.5);
+    this.characterSelectGroup.add(this.selectHaloMesh);
 
-    // Dedicated stage lights (always attached so no shader recompilation on selection)
-    this.selectSpotLight = new THREE.SpotLight(0xe0f2fe, 34, 18, Math.PI / 4.2, 0.55, 1.3);
-    this.selectSpotLight.position.set(0, 5.2, 3.6);
+    // Warm hero spotlight tracking the selected cat (others stay readable in twilight penumbra)
+    this.selectSpotLight = new THREE.SpotLight(0xffe6c2, 26, 15, Math.PI / 5.2, 0.68, 1.35);
+    this.selectSpotLight.position.set(0, 4.3, 12.5);
     this.selectSpotLight.castShadow = !this.isSoftwareGl;
     this.selectSpotLight.shadow.mapSize.set(512, 512);
+    this.selectSpotLight.shadow.bias = -0.0005;
     this.selectSpotLight.target = this.selectSpotTarget;
     this.characterSelectGroup.add(this.selectSpotLight, this.selectSpotTarget);
 
-    const frontFill = new THREE.PointLight(0x93c5fd, 11, 20, 1.4);
-    frontFill.position.set(0, 2.8, 5.2);
-    const backRim = new THREE.PointLight(0xdc2626, 7.5, 18, 1.5);
-    backRim.position.set(0, 2.4, -3.4);
-    this.characterSelectGroup.add(frontFill, backRim);
+    // Gentle cool twilight fill so unselected cats stay recognizable in penumbra
+    const twilightFill = new THREE.PointLight(0x6c94c8, 5.2, 18, 1.5);
+    twilightFill.position.set(0, 2.9, 13.8);
+    this.characterSelectGroup.add(twilightFill);
 
-    // Place all 4 cats on the dark floor in a slight arc facing the camera (+Z)
-    const positions: [number, number, number][] = [
-      [-2.4, 0.35, 0.22],
-      [-0.8, -0.05, 0.07],
-      [0.8, -0.05, -0.07],
-      [2.4, 0.35, -0.22],
+    // Subtle red rim tucked far back among the pines behind the pool (not on the floor)
+    const distantPineRim = new THREE.PointLight(0xdc2626, 6.2, 24, 1.5);
+    distantPineRim.position.set(6.5, 4.6, -13.5);
+    this.characterSelectGroup.add(distantPineRim);
+
+    // Subtle volumetric cone for the selected cat's active flashlight
+    const selConeGeo = new THREE.ConeGeometry(0.62, 3.6, 14, 1, true);
+    selConeGeo.translate(0, -1.8, 0);
+    selConeGeo.rotateX(-Math.PI / 2);
+    const selConeMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.selectBeamCone = new THREE.Mesh(selConeGeo, selConeMat);
+    this.selectBeamCone.visible = false;
+    this.characterSelectGroup.add(this.selectBeamCone);
+
+    // All 4 cats standing on the south pool deck (z ≈ 9.3, y = 0) in a gentle arc facing +Z
+    const arcPositions: [number, number, number][] = [
+      [-2.15, 9.48, 0.24],
+      [-0.72, 9.22, 0.08],
+      [0.72, 9.22, -0.08],
+      [2.15, 9.48, -0.24],
     ];
 
     const hitboxMat = new THREE.MeshBasicMaterial({ visible: false });
-    const hitboxGeo = new THREE.CylinderGeometry(0.62, 0.62, 1.85, 10);
+    const hitboxGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.75, 10);
 
     CAT_ROSTER.forEach((profile, index) => {
-      const [bx, bz, yaw] = positions[index];
+      const [bx, bz, yaw] = arcPositions[index];
+      const isInitSelected = profile.id === this.selectedCatId;
       const rig = this.library.createCatRig(profile.id, this.textures.contactShadow, {
         withBat: false,
-        showFlashlight: false,
+        showFlashlight: true,
       });
-      rig.root.position.set(bx, 0, bz);
+      if (rig.flashlightPivot) {
+        rig.flashlightPivot.visible = isInitSelected;
+      }
+      rig.root.position.set(bx, 0, bz + (isInitSelected ? 0.46 : 0));
       rig.root.rotation.y = yaw;
       rig.root.traverse((obj) => {
         obj.userData.selectCatId = profile.id;
       });
       this.characterSelectGroup.add(rig.root);
 
-      // Generous invisible click/tap collider for easy selection on touch screens
       const hitbox = new THREE.Mesh(hitboxGeo, hitboxMat);
-      hitbox.position.set(bx, 0.92, bz);
+      hitbox.position.set(bx, 0.88, bz + (isInitSelected ? 0.46 : 0));
       hitbox.userData.selectCatId = profile.id;
       this.characterSelectGroup.add(hitbox);
 
       this.selectPickTargets.push(hitbox, rig.root);
-      this.showcaseCats.push({ id: profile.id, rig, baseX: bx, baseZ: bz, baseYaw: yaw });
+      this.showcaseCats.push({
+        id: profile.id,
+        accentColor: new THREE.Color(profile.accentHex),
+        rig,
+        hitbox,
+        baseX: bx,
+        baseZ: bz,
+        baseYaw: yaw,
+        selectWeight: isInitSelected ? 1 : 0,
+      });
     });
 
     const initialEntry =
       this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
     if (initialEntry) {
-      this.selectRingMesh.position.set(initialEntry.baseX, 0.025, initialEntry.baseZ + 0.25);
-      this.selectSpotTarget.position.set(initialEntry.baseX, 0.7, initialEntry.baseZ + 0.25);
+      this.selectHaloMesh.position.set(initialEntry.baseX, 0.018, initialEntry.baseZ + 0.46);
+      this.selectSpotTarget.position.set(initialEntry.baseX, 0.72, initialEntry.baseZ + 0.46);
+      this.selectSpotLight.position.set(initialEntry.baseX * 0.7, 4.3, 12.6);
+      this.selectCamX = initialEntry.baseX;
+      this.selectLookX = initialEntry.baseX;
     }
   }
 
@@ -427,13 +542,20 @@ export class GameEngine {
 
     saveProgress({ selectedCat: profile.id });
 
-    // Rebuild Level 2 player cat rig in place
+    // Skip rebuilding Level 1 & Level 2 rigs if already matching
+    if (catId === this.appliedCatId) return;
+    this.appliedCatId = catId;
+
+    // Rebuild Level 2 player cat rig in place with full material/geometry disposal
     const prevPos = this.playerRig.root.position.clone();
     const prevRot = this.playerRig.root.rotation.clone();
     this.level2Scene.group.remove(this.playerRig.root);
+    disposeCharacterRig(this.playerRig);
+
     this.playerRig = this.library.createCatRig(this.selectedCatId, this.textures.contactShadow, {
       withBat: true,
       showFlashlight: true,
+      castShadow: this.playerCastsShadow,
     });
     this.playerRig.root.position.copy(prevPos);
     this.playerRig.root.rotation.copy(prevRot);
@@ -442,26 +564,92 @@ export class GameEngine {
     }
     this.level2Scene.group.add(this.playerRig.root);
 
-    // Sync ally & Level 1 pool scene
+    // Sync ally & Level 1 pool scene (each disposes its replaced rig internally)
     this.ally.setCharacters(this.allyCatId, this.allyName, this.playerName);
-    this.level1Scene.setCharacters(this.selectedCatId, this.playerName, this.allyName);
+    this.level1Scene.setCharacters(this.selectedCatId);
+  }
+
+  private setCameraFov(fov: number): void {
+    if (Math.abs(this.camera.fov - fov) < 0.01) return;
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private setIntroSceneMode(mode: IntroSceneMode): void {
+    this.characterSelectGroup.visible = false;
+    this.setCameraFov(62);
+
+    if (mode === 'pool') {
+      this.levelId = 'level1_pool';
+      this.level1Scene.group.visible = true;
+      this.level2Scene.group.visible = false;
+      const mood = LEVEL_BLUEPRINTS.level1_pool.environmentMood;
+      this.scene.background = new THREE.Color(mood.skyColor);
+      this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
+      this.hemiLight.color.setHex(mood.hemiSkyColor);
+      this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
+      this.hemiLight.intensity = 0.65;
+      this.moonLight.color.setHex(mood.keyLightColor);
+      this.moonLight.intensity = 0.9;
+    } else if (mode === 'underwater') {
+      this.levelId = 'level1_pool';
+      this.level1Scene.group.visible = true;
+      this.level2Scene.group.visible = false;
+      this.scene.background = new THREE.Color(0x02121f);
+      this.scene.fog = new THREE.FogExp2(0x031829, 0.19);
+      this.hemiLight.color.setHex(0x0e4d6c);
+      this.hemiLight.groundColor.setHex(0x010409);
+      this.hemiLight.intensity = 0.55;
+      this.moonLight.color.setHex(0x38bdf8);
+      this.moonLight.intensity = 0.35;
+    } else {
+      this.levelId = 'level2_forest';
+      this.level1Scene.group.visible = false;
+      this.level2Scene.group.visible = true;
+      const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
+      this.scene.background = new THREE.Color(mood.skyColor);
+      this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
+      this.hemiLight.color.setHex(mood.hemiSkyColor);
+      this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
+      this.hemiLight.intensity = 0.65;
+      this.moonLight.color.setHex(mood.keyLightColor);
+      this.moonLight.intensity = 0.9;
+    }
   }
 
   private setActiveSceneVisibility(target: LevelId | 'character_select'): void {
     this.characterSelectGroup.visible = target === 'character_select';
+
     if (target === 'character_select') {
-      this.level1Scene.group.visible = false;
+      // Use the Level 1 pool scene as the backdrop with swimmer & demon hidden
+      this.level1Scene.group.visible = true;
+      this.level1Scene.reset();
+      this.level1Scene.setCastVisible(false);
+      this.level1Scene.setAllLamps(4.4, 2.0);
+      this.level1Scene.setUnderwaterLight(4.4);
+      this.level1Scene.setEmergencyLight(0.18, 0.25);
+      this.level1Scene.setWaterDarkness(0.2);
+
       this.level2Scene.group.visible = false;
-      this.scene.background = new THREE.Color(0x040710);
-      this.scene.fog = new THREE.FogExp2(0x040710, 0.042);
-      this.hemiLight.color.setHex(0x284369);
-      this.hemiLight.groundColor.setHex(0x060912);
-      this.moonLight.color.setHex(0xa5c8ee);
+      this.setCameraFov(54);
+      this.scene.background = new THREE.Color(0x050b16);
+      this.scene.fog = new THREE.FogExp2(0x060d1b, 0.028);
+      this.hemiLight.color.setHex(0x284770);
+      this.hemiLight.groundColor.setHex(0x060a14);
+      this.hemiLight.intensity = 0.52;
+      this.moonLight.color.setHex(0x88b4e6);
+      this.moonLight.intensity = 0.58;
+      this.moonLight.position.set(14, 22, 16);
+      this.moonLight.target.position.set(0, 0, 9.3);
       return;
     }
 
+    this.setCameraFov(62);
     this.levelId = target;
     this.level1Scene.group.visible = target === 'level1_pool';
+    if (target === 'level1_pool') {
+      this.level1Scene.setCastVisible(true);
+    }
     this.level2Scene.group.visible = target === 'level2_forest';
 
     const mood = LEVEL_BLUEPRINTS[target].environmentMood;
@@ -469,7 +657,45 @@ export class GameEngine {
     this.scene.fog = new THREE.FogExp2(mood.fogColor, mood.fogDensity);
     this.hemiLight.color.setHex(mood.hemiSkyColor);
     this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
+    this.hemiLight.intensity = 0.65;
     this.moonLight.color.setHex(mood.keyLightColor);
+    this.moonLight.intensity = 0.9;
+  }
+
+  private computeChaseCamera(
+    playerPos: THREE.Vector3,
+    cameraYaw: number,
+    cameraPitch: number,
+    catH: number,
+    isCrouching: boolean,
+    flashlightFocused: boolean,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3,
+  ): void {
+    const crouchDrop = isCrouching ? catH * CAMERA_BALANCE.crouchDropRatio : 0;
+    const camDist = flashlightFocused
+      ? CAMERA_BALANCE.distFocus
+      : isCrouching
+        ? CAMERA_BALANCE.distCrouch
+        : CAMERA_BALANCE.distNormal;
+    const baseCamHeight = Math.max(CAMERA_BALANCE.heightMin, catH * CAMERA_BALANCE.heightRatio);
+    const camHeight =
+      baseCamHeight - crouchDrop + Math.sin(cameraPitch) * CAMERA_BALANCE.pitchHeightScale;
+    const shoulderOffset = CAMERA_BALANCE.shoulderOffset;
+
+    outPos.set(
+      playerPos.x + Math.sin(cameraYaw) * camDist + Math.cos(cameraYaw) * shoulderOffset,
+      playerPos.y + camHeight,
+      playerPos.z + Math.cos(cameraYaw) * camDist - Math.sin(cameraYaw) * shoulderOffset,
+    );
+    const minGroundY = forestGroundHeightAt(outPos.x, outPos.z) + 0.55;
+    if (outPos.y < minGroundY) outPos.y = minGroundY;
+
+    outLook.set(
+      playerPos.x - Math.sin(cameraYaw) * 5.0,
+      playerPos.y + catH * CAMERA_BALANCE.lookHeightRatio - crouchDrop * 0.65 - Math.sin(cameraPitch) * 1.15,
+      playerPos.z - Math.cos(cameraYaw) * 5.0,
+    );
   }
 
   private restoreLevel2FromProgress(checkpointId: string | null, savedHasBat: boolean): void {
@@ -485,6 +711,12 @@ export class GameEngine {
     if (this.playerRig.batMesh) {
       this.playerRig.batMesh.visible = this.hasBat;
     }
+    if (this.playerRig.flashlightPivot) {
+      this.playerRig.flashlightPivot.visible = true;
+    }
+    this.playerCastsShadow = false;
+    setCharacterRigCastShadow(this.playerRig, false);
+
     this.damageFlash = 0;
     this.batCooldown = 0;
     this.batSwingTimer = 0;
@@ -493,6 +725,8 @@ export class GameEngine {
     this.showedUnstunnedTip = false;
     this.showedPhantomBatTip = false;
     this.audio.setSilence(false);
+    this.audio.setUnderwaterFilter(false);
+    this.level2Scene.setLairRootsState(false, 0, 0);
 
     // Reset checkpoints
     let spawnX = this.level2Scene.playerStart.x;
@@ -527,20 +761,27 @@ export class GameEngine {
     this.playerPos.set(spawnX, y, spawnZ);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerYaw = Math.PI;
-    this.playerRig.root.rotation.y = this.playerYaw;
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
     resetCharacterRigPose(this.playerRig);
     this.cameraYaw = 0;
     this.cameraPitch = 0.24;
 
-    const catH = this.playerRig.height;
-    const initCamH = Math.max(CAMERA_BALANCE.heightMin, catH * CAMERA_BALANCE.heightRatio) + 0.5;
-    this.cameraCurrentPos.set(spawnX, y + initCamH, spawnZ + CAMERA_BALANCE.distNormal + 0.8);
-    this.cameraLookAtCurrent.set(spawnX, y + catH * CAMERA_BALANCE.lookHeightRatio, spawnZ - 4);
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      false,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
 
     // Reset ally, enemies & scripted pacing events
     this.ally.resetNear(this.playerPos, checkpointId !== null);
     for (const enemy of this.enemies) {
       enemy.reset();
+      enemy.rig.root.visible = true;
     }
     this.level2Scene.resetPacingEvents(spawnZ);
   }
@@ -562,8 +803,24 @@ export class GameEngine {
 
   public openCharacterSelect(): void {
     this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
     this.audio.setMode('title');
     this.clearInputs();
+    this.cinematicFade = 0;
+    this.selectedDragYaw = 0;
+
+    // Snap camera framing to selected cat on entry
+    const entry =
+      this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
+    if (entry) {
+      const aspect = this.camera.aspect || 1.6;
+      const isPortrait = aspect < 0.85;
+      this.selectCamX = isPortrait ? entry.baseX : 0;
+      this.selectLookX = isPortrait ? entry.baseX : 0;
+      this.selectCamZ = isPortrait ? entry.baseZ + 3.08 : 12.48;
+      this.selectHaloMat.color.copy(entry.accentColor);
+    }
+
     this.setActiveSceneVisibility('character_select');
     this.screen = 'character_select';
     this.subtitle = null;
@@ -572,20 +829,53 @@ export class GameEngine {
 
   public selectCat(catId: CatModelId): void {
     this.audio.unlock();
-    if (catId !== this.selectedCatId) {
-      this.audio.playFlashlightClick(true);
+    const changed = catId !== this.selectedCatId;
+    const profile = getCatProfile(catId);
+    const allyId = getAllyCatId(catId);
+    const allyProfile = getCatProfile(allyId);
+
+    this.selectedCatId = profile.id;
+    this.playerName = profile.name;
+    this.allyCatId = allyProfile.id;
+    this.allyName = allyProfile.name;
+    this.selectedDragYaw = 0;
+
+    saveProgress({ selectedCat: profile.id });
+    if (changed) {
+      this.audio.playSelectTick();
     }
-    this.applySelectedCharacters(catId);
+    // Do NOT rebuild Level 1 & Level 2 rigs here; rebuild once on confirm
     this.emitHud();
+  }
+
+  public cycleCat(delta: number): void {
+    const idx = CAT_ROSTER.findIndex((c) => c.id === this.selectedCatId);
+    const nextIdx = (idx + delta + CAT_ROSTER.length) % CAT_ROSTER.length;
+    this.selectCat(CAT_ROSTER[nextIdx].id);
   }
 
   public confirmCharacterAndStartStory(): void {
     this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
     this.audio.setMode('pool');
+    this.clearInputs();
     clearCheckpointProgress('level1_pool');
+
+    // Rebuild Level 1 & Level 2 rigs once on confirmation
     this.applySelectedCharacters(this.selectedCatId);
+    this.restoreLevel2FromProgress(null, false);
+    for (const enemy of this.enemies) {
+      enemy.rig.root.visible = false;
+    }
+
     this.level1Scene.reset();
-    this.setActiveSceneVisibility('level1_pool');
+    this.level1Scene.setCastVisible(true);
+    this.level2Scene.setLairRootsState(false, 0, 0);
+    this.cinematicFade = 0;
+    this.cinematicProgress = 0;
+    this.cinematicPhaseLabel = 'La Piscina · Valdeluna, 1984';
+    this.introPlayer.reset();
+    this.setIntroSceneMode('pool');
     this.screen = 'cinematic_pool';
     this.subtitle = null;
     this.emitHud();
@@ -597,7 +887,9 @@ export class GameEngine {
 
   public startLevel2Direct(fromCheckpoint = false): void {
     this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
     this.audio.setMode('forest');
+    this.cinematicFade = 0;
     const saved = loadProgress();
     this.applySelectedCharacters(saved.selectedCat);
     if (!fromCheckpoint) {
@@ -620,13 +912,25 @@ export class GameEngine {
   }
 
   public skipIntro(): void {
+    this.cinematicFade = 0;
+    this.audio.setUnderwaterFilter(false);
+    this.level2Scene.setLairRootsState(false, 1, 0);
+    this.ally.setFlashlightVisible(false, 0);
+    if (this.playerRig.flashlightPivot) {
+      this.playerRig.flashlightPivot.visible = true;
+    }
+    for (const enemy of this.enemies) {
+      enemy.rig.root.visible = true;
+    }
     saveProgress({ completedIntro: true, levelId: 'level2_forest', selectedCat: this.selectedCatId });
     this.startLevel2Direct(false);
   }
 
   public retryFromCheckpoint(): void {
     this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
     this.audio.setMode('forest');
+    this.cinematicFade = 0;
     const saved = loadProgress();
     this.applySelectedCharacters(saved.selectedCat);
     this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
@@ -652,6 +956,9 @@ export class GameEngine {
     this.mouseFocusHeld = false;
     this.isMouseDragging = false;
     this.pendingPointerLockDrag = false;
+    this.selectPointerActive = false;
+    this.selectPointerId = -1;
+    this.selectDidDrag = false;
     this.pendingLookX = 0;
     this.pendingLookY = 0;
     this.pendingAttack = false;
@@ -682,8 +989,19 @@ export class GameEngine {
   public returnToTitle(): void {
     this.clearInputs();
     this.exitPointerLockSafely();
+    this.cinematicFade = 0;
     this.audio.setSilence(false);
+    this.audio.setUnderwaterFilter(false);
+    this.level2Scene.setLairRootsState(false, 0, 0);
+    this.ally.setFlashlightVisible(false, 0);
+    if (this.playerRig.flashlightPivot) {
+      this.playerRig.flashlightPivot.visible = true;
+    }
+    for (const enemy of this.enemies) {
+      enemy.rig.root.visible = true;
+    }
     this.level1Scene.reset();
+    this.level1Scene.setCastVisible(true);
     this.setActiveSceneVisibility('level1_pool');
     this.screen = 'title';
     this.audio.setMode('title');
@@ -749,6 +1067,10 @@ export class GameEngine {
 
   // --- Event Listeners ---
 
+  private readonly onReducedMotionChange = (e: MediaQueryListEvent) => {
+    this.reducedMotion = e.matches;
+  };
+
   private readonly onResize = () => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
@@ -761,14 +1083,10 @@ export class GameEngine {
     if (this.screen === 'character_select') {
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
-        const idx = CAT_ROSTER.findIndex((c) => c.id === this.selectedCatId);
-        const prev = CAT_ROSTER[(idx - 1 + CAT_ROSTER.length) % CAT_ROSTER.length];
-        this.selectCat(prev.id);
+        this.cycleCat(-1);
       } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
         e.preventDefault();
-        const idx = CAT_ROSTER.findIndex((c) => c.id === this.selectedCatId);
-        const next = CAT_ROSTER[(idx + 1) % CAT_ROSTER.length];
-        this.selectCat(next.id);
+        this.cycleCat(1);
       } else if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         this.confirmCharacterAndStartStory();
@@ -779,7 +1097,11 @@ export class GameEngine {
       return;
     }
 
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    if (
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(
+        e.code,
+      )
+    ) {
       if (this.screen === 'playing') e.preventDefault();
     }
     this.keys.add(e.code);
@@ -862,21 +1184,78 @@ export class GameEngine {
     }
   };
 
-  private readonly onCanvasPointerDown = (e: PointerEvent) => {
-    if (this.screen !== 'character_select') return;
+  private raycastSelectCatAt(clientX: number, clientY: number): CatModelId | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this._ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this._raycaster.setFromCamera(this._ndc, this.camera);
     const hits = this._raycaster.intersectObjects(this.selectPickTargets, true);
     for (const hit of hits) {
       const catId = hit.object.userData?.selectCatId as CatModelId | undefined;
-      if (catId) {
-        this.selectCat(catId);
-        return;
+      if (catId) return catId;
+    }
+    return null;
+  }
+
+  private readonly onCanvasPointerDown = (e: PointerEvent) => {
+    if (this.screen !== 'character_select') return;
+    this.selectPointerActive = true;
+    this.selectPointerId = e.pointerId;
+    this.selectDownX = e.clientX;
+    this.selectDownY = e.clientY;
+    this.selectLastX = e.clientX;
+    this.selectDidDrag = false;
+    const hitCat = this.raycastSelectCatAt(e.clientX, e.clientY);
+    this.selectDragHitSelected = hitCat === this.selectedCatId;
+  };
+
+  private readonly onCanvasPointerMove = (e: PointerEvent) => {
+    if (this.screen !== 'character_select' || !this.selectPointerActive) return;
+    if (e.pointerId !== this.selectPointerId) return;
+
+    const totalDx = e.clientX - this.selectDownX;
+    const totalDy = e.clientY - this.selectDownY;
+    const stepDx = e.clientX - this.selectLastX;
+    this.selectLastX = e.clientX;
+
+    if (!this.selectDidDrag && Math.hypot(totalDx, totalDy) > 8) {
+      this.selectDidDrag = true;
+    }
+
+    if (this.selectDidDrag) {
+      const isPortrait = (this.camera.aspect || 1.6) < 0.85;
+      // On desktop (or when dragging directly on the selected cat in portrait), rotate the selected cat
+      if (!isPortrait || this.selectDragHitSelected) {
+        this.selectedDragYaw += stepDx * 0.011;
       }
+    }
+  };
+
+  private readonly onCanvasPointerUp = (e: PointerEvent) => {
+    if (this.screen !== 'character_select' || !this.selectPointerActive) return;
+    if (e.pointerId !== this.selectPointerId) return;
+
+    const totalDx = e.clientX - this.selectDownX;
+    const wasDrag = this.selectDidDrag;
+    const hitSelectedOnDown = this.selectDragHitSelected;
+
+    this.selectPointerActive = false;
+    this.selectPointerId = -1;
+    this.selectDidDrag = false;
+
+    if (!wasDrag) {
+      const clickedCat = this.raycastSelectCatAt(e.clientX, e.clientY);
+      if (clickedCat) {
+        this.selectCat(clickedCat);
+      }
+      return;
+    }
+
+    // In portrait mode, swiping outside the selected cat switches characters
+    const isPortrait = (this.camera.aspect || 1.6) < 0.85;
+    if (isPortrait && !hitSelectedOnDown && Math.abs(totalDx) > 46) {
+      this.cycleCat(totalDx < 0 ? 1 : -1);
     }
   };
 
@@ -901,7 +1280,8 @@ export class GameEngine {
         if (canRequestLock) {
           this.pendingPointerLockDrag = true;
           try {
-            const maybePromise = this.renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+            const maybePromise =
+              this.renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
             if (maybePromise && typeof maybePromise.catch === 'function') {
               maybePromise.catch(() => {
                 this.handlePointerLockError();
@@ -952,6 +1332,7 @@ export class GameEngine {
   };
 
   private bindEvents(): void {
+    this.reducedMotionQuery?.addEventListener?.('change', this.onReducedMotionChange);
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
@@ -960,6 +1341,9 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('pointerlockerror', this.onPointerLockError);
     this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
+    window.addEventListener('pointermove', this.onCanvasPointerMove);
+    window.addEventListener('pointerup', this.onCanvasPointerUp);
+    window.addEventListener('pointercancel', this.onCanvasPointerUp);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -998,51 +1382,190 @@ export class GameEngine {
   }
 
   private updateCharacterSelectScene(dt: number): void {
+    // Animate pool water & low mist in the background
+    this.level1Scene.updateWater(this.elapsed, 0.55);
+    this.level1Scene.updateSpores(dt, this.elapsed, 0.34);
+
     const aspect = this.camera.aspect || 1.6;
-    const isPortrait = aspect < 1.05;
-    const camZ = isPortrait ? 8.1 : 5.65;
-    const camY = isPortrait ? 2.25 : 1.78;
-    const swayX = Math.sin(this.elapsed * 0.45) * 0.22;
+    const isPortrait = aspect < 0.85;
+    const selectedEntry =
+      this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
 
-    this.camera.position.set(swayX, camY, camZ);
-    this.camera.lookAt(0, 0.78, 0.1);
+    const stepRate = this.reducedMotion ? 100 : 1 / SELECT_TRANSITION_DURATION;
+    const camSmooth = this.reducedMotion ? 1 : Math.min(1, dt / (SELECT_TRANSITION_DURATION * 0.48));
 
-    const smooth = Math.min(1, dt * 8.5);
+    // Camera framing: ~50% screen height, feet visible above bottom gradient; portrait shows 1 cat
+    const desiredCamX = isPortrait ? selectedEntry.baseX : 0;
+    const desiredLookX = isPortrait ? selectedEntry.baseX : 0;
+    const desiredCamZ = isPortrait ? selectedEntry.baseZ + 3.08 : 12.48;
+    const desiredCamY = isPortrait ? 1.08 : 1.06;
+    const desiredLookY = isPortrait ? 0.44 : 0.46;
+    const swayX = this.reducedMotion ? 0 : Math.sin(this.elapsed * 0.42) * (isPortrait ? 0.04 : 0.1);
+
+    this.selectCamX += (desiredCamX - this.selectCamX) * camSmooth;
+    this.selectLookX += (desiredLookX - this.selectLookX) * camSmooth;
+    this.selectCamZ += (desiredCamZ - this.selectCamZ) * camSmooth;
+
+    this.camera.position.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
+    this.camera.lookAt(this.selectLookX, desiredLookY, 9.25);
+
     for (let i = 0; i < this.showcaseCats.length; i++) {
       const entry = this.showcaseCats[i];
       const isSelected = entry.id === this.selectedCatId;
-      const targetZ = entry.baseZ + (isSelected ? 0.38 : 0);
-      entry.rig.root.position.z += (targetZ - entry.rig.root.position.z) * smooth;
 
-      const targetYaw = isSelected
-        ? entry.baseYaw * 0.35 + Math.sin(this.elapsed * 0.9) * 0.1
-        : entry.baseYaw;
-      entry.rig.root.rotation.y += (targetYaw - entry.rig.root.rotation.y) * smooth;
+      // 0.35s smooth transition weight (instant under prefers-reduced-motion)
+      const targetWeight = isSelected ? 1 : 0;
+      if (entry.selectWeight < targetWeight) {
+        entry.selectWeight = Math.min(1, entry.selectWeight + dt * stepRate);
+      } else if (entry.selectWeight > targetWeight) {
+        entry.selectWeight = Math.max(0, entry.selectWeight - dt * stepRate);
+      }
+      const w = easeOutCubic(entry.selectWeight);
 
-      // Subtle idle breathing, tail sway and curious head look
-      const phase = this.elapsed + i * 1.4;
+      // Selected cat steps forward toward camera
+      const targetZ = entry.baseZ + 0.48 * w;
+      entry.rig.root.position.set(entry.baseX, 0, targetZ);
+      entry.hitbox.position.set(entry.baseX, 0.88, targetZ);
+
+      // Selected cat turns toward camera + user drag rotation
+      const yawToCam = Math.atan2(
+        this.camera.position.x - entry.baseX,
+        this.camera.position.z - targetZ,
+      );
+      const baseAndGestureYaw = isSelected ? yawToCam + this.selectedDragYaw : entry.baseYaw;
+      const curYaw = entry.rig.root.rotation.y;
+      const yawDiff = normalizeAngle(baseAndGestureYaw - curYaw);
+      entry.rig.root.rotation.y = this.reducedMotion
+        ? baseAndGestureYaw
+        : curYaw + yawDiff * Math.min(1, dt * 10);
+
+      // Flashlight visibility & lens glow
+      const showLight = w > 0.28;
+      if (entry.rig.flashlightPivot) {
+        entry.rig.flashlightPivot.visible = showLight;
+      }
+      if (entry.rig.flashlightLensMat) {
+        entry.rig.flashlightLensMat.emissiveIntensity = showLight ? 3.8 * w : 0;
+      }
+
+      // Per-cat distinct idle gestures + selected flashlight raise & camera gaze
       const rest = entry.rig.rest;
+      const t = this.elapsed;
+      const motion = this.reducedMotion ? 0.15 : 1.0;
+
+      let bodyRotX = 0;
+      let bodyRotY = 0;
+      let bodyRotZ = 0;
+      let headRotX = 0;
+      let headRotY = 0;
+      let headRotZ = 0;
+      let leftArmX = 0;
+      let leftArmZ = 0;
+      let rightArmX = 0;
+      let rightArmZ = 0;
+      let tailX = 0.06;
+      let tailY = Math.sin(t * 2.0 + i) * 0.2 * motion;
+
+      if (entry.id === 'gato_naranja') {
+        // Mono: looks around everywhere with restless energy
+        headRotY = (Math.sin(t * 1.35) * 0.52 + Math.sin(t * 2.9) * 0.22) * motion;
+        headRotX = Math.sin(t * 1.9 + 0.5) * 0.16 * motion;
+        bodyRotY = Math.sin(t * 1.1) * 0.14 * motion;
+        tailX = 0.24 + Math.sin(t * 3.1) * 0.08 * motion;
+        tailY = Math.sin(t * 4.2) * 0.42 * motion;
+      } else if (entry.id === 'gato_gris') {
+        // Ares: watches whoever stands next to him (Mono left, Kira right)
+        const watchSide = Math.sin(t * 0.65) > 0 ? 0.58 : -0.52;
+        headRotY = watchSide * (0.85 + Math.sin(t * 1.4) * 0.15) * motion;
+        headRotX = -0.04;
+        bodyRotY = watchSide * 0.18 * motion;
+        tailX = 0.12;
+        tailY = Math.sin(t * 1.7) * 0.18 * motion;
+      } else if (entry.id === 'gato_blanco') {
+        // Kira: bobs head rhythmically to headphones (~116 BPM)
+        const beat = Math.sin(t * 12.15);
+        const halfBeat = Math.sin(t * 6.075);
+        headRotX = (Math.abs(beat) * 0.19 - 0.06) * motion;
+        headRotZ = halfBeat * 0.09 * motion;
+        bodyRotZ = halfBeat * 0.045 * motion;
+        leftArmX = -0.14 + beat * 0.05 * motion;
+        tailY = halfBeat * 0.28 * motion;
+      } else {
+        // Canela: leans & glances back/down toward the pool water behind
+        const glance = (Math.sin(t * 0.72 - 0.6) * 0.5 + 0.5) * motion;
+        bodyRotY = -0.45 * glance;
+        bodyRotX = 0.1 * glance;
+        headRotY = -0.68 * glance;
+        headRotX = 0.24 * glance;
+        tailX = 0.15;
+        tailY = Math.sin(t * 2.2) * 0.25 * motion;
+      }
+
+      // Blend idle gesture into focused selected pose (looking at camera, raising arm with flashlight)
+      const idleBlend = 1 - w * 0.78;
       entry.rig.body.position.y =
-        rest.body.position.y + Math.sin(phase * 2.2) * (isSelected ? 0.022 : 0.012);
-      entry.rig.tail.rotation.y =
-        rest.tail.rotation.y + Math.sin(phase * (isSelected ? 3.2 : 2.1)) * (isSelected ? 0.36 : 0.22);
-      entry.rig.tail.rotation.x =
-        rest.tail.rotation.x + (isSelected ? 0.26 : 0.04) + Math.sin(phase * 1.5) * 0.05;
-      entry.rig.head.rotation.y =
-        rest.head.rotation.y + (isSelected ? Math.sin(phase * 1.4) * 0.12 : Math.sin(phase * 0.85) * 0.22);
-      entry.rig.head.rotation.x = rest.head.rotation.x + (isSelected ? -0.06 : 0.02);
+        rest.body.position.y + Math.sin(t * 2.4 + i) * (0.014 + w * 0.008) * motion;
+      entry.rig.body.rotation.set(
+        rest.body.rotation.x + bodyRotX * idleBlend,
+        rest.body.rotation.y + bodyRotY * idleBlend,
+        rest.body.rotation.z + bodyRotZ * idleBlend,
+      );
+      entry.rig.head.rotation.set(
+        rest.head.rotation.x + headRotX * idleBlend - 0.06 * w,
+        rest.head.rotation.y + headRotY * idleBlend,
+        rest.head.rotation.z + headRotZ * (1 - w * 0.5),
+      );
+      entry.rig.leftArm.rotation.set(
+        rest.leftArm.rotation.x + leftArmX * idleBlend,
+        rest.leftArm.rotation.y,
+        rest.leftArm.rotation.z + leftArmZ,
+      );
+      // Raise right arm forward to aim flashlight when selected
+      entry.rig.rightArm.rotation.set(
+        rest.rightArm.rotation.x + rightArmX * idleBlend - 1.38 * w,
+        rest.rightArm.rotation.y,
+        rest.rightArm.rotation.z + rightArmZ - 0.08 * w,
+      );
+      entry.rig.leftLeg.rotation.copy(rest.leftLeg.rotation);
+      entry.rig.rightLeg.rotation.copy(rest.rightLeg.rotation);
+      entry.rig.tail.rotation.set(
+        rest.tail.rotation.x + tailX + 0.14 * w,
+        rest.tail.rotation.y + tailY,
+        rest.tail.rotation.z,
+      );
 
       if (isSelected) {
-        this.selectRingMesh.position.x += (entry.baseX - this.selectRingMesh.position.x) * smooth;
-        this.selectRingMesh.position.z += (entry.rig.root.position.z - this.selectRingMesh.position.z) * smooth;
-        this.selectSpotLight.position.x += (entry.baseX * 0.7 - this.selectSpotLight.position.x) * smooth;
-        this.selectSpotTarget.position.x += (entry.baseX - this.selectSpotTarget.position.x) * smooth;
-        this.selectSpotTarget.position.z += (entry.rig.root.position.z - this.selectSpotTarget.position.z) * smooth;
+        this.selectHaloMesh.position.x += (entry.baseX - this.selectHaloMesh.position.x) * camSmooth;
+        this.selectHaloMesh.position.z += (targetZ - this.selectHaloMesh.position.z) * camSmooth;
+        this.selectHaloMat.color.lerp(entry.accentColor, camSmooth);
+
+        this.selectSpotLight.position.x +=
+          (entry.baseX * 0.85 - this.selectSpotLight.position.x) * camSmooth;
+        this.selectSpotTarget.position.x += (entry.baseX - this.selectSpotTarget.position.x) * camSmooth;
+        this.selectSpotTarget.position.z += (targetZ - this.selectSpotTarget.position.z) * camSmooth;
+
+        // Position soft showcase flashlight beam cone from selected cat's flashlightTip
+        if (showLight && entry.rig.flashlightTip) {
+          entry.rig.root.updateMatrixWorld(true);
+          entry.rig.flashlightTip.getWorldPosition(this._selectTipWorld);
+          const forwardYaw = entry.rig.root.rotation.y;
+          this._selectBeamTarget.set(
+            this._selectTipWorld.x + Math.sin(forwardYaw) * 4.5,
+            this._selectTipWorld.y - 0.25,
+            this._selectTipWorld.z + Math.cos(forwardYaw) * 4.5,
+          );
+          this.selectBeamCone.visible = true;
+          this.selectBeamCone.position.copy(this._selectTipWorld);
+          this.selectBeamCone.lookAt(this._selectBeamTarget);
+          (this.selectBeamCone.material as THREE.MeshBasicMaterial).opacity = 0.095 * w;
+        } else {
+          this.selectBeamCone.visible = false;
+        }
       }
     }
 
-    const ringPulse = 0.96 + Math.sin(this.elapsed * 3.5) * 0.05;
-    this.selectRingMesh.scale.set(ringPulse, ringPulse, 1);
+    const haloPulse = this.reducedMotion ? 1 : 0.96 + Math.sin(this.elapsed * 2.6) * 0.04;
+    this.selectHaloMesh.scale.set(haloPulse, haloPulse, 1);
     this.audio.updateAmbience(dt, 0.12);
   }
 
@@ -1053,7 +1576,8 @@ export class GameEngine {
 
     if (this.screen === 'title') {
       // Atmospheric slow camera orbit around the night pool on title screen
-      const angle = this.elapsed * 0.14;
+      this.level1Scene.updateWater(this.elapsed, 0.7);
+      const angle = this.elapsed * (this.reducedMotion ? 0.04 : 0.14);
       this.camera.position.set(
         Math.sin(angle) * 11.5,
         4.2 + Math.sin(this.elapsed * 0.4) * 0.35,
@@ -1070,16 +1594,65 @@ export class GameEngine {
     }
 
     if (this.screen === 'cinematic_pool') {
-      const state = this.level1Scene.update(dt, this.camera, this.audio);
+      const state = this.introPlayer.update(
+        dt,
+        this.introContext,
+        () => this.dangerLevel,
+        () => this.cinematicFade,
+      );
       this.cinematicProgress = state.progress;
       this.cinematicPhaseLabel = state.phaseLabel;
       this.subtitle = state.subtitle;
       this.dangerLevel = state.dangerLevel;
+      this.cinematicFade = state.fadeAlpha;
       this.audio.updateAmbience(dt, state.dangerLevel);
 
       if (state.finished) {
-        saveProgress({ completedIntro: true, levelId: 'level2_forest', selectedCat: this.selectedCatId });
-        this.startLevel2Direct(false);
+        // Seamless Shot 7 -> gameplay handoff with zero cut or camera snap
+        this.cinematicFade = 0;
+        this.audio.setUnderwaterFilter(false);
+        this.audio.setMode('forest');
+        this.level2Scene.setLairRootsState(false, 1, 0);
+        this.ally.setFlashlightVisible(false, 0);
+        if (this.playerRig.flashlightPivot) {
+          this.playerRig.flashlightPivot.visible = true;
+        }
+        this.playerCastsShadow = false;
+        setCharacterRigCastShadow(this.playerRig, false);
+
+        for (const enemy of this.enemies) {
+          enemy.rig.root.visible = true;
+        }
+
+        this.playerPos.copy(this.level2Scene.playerStart);
+        this.playerRig.root.position.copy(this.playerPos);
+        this.playerYaw = Math.PI;
+        this.playerRig.root.rotation.set(0, Math.PI, 0);
+        this.cameraYaw = 0;
+        this.cameraPitch = 0.24;
+        this.flashlightOn = true;
+        this.flashlightFocused = false;
+        this.computeChaseCamera(
+          this.playerPos,
+          this.cameraYaw,
+          this.cameraPitch,
+          this.playerRig.height,
+          false,
+          false,
+          this.cameraCurrentPos,
+          this.cameraLookAtCurrent,
+        );
+        this.level2Scene.resetPacingEvents(this.playerPos.z);
+
+        saveProgress({
+          completedIntro: true,
+          levelId: 'level2_forest',
+          selectedCat: this.selectedCatId,
+        });
+        this.screen = 'playing';
+        this.subtitle = null;
+        this.subtitleTimer = 0;
+        this.emitHud();
       }
       return;
     }
@@ -1126,7 +1699,14 @@ export class GameEngine {
       }
     }
 
-    // 3. Player movement, crouch & stamina
+    const lightActive = this.flashlightOn && this.battery > 0.5;
+    const shouldCastShadow = !lightActive;
+    if (shouldCastShadow !== this.playerCastsShadow) {
+      this.playerCastsShadow = shouldCastShadow;
+      setCharacterRigCastShadow(this.playerRig, shouldCastShadow);
+    }
+
+    // 3. Player movement, crouch, stamina & flashlight-aligned body orientation
     this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
     this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
     this._moveVec
@@ -1165,6 +1745,10 @@ export class GameEngine {
       }
     }
 
+    const aimYaw = normalizeAngle(this.cameraYaw + Math.PI);
+    let walkBackward = false;
+    let aimTwistYaw = 0;
+
     if (isMoving) {
       this._moveVec.normalize();
       const baseSpeed = isSprinting
@@ -1186,26 +1770,42 @@ export class GameEngine {
       this.playerPos.x = resolved.x;
       this.playerPos.z = resolved.z;
 
-      const desiredYaw = this.flashlightFocused
-        ? this.cameraYaw + Math.PI
-        : Math.atan2(this._moveVec.x, this._moveVec.z);
-      let diff = desiredYaw - this.playerYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerYaw += diff * Math.min(1, dt * 11);
-    } else if (this.flashlightFocused) {
-      const desiredYaw = this.cameraYaw + Math.PI;
-      let diff = desiredYaw - this.playerYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerYaw += diff * Math.min(1, dt * 12);
+      const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
+      let desiredYaw = moveYaw;
+
+      if (lightActive) {
+        const diffFromMove = normalizeAngle(aimYaw - moveYaw);
+        if (this.flashlightFocused || Math.abs(diffFromMove) > MAX_FLASHLIGHT_TWIST_RAD) {
+          // Aim diverges > 70 deg: face the aim direction and backpedal if walking opposite
+          desiredYaw = aimYaw;
+          const forwardDot =
+            this._moveVec.x * this._forward.x + this._moveVec.z * this._forward.z;
+          walkBackward = forwardDot < -0.15;
+        }
+      }
+
+      const diff = normalizeAngle(desiredYaw - this.playerYaw);
+      this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * 12));
+    } else if (lightActive) {
+      const idleDiff = normalizeAngle(aimYaw - this.playerYaw);
+      if (this.flashlightFocused || Math.abs(idleDiff) > MAX_FLASHLIGHT_TWIST_RAD) {
+        this.playerYaw = normalizeAngle(this.playerYaw + idleDiff * Math.min(1, dt * 12));
+      }
+    }
+
+    if (lightActive) {
+      aimTwistYaw = THREE.MathUtils.clamp(
+        normalizeAngle(aimYaw - this.playerYaw),
+        -MAX_FLASHLIGHT_TWIST_RAD,
+        MAX_FLASHLIGHT_TWIST_RAD,
+      );
     }
 
     this.playerPos.y = forestGroundHeightAt(this.playerPos.x, this.playerPos.z);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerRig.root.rotation.y = this.playerYaw;
 
-    // Find nearest active enemy for cat head tracking
+    // Find nearest active enemy for cat head tracking (when flashlight is off)
     let nearestThreatPos: THREE.Vector3 | null = null;
     let nearestThreatDist = 18;
     for (const enemy of this.enemies) {
@@ -1224,12 +1824,12 @@ export class GameEngine {
       this.batSwingTimer = BAT_BALANCE.swingDuration;
       this.batHitEvaluated = false;
       this.batSwingForward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)).normalize();
-      this.playerYaw = this.cameraYaw + Math.PI;
+      this.playerYaw = aimYaw;
       this.playerRig.root.rotation.y = this.playerYaw;
       this.audio.playBatSwing(false);
     }
 
-    // Feline procedural animation (relative to each node's initial rest pose)
+    // Feline procedural animation (with torso/head/arm flashlight twist up to 70 deg)
     const animSpeed = isMoving
       ? isSprinting
         ? 12.2
@@ -1248,8 +1848,12 @@ export class GameEngine {
       isCrouching: this.isCrouching,
       dangerLevel: this.dangerLevel,
       holdingFlashlight: true,
+      flashlightOn: lightActive,
       flashlightFocused: this.flashlightFocused,
-      lookTargetWorld: nearestThreatPos,
+      aimTwistYaw,
+      aimPitch: this.cameraPitch,
+      walkBackward,
+      lookTargetWorld: lightActive ? null : nearestThreatPos,
       skipLeftArm: this.batSwingTimer > 0,
     });
 
@@ -1402,26 +2006,15 @@ export class GameEngine {
     this.moonLight.target.position.copy(this.playerPos);
 
     // 7. Smooth exponential third-person chase camera adapted to cat height
-    const camDist = this.flashlightFocused
-      ? CAMERA_BALANCE.distFocus
-      : this.isCrouching
-        ? CAMERA_BALANCE.distCrouch
-        : CAMERA_BALANCE.distNormal;
-    const baseCamHeight = Math.max(CAMERA_BALANCE.heightMin, catH * CAMERA_BALANCE.heightRatio);
-    const camHeight = baseCamHeight - crouchDrop + Math.sin(this.cameraPitch) * CAMERA_BALANCE.pitchHeightScale;
-    const shoulderOffset = CAMERA_BALANCE.shoulderOffset;
-    this._camDesiredPos.set(
-      this.playerPos.x + Math.sin(this.cameraYaw) * camDist + Math.cos(this.cameraYaw) * shoulderOffset,
-      this.playerPos.y + camHeight,
-      this.playerPos.z + Math.cos(this.cameraYaw) * camDist - Math.sin(this.cameraYaw) * shoulderOffset,
-    );
-    const minGroundY = forestGroundHeightAt(this._camDesiredPos.x, this._camDesiredPos.z) + 0.55;
-    if (this._camDesiredPos.y < minGroundY) this._camDesiredPos.y = minGroundY;
-
-    this._camDesiredLook.set(
-      this.playerPos.x - Math.sin(this.cameraYaw) * 5.0,
-      this.playerPos.y + catH * CAMERA_BALANCE.lookHeightRatio - crouchDrop * 0.65 - Math.sin(this.cameraPitch) * 1.15,
-      this.playerPos.z - Math.cos(this.cameraYaw) * 5.0,
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      catH,
+      this.isCrouching,
+      this.flashlightFocused,
+      this._camDesiredPos,
+      this._camDesiredLook,
     );
 
     const dampFactor = 1 - Math.exp(-9.5 * dt);
@@ -1505,7 +2098,6 @@ export class GameEngine {
     }
 
     // 11. Update Enemies & Flashlight Cone Checks (normal beam reveals phantom; focused beam stuns)
-    const lightActive = this.flashlightOn && this.battery > 0.5;
     const perception: PlayerPerceptionInput = {
       playerPos: this.playerPos,
       flashlightOn: lightActive,
@@ -1708,6 +2300,7 @@ export class GameEngine {
       subtitle: this.subtitle,
       cinematicProgress: this.cinematicProgress,
       cinematicPhaseLabel: this.cinematicPhaseLabel,
+      cinematicFade: this.cinematicFade,
       isTouchDevice: this.isTouchDevice,
       muted: this.audio.isMuted(),
     });
@@ -1768,6 +2361,7 @@ export class GameEngine {
     window.cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
 
+    this.reducedMotionQuery?.removeEventListener?.('change', this.onReducedMotionChange);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
@@ -1776,6 +2370,9 @@ export class GameEngine {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('pointerlockerror', this.onPointerLockError);
     this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    window.removeEventListener('pointermove', this.onCanvasPointerMove);
+    window.removeEventListener('pointerup', this.onCanvasPointerUp);
+    window.removeEventListener('pointercancel', this.onCanvasPointerUp);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('mousemove', this.onMouseMove);

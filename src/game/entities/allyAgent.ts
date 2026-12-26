@@ -3,6 +3,7 @@ import {
   animateCatRig,
   CharacterLibrary,
   CharacterRig,
+  disposeCharacterRig,
   resetCharacterRigPose,
 } from '../assets/characterLibrary';
 import { ALLY_BALANCE } from '../balance';
@@ -67,8 +68,9 @@ export class AllyAgent {
 
     this.rig = library.createCatRig(allyCatId, contactShadowTex, {
       withBat: false,
-      showFlashlight: false,
+      showFlashlight: true,
     });
+    this.setFlashlightVisible(false);
     sceneGroup.add(this.rig.root);
 
     // Distraction spark/flare pebble tossed by the companion
@@ -81,6 +83,15 @@ export class AllyAgent {
     sceneGroup.add(this.flareLight);
   }
 
+  public setFlashlightVisible(visible: boolean, lensEmissive = 0): void {
+    if (this.rig.flashlightPivot) {
+      this.rig.flashlightPivot.visible = visible;
+    }
+    if (this.rig.flashlightLensMat) {
+      this.rig.flashlightLensMat.emissiveIntensity = visible ? lensEmissive : 0;
+    }
+  }
+
   public setCharacters(allyCatId: CatModelId, allyName: string, playerName: string): void {
     this.allyName = allyName;
     this.playerName = playerName;
@@ -89,12 +100,14 @@ export class AllyAgent {
     const prevPos = this.rig.root.position.clone();
     const prevRot = this.rig.root.rotation.clone();
     this.sceneGroup.remove(this.rig.root);
+    disposeCharacterRig(this.rig);
 
     this.allyCatId = allyCatId;
     this.rig = this.library.createCatRig(allyCatId, this.contactShadowTex, {
       withBat: false,
-      showFlashlight: false,
+      showFlashlight: true,
     });
+    this.setFlashlightVisible(false);
     this.rig.root.position.copy(prevPos);
     this.rig.root.rotation.copy(prevRot);
     this.sceneGroup.add(this.rig.root);
@@ -115,6 +128,7 @@ export class AllyAgent {
     this.rig.root.position.set(ax, forestGroundHeightAt(ax, az), az);
     this.rig.root.rotation.set(0, Math.PI, 0);
     resetCharacterRigPose(this.rig);
+    this.setFlashlightVisible(false);
   }
 
   public triggerDistraction(

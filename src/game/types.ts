@@ -111,6 +111,7 @@ export interface GameHudState {
   subtitle: SubtitleCue | null;
   cinematicProgress: number; // 0 to 1
   cinematicPhaseLabel: string;
+  cinematicFade: number; // 0 to 1 black fade overlay
   isTouchDevice: boolean;
   muted: boolean;
 }

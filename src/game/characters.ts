@@ -4,37 +4,37 @@ export interface CatProfile {
   id: CatModelId;
   name: string;
   accentHex: string;
-  coatSummary: string;
+  tagline: string;
 }
 
 /**
- * Single source of truth for playable cat characters (provisional names).
+ * Single source of truth for playable cat characters.
  * All 4 cats share identical gameplay statistics.
  */
 export const CAT_ROSTER: readonly CatProfile[] = [
   {
     id: 'gato_naranja',
-    name: 'Mango',
+    name: 'Mono',
     accentHex: '#f59e0b',
-    coatSummary: 'Pelaje naranja',
+    tagline: 'Primero salta, después piensa.',
   },
   {
     id: 'gato_gris',
-    name: 'Humo',
-    accentHex: '#94a3b8',
-    coatSummary: 'Pelaje gris',
+    name: 'Ares',
+    accentHex: '#7aa2d6',
+    tagline: 'No le teme a la oscuridad. Eso dice.',
   },
   {
     id: 'gato_blanco',
-    name: 'Coco',
-    accentHex: '#e2e8f0',
-    coatSummary: 'Pelaje blanco',
+    name: 'Kira',
+    accentHex: '#f6c945',
+    tagline: 'Escucha lo que los demás no oyen.',
   },
   {
     id: 'gato_crema',
     name: 'Canela',
-    accentHex: '#e7c697',
-    coatSummary: 'Pelaje crema',
+    accentHex: '#2dd4bf',
+    tagline: 'Nadie conoce mejor esa piscina.',
   },
 ] as const;
 
@@ -51,7 +51,7 @@ export function getCatProfile(id: CatModelId): CatProfile {
 }
 
 /**
- * Ally is always Humo (gato_gris), or Mango (gato_naranja) if Humo was chosen.
+ * La compañía es Ares (gato_gris), o Mono (gato_naranja) si se eligió a Ares.
  */
 export function getAllyCatId(playerCatId: CatModelId): CatModelId {
   return playerCatId === 'gato_gris' ? 'gato_naranja' : 'gato_gris';

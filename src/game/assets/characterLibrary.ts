@@ -36,6 +36,7 @@ export interface CharacterRig {
   eyeMat?: THREE.MeshStandardMaterial;
   bodyMat?: THREE.MeshStandardMaterial;
   batMesh?: THREE.Group;
+  contactShadow: THREE.Mesh;
   height: number;
 }
 
@@ -182,15 +183,24 @@ export class CharacterLibrary {
   public createCatRig(
     catId: CatModelId,
     contactShadowTex: THREE.Texture,
-    options: { withBat?: boolean; showFlashlight?: boolean } = {},
+    options: { withBat?: boolean; showFlashlight?: boolean; castShadow?: boolean } = {},
   ): CharacterRig {
     const template = this.getTemplate(catId);
     const { clone, byName } = cloneSceneWithUniqueMaterials(template);
 
+    if (options.castShadow === false) {
+      clone.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = false;
+        }
+      });
+    }
+
     const root = new THREE.Group();
     const scale = MODEL_SCALES.cat;
     clone.scale.setScalar(scale);
-    root.add(createContactShadow(contactShadowTex, 0.56));
+    const contactShadow = createContactShadow(contactShadowTex, 0.56);
+    root.add(contactShadow);
     root.add(clone);
 
     const modelRoot = clone.getObjectByName('root') ?? clone;
@@ -256,6 +266,7 @@ export class CharacterLibrary {
       eyeMat,
       bodyMat,
       batMesh,
+      contactShadow,
       height,
     };
   }
@@ -387,6 +398,39 @@ export class CharacterLibrary {
   }
 }
 
+export function setCharacterRigCastShadow(rig: CharacterRig, castShadow: boolean): void {
+  rig.modelRoot.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.castShadow = castShadow;
+    }
+  });
+}
+
+/**
+ * Releases cloned materials and non-shared geometries (contact shadow, bat) of a CharacterRig
+ * without touching shared GLB template geometries (userData.sharedGeometry === true).
+ */
+export function disposeCharacterRig(rig: CharacterRig): void {
+  const disposedMaterials = new Set<THREE.Material>();
+  const disposedGeometries = new Set<THREE.BufferGeometry>();
+
+  rig.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry && !obj.userData?.sharedGeometry && !disposedGeometries.has(obj.geometry)) {
+        disposedGeometries.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+      for (const m of mats) {
+        if (!disposedMaterials.has(m)) {
+          disposedMaterials.add(m);
+          m.dispose();
+        }
+      }
+    }
+  });
+}
+
 export function resetCharacterRigPose(rig: CharacterRig): void {
   rig.body.position.copy(rig.rest.body.position);
   rig.body.rotation.copy(rig.rest.body.rotation);
@@ -414,6 +458,10 @@ export interface CatAnimParams {
   dangerLevel: number;
   holdingFlashlight: boolean;
   flashlightFocused: boolean;
+  flashlightOn?: boolean;
+  aimTwistYaw?: number; // Radians (-70 deg .. +70 deg) from root forward to aim direction
+  aimPitch?: number; // Camera pitch offset so flashlight arm aims cleanly
+  walkBackward?: boolean;
   lookTargetWorld?: THREE.Vector3 | null;
   skipLeftArm?: boolean;
 }
@@ -423,7 +471,8 @@ const _catLocalTarget = new THREE.Vector3();
 /**
  * Shared feline procedural animation (relative to each node's initial rest pose):
  * - Swaying tail that rises and bristles with danger
- * - Head smoothly tracking the nearest threat
+ * - Head smoothly tracking aim direction (or nearest threat when flashlight is off)
+ * - Upper-body twist (torso, head, rightArm) toward flashlight aim up to 70 degrees
  * - Energetic vertical bounce when sprinting
  * - Low, tucked posture when crouching in stealth
  */
@@ -438,12 +487,17 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
     dangerLevel,
     holdingFlashlight,
     flashlightFocused,
+    flashlightOn = false,
+    aimTwistYaw = 0,
+    aimPitch = 0,
+    walkBackward = false,
     lookTargetWorld,
     skipLeftArm,
   } = params;
 
   const isMoving = moveMag > 0.04;
-  const stride = isMoving ? (isCrouching ? 0.34 : isSprinting ? 0.78 : 0.56) * moveMag : 0.02;
+  const strideSign = walkBackward ? -1 : 1;
+  const stride = isMoving ? (isCrouching ? 0.34 : isSprinting ? 0.78 : 0.56) * moveMag * strideSign : 0.02;
 
   // Legs swing relative to rest
   rig.leftLeg.rotation.x = rig.rest.leftLeg.rotation.x + Math.sin(animPhase) * stride;
@@ -463,6 +517,14 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
     rig.rest.body.rotation.x + (isCrouching ? 0.24 : isSprinting ? 0.14 : isMoving ? 0.05 : 0);
   rig.body.rotation.x += (targetBodyPitch - rig.body.rotation.x) * Math.min(1, dt * 11);
 
+  // Upper-body twist toward flashlight aim (up to 70 deg)
+  const maxTwist = THREE.MathUtils.degToRad(70);
+  const clampedTwist = holdingFlashlight && flashlightOn
+    ? THREE.MathUtils.clamp(aimTwistYaw, -maxTwist, maxTwist)
+    : 0;
+  const targetBodyYaw = rig.rest.body.rotation.y + clampedTwist * 0.58;
+  rig.body.rotation.y += (targetBodyYaw - rig.body.rotation.y) * Math.min(1, dt * 13);
+
   // Tail (extends toward -Z): +X rotation raises tail upward; bristles & rises with danger
   const danger = THREE.MathUtils.clamp(dangerLevel, 0, 1);
   const tailSway = Math.sin(elapsed * (2.6 + danger * 5.2)) * (0.28 - danger * 0.1);
@@ -471,32 +533,43 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
   rig.tail.rotation.y = rig.rest.tail.rotation.y + tailSway + tailBristleQuiver;
   rig.tail.rotation.x = rig.rest.tail.rotation.x + tailRaise + Math.sin(elapsed * 1.5) * 0.05;
 
-  // Head: look toward nearest threat if provided, else subtle idle/run motion
-  let targetHeadYaw = rig.rest.head.rotation.y + Math.sin(elapsed * 1.3) * 0.06;
-  let targetHeadPitch = rig.rest.head.rotation.x - (isCrouching ? 0.14 : 0);
-  if (lookTargetWorld) {
-    _catLocalTarget.copy(lookTargetWorld);
-    rig.root.worldToLocal(_catLocalTarget);
-    // In cat local space +Z is forward
-    const yawToThreat = Math.atan2(_catLocalTarget.x, _catLocalTarget.z);
-    targetHeadYaw = rig.rest.head.rotation.y + THREE.MathUtils.clamp(yawToThreat, -0.72, 0.72);
-    const horizDist = Math.hypot(_catLocalTarget.x, _catLocalTarget.z);
-    if (horizDist > 0.2) {
-      const pitchToThreat = Math.atan2(_catLocalTarget.y - rig.height * 0.75, horizDist);
-      targetHeadPitch =
-        rig.rest.head.rotation.x + THREE.MathUtils.clamp(-pitchToThreat * 0.45, -0.32, 0.28);
+  // Head: aligns with remaining aim twist when flashlight is on; tracks nearest threat otherwise
+  let targetHeadYaw = rig.rest.head.rotation.y + clampedTwist * 0.42;
+  let targetHeadPitch = rig.rest.head.rotation.x - (isCrouching ? 0.14 : 0) + (holdingFlashlight && flashlightOn ? aimPitch * 0.28 : 0);
+
+  if (!holdingFlashlight || !flashlightOn) {
+    targetHeadYaw = rig.rest.head.rotation.y + Math.sin(elapsed * 1.3) * 0.06;
+    if (lookTargetWorld) {
+      _catLocalTarget.copy(lookTargetWorld);
+      rig.root.worldToLocal(_catLocalTarget);
+      const yawToThreat = Math.atan2(_catLocalTarget.x, _catLocalTarget.z);
+      targetHeadYaw = rig.rest.head.rotation.y + THREE.MathUtils.clamp(yawToThreat, -0.72, 0.72);
+      const horizDist = Math.hypot(_catLocalTarget.x, _catLocalTarget.z);
+      if (horizDist > 0.2) {
+        const pitchToThreat = Math.atan2(_catLocalTarget.y - rig.height * 0.75, horizDist);
+        targetHeadPitch =
+          rig.rest.head.rotation.x + THREE.MathUtils.clamp(-pitchToThreat * 0.45, -0.32, 0.28);
+      }
     }
   }
-  rig.head.rotation.y += (targetHeadYaw - rig.head.rotation.y) * Math.min(1, dt * 7.5);
-  rig.head.rotation.x += (targetHeadPitch - rig.head.rotation.x) * Math.min(1, dt * 7.5);
+  rig.head.rotation.y += (targetHeadYaw - rig.head.rotation.y) * Math.min(1, dt * 10);
+  rig.head.rotation.x += (targetHeadPitch - rig.head.rotation.x) * Math.min(1, dt * 10);
 
   // Arms (relative to rest): rightArm holds flashlight extending along -Y, so -PI/2 aims straight +Z
-  if (holdingFlashlight) {
-    const armAim = flashlightFocused ? -1.55 : -1.35;
-    const armSway = isMoving ? Math.sin(animPhase) * 0.05 : 0;
-    rig.rightArm.rotation.x = rig.rest.rightArm.rotation.x + armAim + armSway;
+  if (holdingFlashlight && flashlightOn) {
+    const armAim = (flashlightFocused ? -1.55 : -1.42) + THREE.MathUtils.clamp(aimPitch * 0.45, -0.35, 0.42);
+    const armSway = isMoving ? Math.sin(animPhase) * 0.04 : 0;
+    rig.rightArm.rotation.x += (rig.rest.rightArm.rotation.x + armAim + armSway - rig.rightArm.rotation.x) * Math.min(1, dt * 15);
+    const targetArmYaw = rig.rest.rightArm.rotation.y + clampedTwist * 0.42;
+    rig.rightArm.rotation.y += (targetArmYaw - rig.rightArm.rotation.y) * Math.min(1, dt * 15);
+  } else if (holdingFlashlight) {
+    // Flashlight switched off: relaxed lowered arm
+    const relaxedX = rig.rest.rightArm.rotation.x - 0.22 + Math.sin(animPhase) * stride * 0.45;
+    rig.rightArm.rotation.x += (relaxedX - rig.rightArm.rotation.x) * Math.min(1, dt * 10);
+    rig.rightArm.rotation.y += (rig.rest.rightArm.rotation.y - rig.rightArm.rotation.y) * Math.min(1, dt * 10);
   } else {
     rig.rightArm.rotation.x = rig.rest.rightArm.rotation.x + Math.sin(animPhase) * stride * 0.6;
+    rig.rightArm.rotation.y = rig.rest.rightArm.rotation.y;
   }
 
   if (!skipLeftArm) {

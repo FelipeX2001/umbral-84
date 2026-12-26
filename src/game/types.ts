@@ -1,0 +1,125 @@
+export type GameScreen =
+  | 'title'
+  | 'cinematic_pool'
+  | 'playing'
+  | 'paused'
+  | 'gameover'
+  | 'prototype_complete';
+
+export type LevelId = 'level1_pool' | 'level2_forest' | 'level3_town' | 'level4_lab';
+
+export type EnemyArchetype = 'slow_heavy' | 'fast_weak' | 'boss_portal';
+
+export type EnemyAIState =
+  | 'patrol'
+  | 'alert'
+  | 'chase'
+  | 'stunned'
+  | 'distracted'
+  | 'attack'
+  | 'defeated';
+
+export type AllyAIState = 'follow' | 'distract' | 'warn' | 'rescue_cinematic';
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export interface CheckpointData {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  activated: boolean;
+}
+
+export interface PickupData {
+  id: string;
+  kind: 'battery' | 'bat';
+  x: number;
+  z: number;
+  collected: boolean;
+}
+
+export interface EnemySpawnConfig {
+  id: string;
+  archetype: EnemyArchetype;
+  x: number;
+  z: number;
+  patrolPoints: Vec2[];
+}
+
+export interface LevelBlueprint {
+  id: LevelId;
+  order: number;
+  title: string;
+  subtitle: string;
+  implemented: boolean;
+  description: string;
+  plannedEnemies: EnemyArchetype[];
+  environmentMood: {
+    fogColor: number;
+    fogDensity: number;
+    skyColor: number;
+    keyLightColor: number;
+    hemiSkyColor: number;
+    hemiGroundColor: number;
+  };
+}
+
+export interface SubtitleCue {
+  speaker: string;
+  text: string;
+  tone?: 'normal' | 'ally' | 'warning' | 'system';
+}
+
+export interface GameHudState {
+  screen: GameScreen;
+  levelId: LevelId;
+  levelTitle: string;
+  objectiveText: string;
+  health: number;
+  maxHealth: number;
+  battery: number;
+  maxBattery: number;
+  flashlightOn: boolean;
+  flashlightFocused: boolean;
+  hasBat: boolean;
+  batCooldownRatio: number;
+  allyDistractCooldown: number;
+  allyDistractMaxCooldown: number;
+  allyState: AllyAIState;
+  activeCheckpointLabel: string;
+  batteriesCollected: number;
+  totalBatteries: number;
+  enemiesStunnedCount: number;
+  portalDistance: number;
+  dangerLevel: number; // 0 to 1
+  damageFlash: number; // 0 to 1
+  subtitle: SubtitleCue | null;
+  cinematicProgress: number; // 0 to 1
+  cinematicPhaseLabel: string;
+  isTouchDevice: boolean;
+  muted: boolean;
+}
+
+export interface SavedProgress {
+  levelId: LevelId;
+  checkpointId: string | null;
+  hasBat: boolean;
+  completedIntro: boolean;
+  muted: boolean;
+}
+
+export interface InputState {
+  moveX: number; // -1 left .. +1 right
+  moveY: number; // -1 backward .. +1 forward
+  sprint: boolean;
+  lookDeltaX: number;
+  lookDeltaY: number;
+  flashlightTogglePressed: boolean;
+  flashlightFocusHeld: boolean;
+  attackPressed: boolean;
+  distractPressed: boolean;
+}

@@ -264,7 +264,7 @@ function getLampStyle(luzName: string): {
       return { color: 0x34d399, intensity: 3.4, distance: 11, emissiveIntensity: 1.9, flickerKind: 'crystal' };
     case 'luz_consola':
     case 'luz_torre':
-      return { color: 0x4ade80, intensity: 5.5, distance: 16, emissiveIntensity: 2.4, flickerKind: 'tv' };
+      return { color: 0x4ade80, intensity: 3, distance: 16, emissiveIntensity: 0.8, flickerKind: 'tv' };
     case 'luz_valvula':
       return { color: 0xf59e0b, intensity: 3.6, distance: 10, emissiveIntensity: 1.9, flickerKind: 'none' };
     case 'luz_lampara':
@@ -1298,7 +1298,7 @@ export class Level2OtherSideScene {
                   this.ownMaterials.push(cloned);
                   if (cloned instanceof THREE.MeshStandardMaterial) {
                     if (cloned.emissive.getHex() === 0x000000) cloned.emissive.setHex(style.color);
-                    cloned.emissiveIntensity = Math.max(cloned.emissiveIntensity, style.emissiveIntensity);
+                    cloned.emissiveIntensity = style.emissiveIntensity;
                     if (obj.id === 'torre_radio') this.radioLightMats.push(cloned);
                     if (obj.id === 'lampara_mina') this.mineLampMats.push(cloned);
                   }
@@ -1316,7 +1316,7 @@ export class Level2OtherSideScene {
                   if (m.emissive.getHex() === 0x000000) {
                     m.emissive.setHex(style.color);
                   }
-                  m.emissiveIntensity = Math.max(m.emissiveIntensity, style.emissiveIntensity);
+                  m.emissiveIntensity = style.emissiveIntensity;
                 }
               }
             });
@@ -1575,7 +1575,12 @@ export class Level2OtherSideScene {
       if (this.radioPuestaNodes[pid]) this.radioPuestaNodes[pid]!.visible = true;
     });
     this.setMineLightBeams([]);
-    this.setToggleableLight(this.radioLightMats, this.radioLightAnchors, true, 2.4);
+    this.setToggleableLight(
+      this.radioLightMats,
+      this.radioLightAnchors,
+      true,
+      getLampStyle('luz_torre').emissiveIntensity,
+    );
     this.setToggleableLight(this.mineLampMats, this.mineLampAnchors, true, 2.8);
 
     for (const he of this.heartEntries.values()) {
@@ -1686,7 +1691,12 @@ export class Level2OtherSideScene {
         moverArticulacion(this.radioPalancaNode, this.radioPalancaArt, this.radioPalancaCurrent);
       }
     }
-    this.setToggleableLight(this.radioLightMats, this.radioLightAnchors, state.radioPowered, 2.5);
+    this.setToggleableLight(
+      this.radioLightMats,
+      this.radioLightAnchors,
+      state.radioPowered,
+      getLampStyle('luz_torre').emissiveIntensity,
+    );
 
     // 3. Puzzle 2 (Valves, dam gate, lake level)
     const valveErrorHappened = !snap && state.valveErrorNonce > this.lastValveErrorNonce;

@@ -192,6 +192,7 @@ export interface RoomSnapshot {
   availableCatsCount: number;
   remainingSec: number;
   loadingRemainingSec: number;
+  capturadoSignalLost?: boolean;
   players: RoomPlayerInfo[];
 }
 
@@ -336,7 +337,22 @@ export type ServerMessage =
       on?: boolean;
     }
   | {
+      type: 'role_changed';
+      room: RoomSnapshot;
+      role: PlayerRole;
+      capturedSecrets?: CapturedSecrets | null;
+      chatHistory?: ChatMessage[];
+      serverTime: number;
+    }
+  | {
       type: 'time_up';
+      room: RoomSnapshot;
+      serverTime: number;
+    }
+  | {
+      type: 'match_ended';
+      reason: 'not_enough_players';
+      message: string;
       room: RoomSnapshot;
       serverTime: number;
     }

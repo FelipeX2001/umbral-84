@@ -518,6 +518,16 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span>{hud.objectiveText}</span>
           </div>
 
+          {hud.multiplayer.capturadoSignalLost && (
+            <div
+              role="status"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-950/90 border border-amber-500/70 text-xs font-semibold text-amber-200"
+            >
+              <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>El capturado perdió la señal</span>
+            </div>
+          )}
+
           {(hud.multiplayer.carriedPieceLabel ||
             hud.multiplayer.hasWalkie ||
             hud.multiplayer.hasKey) && (

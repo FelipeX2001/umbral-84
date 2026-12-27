@@ -161,7 +161,13 @@ export interface MultiplayerEventHandlers {
     mood?: 'calm' | 'warn';
     on?: boolean;
   }) => void;
+  onRoleChanged?: (payload: { room: RoomSnapshot; role: PlayerRole }) => void;
   onTimeUp?: (room: RoomSnapshot) => void;
+  onMatchEnded?: (payload: {
+    room: RoomSnapshot;
+    reason: 'not_enough_players';
+    message: string;
+  }) => void;
   onError?: (code: ServerErrorCode | 'SERVER_UNAVAILABLE', message: string) => void;
 }
 
@@ -749,6 +755,22 @@ export class MultiplayerClient {
         return;
       }
 
+      case 'role_changed': {
+        this.room = msg.room;
+        this.capturedSecrets = msg.capturedSecrets ?? null;
+        if (msg.role === 'capturado' && msg.chatHistory) {
+          this.chatMessages = [...msg.chatHistory];
+        } else if (msg.role !== 'capturado') {
+          this.chatMessages = [];
+        }
+        this.serverClockOffsetMs = msg.serverTime - Date.now();
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onRoleChanged?.({ room: msg.room, role: msg.role });
+        }
+        return;
+      }
+
       case 'time_up': {
         this.room = msg.room;
         this.puzzleState = null;
@@ -759,6 +781,24 @@ export class MultiplayerClient {
         this.emitState();
         for (const ev of this.eventListeners) {
           ev.onTimeUp?.(msg.room);
+        }
+        return;
+      }
+
+      case 'match_ended': {
+        this.room = msg.room;
+        this.puzzleState = null;
+        this.capturedSecrets = null;
+        this.chatMessages = [];
+        this.victory = null;
+        this.noticeMessage = msg.message;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onMatchEnded?.({
+            room: msg.room,
+            reason: msg.reason,
+            message: msg.message,
+          });
         }
         return;
       }

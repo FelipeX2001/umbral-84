@@ -130,6 +130,7 @@ export interface MultiplayerHudInfo {
   mineSolved: boolean;
   mainBarrierDown: boolean;
   matchVictory: boolean;
+  capturadoSignalLost: boolean;
   activeHeartBurnProgress: number; // 0..1 when any heart is actively burning
 }
 

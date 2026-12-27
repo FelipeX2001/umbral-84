@@ -150,6 +150,12 @@ interface ServerPlayer {
   state: PlayerStateSample;
 }
 
+interface ReplacedCapturadoRecord {
+  name: string;
+  catId: CatModelId;
+  replacedAt: number;
+}
+
 interface Room {
   code: string;
   phase: RoomPhase;
@@ -157,6 +163,8 @@ interface Room {
   hostId: string;
   createdAt: number;
   emptySince: number | null;
+  insufficientPlayersSince: number | null;
+  replacedCapturados: Map<string, ReplacedCapturadoRecord>;
   loadingStartedAt: number | null;
   loadingDeadlineMs: number | null;
   lastLoadingSecBroadcast: number;
@@ -782,6 +790,12 @@ export class RoomManager {
         ? Math.max(0, Math.ceil((room.loadingDeadlineMs - now) / 1000))
         : 0;
 
+    let capturadoSignalLost = false;
+    if (room.phase === 'playing' || room.phase === 'loading') {
+      const capturado = Array.from(room.players.values()).find((p) => p.role === 'capturado');
+      capturadoSignalLost = !capturado || !capturado.connected;
+    }
+
     return {
       code: room.code,
       phase: room.phase,
@@ -790,6 +804,7 @@ export class RoomManager {
       availableCatsCount: CAT_ROSTER.length,
       remainingSec: Math.max(0, Math.ceil(room.remainingSec)),
       loadingRemainingSec,
+      ...(capturadoSignalLost ? { capturadoSignalLost: true } : {}),
       players,
     };
   }
@@ -888,20 +903,134 @@ export class RoomManager {
     this.connectionToMembership.delete(sink.id);
   }
 
+  private updateInsufficientPlayersMarker(room: Room, now: number): void {
+    if ((room.phase !== 'playing' && room.phase !== 'loading') || room.puzzle?.matchVictory) {
+      room.insufficientPlayersSince = null;
+      return;
+    }
+    const connected = Array.from(room.players.values()).filter((p) => p.connected);
+    const connectedRescuers = connected.filter((p) => p.role === 'rescatador');
+    if (connected.length <= 1 || connectedRescuers.length === 0) {
+      if (room.insufficientPlayersSince === null) {
+        room.insufficientPlayersSince = now;
+      }
+    } else {
+      room.insufficientPlayersSince = null;
+    }
+  }
+
+  private endMatchInsufficientPlayers(room: Room, now: number): void {
+    this.resetRoomToLobby(room);
+    this.broadcastToRoom(room, {
+      type: 'match_ended',
+      reason: 'not_enough_players',
+      message: 'No quedan suficientes jugadores',
+      room: this.serializeRoom(room, now),
+      serverTime: now,
+    });
+  }
+
+  private promoteToCapturado(room: Room, chosen: ServerPlayer, now: number): void {
+    this.releasePlayerHidingSpot(room, chosen, true);
+    chosen.state.oculto = false;
+    chosen.state.flashlightFocused = false;
+    const dropped = this.dropPlayerCarriedItems(room, chosen);
+    chosen.role = 'capturado';
+    if (room.phase === 'loading') {
+      chosen.loaded = true;
+    }
+
+    const serializedRoom = this.serializeRoom(room, now);
+    this.broadcastToRoom(room, {
+      type: 'room_state',
+      room: serializedRoom,
+      serverTime: now,
+    });
+
+    if (dropped) {
+      this.broadcastPuzzleState(room, chosen.id, 'item_dropped');
+    }
+
+    const secrets = this.getSecretsForPlayer(room, chosen);
+    chosen.sink?.send({
+      type: 'role_changed',
+      room: serializedRoom,
+      role: 'capturado',
+      ...(secrets ? { capturedSecrets: secrets } : {}),
+      chatHistory: [...room.chatHistory],
+      serverTime: now,
+    });
+    if (secrets) {
+      chosen.sink?.send({ type: 'captured_secrets', secrets });
+    }
+
+    // Immediately sync world snapshot so the promoted player disappears from the 3D forest
+    if (room.phase === 'playing') {
+      const snapshot: ServerMessage = {
+        type: 'world_snapshot',
+        serverTime: now,
+        remainingSec: Math.ceil(room.remainingSec),
+        players: this.serializePlayersState(room),
+        ...(room.puzzle ? { heartBurnProgress: { ...room.puzzle.heartBurnProgress } } : {}),
+      };
+      for (const p of room.players.values()) {
+        if (p.connected && p.loaded && p.sink && p.role !== 'capturado') {
+          p.sink.send(snapshot);
+        }
+      }
+    }
+  }
+
+  private tryReplaceCapturado(room: Room, now: number): boolean {
+    if (room.phase !== 'playing' && room.phase !== 'loading') return false;
+    const existingCapturado = Array.from(room.players.values()).find((p) => p.role === 'capturado');
+    if (existingCapturado) return false;
+
+    if (room.phase === 'playing') {
+      const candidates = Array.from(room.players.values()).filter(
+        (p) => p.connected && p.loaded && p.role === 'rescatador',
+      );
+      if (candidates.length === 0) return false;
+      const chosen = candidates[crypto.randomInt(0, candidates.length)];
+      this.promoteToCapturado(room, chosen, now);
+      return true;
+    }
+
+    // Loading phase: prefer already-loaded connected rescuers, else any connected rescuer
+    const connectedRescuers = Array.from(room.players.values()).filter(
+      (p) => p.connected && p.role === 'rescatador',
+    );
+    if (connectedRescuers.length === 0) return false;
+    const loadedRescuers = connectedRescuers.filter((p) => p.loaded);
+    const pool = loadedRescuers.length > 0 ? loadedRescuers : connectedRescuers;
+    const chosen = pool[crypto.randomInt(0, pool.length)];
+    this.promoteToCapturado(room, chosen, now);
+    return true;
+  }
+
   private removePlayerImmediately(roomCode: string, playerId: string): void {
     const room = this.rooms.get(roomCode);
     if (!room) return;
     const player = room.players.get(playerId);
     if (!player) return;
 
+    const now = Date.now();
+    const wasCapturado = player.role === 'capturado';
+
     this.releasePlayerHidingSpot(room, player, true);
     const droppedItems = this.dropPlayerCarriedItems(room, player);
     if (player.sink) {
       this.connectionToMembership.delete(player.sink.id);
     }
+    if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading')) {
+      room.replacedCapturados.set(player.reconnectToken, {
+        name: player.name,
+        catId: player.catId,
+        replacedAt: now,
+      });
+    }
     room.players.delete(playerId);
 
-    const now = Date.now();
     if (room.players.size === 0) {
       room.emptySince = now;
       return;
@@ -911,7 +1040,16 @@ export class RoomManager {
       this.ensureValidHost(room);
     }
     this.updateEmptyMarker(room, now);
-    this.broadcastRoomState(room);
+
+    let replaced = false;
+    if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading')) {
+      replaced = this.tryReplaceCapturado(room, now);
+    }
+    this.updateInsufficientPlayersMarker(room, now);
+
+    if (!replaced) {
+      this.broadcastRoomState(room);
+    }
     if (droppedItems) {
       this.broadcastPuzzleState(room, playerId, 'item_dropped');
     }
@@ -998,6 +1136,8 @@ export class RoomManager {
         hostId: playerId,
         createdAt: now,
         emptySince: null,
+        insufficientPlayersSince: null,
+        replacedCapturados: new Map(),
         loadingStartedAt: null,
         loadingDeadlineMs: null,
         lastLoadingSecBroadcast: -1,
@@ -1089,8 +1229,10 @@ export class RoomManager {
       room.players.set(playerId, player);
       room.emptySince = null;
       this.ensureValidHost(room);
+      this.updateInsufficientPlayersMarker(room, now);
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId });
 
+      // Rescuers joining late NEVER receive old chat history
       sink.send({
         type: 'room_joined',
         version: PROTOCOL_VERSION,
@@ -1102,7 +1244,6 @@ export class RoomManager {
         playersState: this.serializePlayersState(room),
         spawn,
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
-        ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
         serverTime: now,
       });
 
@@ -1134,6 +1275,64 @@ export class RoomManager {
       }
 
       if (!found) {
+        // If this was an original capturado who was replaced after leaving/disconnecting,
+        // re-admit them as a rescuer while the match is still active and room has space.
+        const replacedRecord = room.replacedCapturados.get(msg.reconnectToken);
+        if (
+          replacedRecord &&
+          (room.phase === 'playing' || room.phase === 'loading') &&
+          room.players.size < MAX_ROOM_PLAYERS
+        ) {
+          const catId = this.pickAvailableCat(room, replacedRecord.catId);
+          if (catId) {
+            room.replacedCapturados.delete(msg.reconnectToken);
+            const spawns = this.findFreeSpawns(room.collision, room.players.size + 1);
+            const spawn = spawns[room.players.size] ?? spawns[0];
+            const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
+
+            const returningPlayer: ServerPlayer = {
+              id: playerId,
+              reconnectToken: msg.reconnectToken,
+              name: replacedRecord.name,
+              catId,
+              role: 'rescatador',
+              ready: false,
+              loaded: false,
+              joinedAt: now,
+              connected: true,
+              disconnectedAt: null,
+              sink,
+              lastSeq: 0,
+              lastStateServerMs: now,
+              lastChatMs: 0,
+              hidingSpotId: null,
+              state: createInitialPlayerState(spawn),
+            };
+
+            room.players.set(playerId, returningPlayer);
+            room.emptySince = null;
+            this.ensureValidHost(room);
+            this.updateInsufficientPlayersMarker(room, now);
+            this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId });
+
+            sink.send({
+              type: 'room_joined',
+              version: PROTOCOL_VERSION,
+              playerId,
+              reconnectToken: returningPlayer.reconnectToken,
+              room: this.serializeRoom(room, now),
+              doors: this.serializeDoors(room),
+              hidingSpots: this.serializeHidingSpots(room),
+              playersState: this.serializePlayersState(room),
+              spawn,
+              ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+              serverTime: now,
+            });
+
+            this.broadcastRoomState(room);
+            return;
+          }
+        }
         this.sendError(sink, 'RECONNECT_EXPIRED', 'Tu cupo en la sala expiró. Vuelve a unirte.');
         return;
       }
@@ -1151,10 +1350,12 @@ export class RoomManager {
         found.loaded = false;
       }
       room.emptySince = null;
+      this.updateInsufficientPlayersMarker(room, now);
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId: found.id });
 
       const secrets = this.getSecretsForPlayer(room, found);
 
+      // Only the capturado recovers chat history on reconnect
       sink.send({
         type: 'room_joined',
         version: PROTOCOL_VERSION,
@@ -1176,7 +1377,9 @@ export class RoomManager {
           : {}),
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
         ...(secrets ? { capturedSecrets: secrets } : {}),
-        ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
+        ...(found.role === 'capturado' && room.chatHistory.length > 0
+          ? { chatHistory: [...room.chatHistory] }
+          : {}),
         serverTime: now,
       });
 
@@ -1292,6 +1495,11 @@ export class RoomManager {
           player.loaded = true;
           player.lastStateServerMs = now;
           player.lastSeq = 0;
+          // If the room somehow had no capturado waiting for a loaded player, elect one now
+          if (!Array.from(room.players.values()).some((p) => p.role === 'capturado')) {
+            this.tryReplaceCapturado(room, now);
+          }
+          this.updateInsufficientPlayersMarker(room, now);
           if (!wasLoaded) {
             this.broadcastRoomState(room);
           }
@@ -1315,7 +1523,9 @@ export class RoomManager {
             playersState: this.serializePlayersState(room),
             ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
             ...(secrets ? { capturedSecrets: secrets } : {}),
-            ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
+            ...(player.role === 'capturado' && room.chatHistory.length > 0
+              ? { chatHistory: [...room.chatHistory] }
+              : {}),
             remainingSec: Math.ceil(room.remainingSec),
             serverTime: now,
           });
@@ -1403,6 +1613,8 @@ export class RoomManager {
     room.loadingStartedAt = null;
     room.loadingDeadlineMs = null;
     room.lastLoadingSecBroadcast = -1;
+    room.insufficientPlayersSince = null;
+    room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
     room.hidingOccupancy.clear();
     room.lago = { bajo: false };
@@ -1426,6 +1638,8 @@ export class RoomManager {
     room.loadingStartedAt = now;
     room.loadingDeadlineMs = now + LOADING_TIMEOUT_MS;
     room.lastLoadingSecBroadcast = Math.ceil(LOADING_TIMEOUT_MS / 1000);
+    room.insufficientPlayersSince = null;
+    room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
 
     // Fresh per-room world state (lake, collisions, doors, puzzles, chat)
@@ -1488,7 +1702,10 @@ export class RoomManager {
   private maybeTransitionLoadingToPlaying(room: Room, now: number): void {
     if (room.phase !== 'loading') return;
     const connected = Array.from(room.players.values()).filter((p) => p.connected);
-    if (connected.length === 0) return;
+    if (connected.length < MIN_MATCH_PLAYERS) return;
+    const hasConnectedCap = connected.some((p) => p.role === 'capturado');
+    const hasConnectedRes = connected.some((p) => p.role === 'rescatador');
+    if (!hasConnectedCap || !hasConnectedRes) return;
     if (connected.every((p) => p.loaded)) {
       this.transitionLoadingToPlaying(room, now);
     }
@@ -1496,11 +1713,40 @@ export class RoomManager {
 
   private transitionLoadingToPlaying(room: Room, now: number): void {
     if (room.phase !== 'loading') return;
+
+    // Never start without a connected capturado AND at least one connected rescuer
+    let connected = Array.from(room.players.values()).filter((p) => p.connected);
+    let hasConnectedCap = connected.some((p) => p.role === 'capturado');
+    if (!hasConnectedCap) {
+      // Remove any disconnected capturado (saving token so they return as rescuer)
+      for (const [pid, p] of room.players.entries()) {
+        if (p.role === 'capturado' && !p.connected) {
+          room.replacedCapturados.set(p.reconnectToken, {
+            name: p.name,
+            catId: p.catId,
+            replacedAt: now,
+          });
+          room.players.delete(pid);
+        }
+      }
+      if (connected.length >= MIN_MATCH_PLAYERS) {
+        this.tryReplaceCapturado(room, now);
+      }
+      connected = Array.from(room.players.values()).filter((p) => p.connected);
+      hasConnectedCap = connected.some((p) => p.role === 'capturado');
+    }
+    const hasConnectedRes = connected.some((p) => p.role === 'rescatador');
+    if (!hasConnectedCap || !hasConnectedRes || connected.length < MIN_MATCH_PLAYERS) {
+      this.endMatchInsufficientPlayers(room, now);
+      return;
+    }
+
     room.phase = 'playing';
     room.matchStartedAt = now;
     room.loadingStartedAt = null;
     room.loadingDeadlineMs = null;
     room.lastLoadingSecBroadcast = -1;
+    room.insufficientPlayersSince = null;
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
 
     const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
@@ -1535,7 +1781,7 @@ export class RoomManager {
           playersState: serializedPlayers,
           ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
           ...(secrets ? { capturedSecrets: secrets } : {}),
-          chatHistory: [...room.chatHistory],
+          ...(p.role === 'capturado' ? { chatHistory: [...room.chatHistory] } : {}),
           remainingSec: Math.ceil(room.remainingSec),
           serverTime: now,
         });
@@ -1998,7 +2244,19 @@ export class RoomManager {
     if (room.chatHistory.length > MAX_CHAT_HISTORY) {
       room.chatHistory.splice(0, room.chatHistory.length - MAX_CHAT_HISTORY);
     }
-    this.broadcastToRoom(room, { type: 'chat_message', message });
+
+    // Deliver strictly to: sender, capturado, and rescuers who right now have the walkie or are < 3 m from a telefono_poste
+    for (const recipient of room.players.values()) {
+      if (!recipient.connected || !recipient.sink) continue;
+      const isSender = recipient.id === actor.id;
+      const isCaptured = recipient.role === 'capturado';
+      const isRescuerWithRadio =
+        recipient.role === 'rescatador' &&
+        (room.puzzle?.walkieHolderId === recipient.id || this.isNearAnyPhonePost(recipient));
+      if (isSender || isCaptured || isRescuerWithRadio) {
+        recipient.sink.send({ type: 'chat_message', message });
+      }
+    }
   }
 
   private handleEnterHiding(room: Room, actor: ServerPlayer, spotId: string): void {
@@ -2117,6 +2375,7 @@ export class RoomManager {
 
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
+    this.updateInsufficientPlayersMarker(room, now);
     this.broadcastRoomState(room);
     if (droppedItems) {
       this.broadcastPuzzleState(room, player.id, 'item_dropped');
@@ -2282,9 +2541,18 @@ export class RoomManager {
     for (const [code, room] of this.rooms.entries()) {
       let roomChanged = false;
 
-      // 1. Expire players disconnected for > 60 seconds
+      // 1. Expire players disconnected for >= 60 seconds
+      let capturadoExpired = false;
       for (const [pid, p] of room.players.entries()) {
         if (!p.connected && p.disconnectedAt !== null && now - p.disconnectedAt >= RECONNECT_GRACE_MS) {
+          if (p.role === 'capturado' && (room.phase === 'playing' || room.phase === 'loading')) {
+            room.replacedCapturados.set(p.reconnectToken, {
+              name: p.name,
+              catId: p.catId,
+              replacedAt: now,
+            });
+            capturadoExpired = true;
+          }
           room.players.delete(pid);
           roomChanged = true;
           if (room.hostId === pid) {
@@ -2301,7 +2569,25 @@ export class RoomManager {
         continue;
       }
 
-      if (roomChanged) {
+      // 2b. If capturado expired after 60 s disconnected, elect a replacement immediately
+      let replacedCapturado = false;
+      if (capturadoExpired && (room.phase === 'playing' || room.phase === 'loading')) {
+        replacedCapturado = this.tryReplaceCapturado(room, now);
+      }
+
+      // 2c. If <= 1 connected player or 0 connected rescuers for > 60 s, end match and return to lobby
+      this.updateInsufficientPlayersMarker(room, now);
+      if (
+        (room.phase === 'playing' || room.phase === 'loading') &&
+        !room.puzzle?.matchVictory &&
+        room.insufficientPlayersSince !== null &&
+        now - room.insufficientPlayersSince > RECONNECT_GRACE_MS
+      ) {
+        this.endMatchInsufficientPlayers(room, now);
+        continue;
+      }
+
+      if (roomChanged && !replacedCapturado) {
         this.broadcastRoomState(room);
       }
 

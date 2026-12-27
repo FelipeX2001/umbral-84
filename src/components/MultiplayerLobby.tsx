@@ -231,6 +231,13 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           </div>
         )}
 
+        {room?.phase === 'loading' && room.capturadoSignalLost && (
+          <div className="rounded-lg bg-amber-950/50 border border-amber-700/60 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>El capturado perdió la señal</span>
+          </div>
+        )}
+
         {/* VIEW 1: Menu (Crear sala / Unirme con código) */}
         {!room && view === 'menu' && (
           <div className="space-y-4">

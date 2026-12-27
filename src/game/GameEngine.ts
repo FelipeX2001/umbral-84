@@ -1510,13 +1510,20 @@ export class GameEngine {
           );
           return;
         }
+        const meInfo = room.players.find((p) => p.id === st.playerId);
         const fallbackSpawn = spawn ?? {
           x: this.playerPos.x || INICIO.x,
           y: this.playerPos.y || INICIO.y,
           z: this.playerPos.z || INICIO.z,
           yaw: this.playerYaw,
         };
-        if (this.isMultiplayer && this.level2OtherSide?.isLoaded && this.levelId === 'level2_other_side') {
+        if (
+          meInfo?.loaded &&
+          this.isMultiplayer &&
+          this.level2OtherSide?.isLoaded &&
+          this.levelId === 'level2_other_side' &&
+          this.playerRig.root.visible
+        ) {
           this.resetHidingState();
           this.playerPos.set(fallbackSpawn.x, fallbackSpawn.y, fallbackSpawn.z);
           this.playerVelY = 0;
@@ -1668,11 +1675,54 @@ export class GameEngine {
         }
       },
 
+      onRoleChanged: ({ room, role }) => {
+        if (role === 'capturado') {
+          if (room.phase === 'loading') {
+            this.mpLoadSeq += 1;
+            this.mpLoadingActive = false;
+            this.mapLoadingProgress = null;
+            this.mapLoadingLabel = '';
+            this.emitHud();
+            return;
+          }
+          if (room.phase === 'playing') {
+            this.mpLoadSeq += 1;
+            this.mpLoadingActive = false;
+            this.mapLoadingProgress = null;
+            this.mapLoadingLabel = '';
+            this.resetHidingState();
+            this.clearInputs();
+            this.isMultiplayer = true;
+            this.mpRemainingSec = room.remainingSec;
+            this.levelId = 'level2_other_side';
+            this.remotePlayers.clear();
+            this.ally.rig.root.visible = false;
+            this.playerRig.root.visible = false;
+            this.fpHandRig.root.visible = false;
+            this.screen = 'playing';
+            if (document.pointerLockElement) {
+              document.exitPointerLock?.();
+            }
+            this.emitHud();
+          }
+        }
+      },
+
       onTimeUp: () => {
-        if (!this.isMultiplayer) return;
+        if (!this.isMultiplayer && !this.mpLoadingActive) return;
         this.exitMultiplayerMatch(true);
         this.showSubtitle(
           { speaker: 'El Otro Lado', text: 'Se acabó el tiempo de la partida.', tone: 'warning' },
+          4.5,
+        );
+        this.emitHud();
+      },
+
+      onMatchEnded: ({ message }) => {
+        if (!this.isMultiplayer && !this.mpLoadingActive) return;
+        this.exitMultiplayerMatch(true);
+        this.showSubtitle(
+          { speaker: 'El Otro Lado', text: message, tone: 'warning' },
           4.5,
         );
         this.emitHud();
@@ -5389,6 +5439,7 @@ export class GameEngine {
           mineSolved: Boolean(ps?.mineSolved),
           mainBarrierDown: Boolean(ps?.mainBarrierDown),
           matchVictory: Boolean(ps?.matchVictory),
+          capturadoSignalLost: Boolean(room.capturadoSignalLost),
           activeHeartBurnProgress,
         };
       })(),

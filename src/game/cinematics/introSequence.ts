@@ -7,12 +7,18 @@ import {
 } from '../assets/characterLibrary';
 import { setBeamMaterialOpacity } from '../assets/fxShaders';
 import { RetroSynthAudio } from '../audio/synthAudio';
+import { CatModelId } from '../characters';
 import { AllyAgent } from '../entities/allyAgent';
-import { Level1PoolScene } from '../levels/level1Pool';
+import { IntroCatActor, Level1PoolScene } from '../levels/level1Pool';
 import { Level2ForestScene } from '../levels/level2Forest';
 import { CinematicShot, easeInOutCubic, easeOutCubic, smoothstep } from './cinematicPlayer';
 
-export type IntroSceneMode = 'pool' | 'underwater' | 'forest';
+export type IntroSceneMode = 'pool' | 'pool_day' | 'underwater' | 'underwater_day' | 'forest';
+
+export interface IntroCastConfig {
+  catIds: CatModelId[];
+  capturedCatId: CatModelId;
+}
 
 export interface IntroCinematicContext {
   camera: THREE.PerspectiveCamera;
@@ -27,6 +33,7 @@ export interface IntroCinematicContext {
   playerStart: THREE.Vector3;
   getPlayerName: () => string;
   getAllyName: () => string;
+  getIntroCastConfig: () => IntroCastConfig;
   isReducedMotion: () => boolean;
   setSceneMode: (mode: IntroSceneMode) => void;
   computeGameplayChaseCamera: (outPos: THREE.Vector3, outLook: THREE.Vector3) => void;
@@ -44,6 +51,14 @@ const _shot6EndCamLook = new THREE.Vector3();
 const _curLook = new THREE.Vector3();
 const _shot6BeamDir = new THREE.Vector3();
 const _gameplayBeamDir = new THREE.Vector3();
+
+// Edge positions around the concrete pool border for up to 4 surviving companions (2-5 total cats)
+const EDGE_SPOTS: { x: number; z: number; faceYaw: number }[] = [
+  { x: 5.35, z: 0.75, faceYaw: -Math.PI * 0.5 }, // East edge (diver / ally)
+  { x: -5.35, z: 0.55, faceYaw: Math.PI * 0.5 }, // West edge (floatie rider)
+  { x: 3.1, z: 8.35, faceYaw: Math.PI }, // South-east edge (4th cat)
+  { x: -2.9, z: 8.35, faceYaw: Math.PI }, // South-west edge (5th cat)
+];
 
 function aimSharedFlashlight(
   ctx: IntroCinematicContext,
@@ -100,7 +115,6 @@ function animateHorizontalSwim(rig: CharacterRig, t: number, strokeRate: number)
   const rest = rig.rest;
   rig.body.position.copy(rest.body.position);
   rig.body.rotation.set(rest.body.rotation.x, rest.body.rotation.y, Math.sin(t * strokeRate) * 0.08);
-  // Lift chin slightly so face stays at waterline while swimming horizontally face-down
   rig.head.rotation.set(
     rest.head.rotation.x - 0.62,
     rest.head.rotation.y + Math.sin(t * strokeRate * 0.5) * 0.14,
@@ -133,423 +147,855 @@ function animateHorizontalSwim(rig: CharacterRig, t: number, strokeRate: number)
   );
 }
 
+function animateTreadWater(
+  rig: CharacterRig,
+  t: number,
+  kickRate: number,
+  headYaw = 0,
+  alarmedTail = 0,
+): void {
+  const rest = rig.rest;
+  rig.body.position.copy(rest.body.position);
+  rig.body.rotation.set(rest.body.rotation.x + 0.04, rest.body.rotation.y, 0);
+  rig.head.rotation.set(rest.head.rotation.x - 0.06, rest.head.rotation.y + headYaw, rest.head.rotation.z);
+  rig.leftArm.rotation.set(
+    rest.leftArm.rotation.x - 0.45 + Math.sin(t * kickRate) * 0.28,
+    rest.leftArm.rotation.y,
+    rest.leftArm.rotation.z + 0.24,
+  );
+  rig.rightArm.rotation.set(
+    rest.rightArm.rotation.x - 0.45 - Math.sin(t * kickRate) * 0.28,
+    rest.rightArm.rotation.y,
+    rest.rightArm.rotation.z - 0.24,
+  );
+  rig.leftLeg.rotation.set(
+    rest.leftLeg.rotation.x + Math.sin(t * (kickRate * 1.15)) * 0.38,
+    rest.leftLeg.rotation.y,
+    rest.leftLeg.rotation.z,
+  );
+  rig.rightLeg.rotation.set(
+    rest.rightLeg.rotation.x - Math.sin(t * (kickRate * 1.15)) * 0.38,
+    rest.rightLeg.rotation.y,
+    rest.rightLeg.rotation.z,
+  );
+  rig.tail.rotation.set(
+    rest.tail.rotation.x + 0.1 + alarmedTail * 0.48,
+    rest.tail.rotation.y + Math.sin(t * (alarmedTail > 0.2 ? 10 : 3.2)) * 0.12,
+    rest.tail.rotation.z,
+  );
+}
+
+function animateFloatieRide(rig: CharacterRig, t: number, headYaw = 0): void {
+  const rest = rig.rest;
+  rig.body.position.copy(rest.body.position);
+  rig.body.rotation.set(rest.body.rotation.x - 0.14, rest.body.rotation.y, Math.sin(t * 2.1) * 0.05);
+  rig.head.rotation.set(rest.head.rotation.x - 0.05, rest.head.rotation.y + headYaw, rest.head.rotation.z);
+  rig.leftArm.rotation.set(rest.leftArm.rotation.x - 0.32, rest.leftArm.rotation.y, rest.leftArm.rotation.z + 0.42);
+  rig.rightArm.rotation.set(rest.rightArm.rotation.x - 0.32, rest.rightArm.rotation.y, rest.rightArm.rotation.z - 0.42);
+  rig.leftLeg.rotation.set(rest.leftLeg.rotation.x - 0.72 + Math.sin(t * 5.2) * 0.24, 0, 0);
+  rig.rightLeg.rotation.set(rest.rightLeg.rotation.x - 0.72 - Math.sin(t * 5.2) * 0.24, 0, 0);
+  rig.tail.rotation.set(rest.tail.rotation.x + 0.22, Math.sin(t * 3.1) * 0.22, 0);
+}
+
+function animateJumpPose(rig: CharacterRig, arch = 0): void {
+  const rest = rig.rest;
+  rig.body.position.copy(rest.body.position);
+  rig.body.rotation.set(rest.body.rotation.x + 0.22 + arch * 0.35, rest.body.rotation.y, 0);
+  rig.head.rotation.set(rest.head.rotation.x - 0.25, rest.head.rotation.y, 0);
+  rig.leftArm.rotation.set(rest.leftArm.rotation.x - 2.4, rest.leftArm.rotation.y, rest.leftArm.rotation.z + 0.12);
+  rig.rightArm.rotation.set(rest.rightArm.rotation.x - 2.4, rest.rightArm.rotation.y, rest.rightArm.rotation.z - 0.12);
+  rig.leftLeg.rotation.set(rest.leftLeg.rotation.x + 0.35, 0, 0);
+  rig.rightLeg.rotation.set(rest.rightLeg.rotation.x + 0.35, 0, 0);
+  rig.tail.rotation.set(rest.tail.rotation.x - 0.15, 0, 0);
+}
+
+function getCompanionStartPos(index: number): { x: number; z: number } {
+  if (index === 0) return { x: 2.1, z: -1.1 }; // Diver lands and swims here
+  if (index === 1) return { x: -2.25, z: 0.25 }; // Floatie rider
+  if (index === 2) return { x: 2.4, z: 2.65 }; // Extra swimmer 1
+  return { x: -2.1, z: -2.55 }; // Extra swimmer 2
+}
+
 /**
- * 7-shot (~42 s) intro & lair rescue sequence.
- * Uses only existing lights in Level 1 & Level 2 (never adds/removes lights)
- * and ends on Shot 7 at the exact gameplay chase camera for a seamless handoff.
+ * 8-shot (~48 s) intro & lair rescue sequence:
+ * - Shots 1–5 (31 s): Daytime summer pool with 2–5 cats playing Marco Polo, silence, underwater reveal,
+ *   daylight demon grab, and companions jumping into the black hole after the capturado.
+ * - Shots 6–8 (17 s): Nighttime dark-dimension lair wake-up, ally rescue, and seamless chase-camera handoff.
  */
 export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
   let lairElapsed = 0;
+  let jumpSplashTriggered: boolean[] = [];
+
+  const getCast = (ctx: IntroCinematicContext): {
+    captured: IntroCatActor;
+    companions: IntroCatActor[];
+  } => {
+    const captured = ctx.level1.getCapturedActor();
+    const companions = ctx.level1.getCompanionActors();
+    return { captured, companions };
+  };
 
   return [
     // =========================================================================
-    // SHOT 1: LA PISCINA (0–8 s)
+    // SHOT 1: JUGANDO (0–9 s) — Summer afternoon sun, cicadas, 80s radio, Marco Polo
     // =========================================================================
     {
-      id: 'pool_swim',
-      phaseLabel: 'La Piscina · Valdeluna, 1984',
-      duration: 8.0,
+      id: 'pool_day_playing',
+      phaseLabel: 'Valdeluna · Verano de 1984',
+      duration: 9.0,
       onEnter: (ctx) => {
-        ctx.setSceneMode('pool');
-        ctx.audio.setUnderwaterFilter(false);
-        ctx.audio.setMode('pool');
+        const castCfg = ctx.getIntroCastConfig();
+        ctx.level1.setIntroCast(castCfg.catIds, castCfg.capturedCatId);
         ctx.level1.reset();
+        ctx.setSceneMode('pool_day');
         ctx.level1.setCastVisible(true);
-        ctx.level1.hideDemonInAbyss(-2.18, -1.6);
-        ctx.level1.setDemonGlow(0);
+        ctx.level1.setPoolFloorVisible(true);
+        ctx.level1.setWaterDarkness(0);
+        ctx.level1.setAbyssStain(0, 0);
+        ctx.level1.resetSummerProps();
+        ctx.level1.setRadioLed(0.85);
+        ctx.level1.playDemonClip('bajo_agua', 0, true);
+        ctx.level1.positionDemonSubmerged(-1.25, 0, 0.55);
+        ctx.level1.setDemonGlow(0, 0);
         turnOffSharedFlashlight(ctx);
-        ctx.setFade(0);
-        ctx.setDanger(0.05);
 
-        ctx.level1.swimContainer.rotation.order = 'YXZ';
-        ctx.level1.swimContainer.rotation.set(Math.PI * 0.47, Math.PI, 0);
-      },
-      cues: [
-        {
-          at: 1.8,
-          run: (ctx) => ctx.audio.playWaterSplash(false),
-        },
-        {
-          at: 5.4,
-          run: (ctx) => ctx.audio.playWaterSplash(false),
-        },
-      ],
-      subtitles: [
-        {
-          start: 0.6,
-          end: 3.4,
-          get: () => ({
-            speaker: 'Valdeluna, 1984',
-            text: 'Piscina municipal. Última hora de la noche.',
-            tone: 'system',
-          }),
-        },
-        {
-          start: 4.1,
-          end: 7.4,
-          get: (ctx) => ({
-            speaker: ctx.getPlayerName(),
-            text: 'Una vuelta más y me voy.',
-            tone: 'normal',
-          }),
-        },
-      ],
-      onUpdate: (ctx, t, dt, globalTime) => {
-        const p = t / 8.0;
-        ctx.level1.updateWater(globalTime, 0.72);
-        ctx.level1.updateSpores(dt, globalTime, 0);
-        ctx.level1.setAllLamps(7.5, 2.6);
-        ctx.level1.setUnderwaterLight(5.5);
-        ctx.level1.setEmergencyLight(0.18, 0.2);
-
-        const swimZ = THREE.MathUtils.lerp(4.4, 0.6, easeInOutCubic(p));
-        const swimX = Math.sin(t * 0.9) * 0.22;
-        ctx.level1.swimContainer.rotation.order = 'YXZ';
-        ctx.level1.swimContainer.rotation.set(Math.PI * 0.47, Math.PI, 0);
-        ctx.level1.swimContainer.position.set(
-          swimX,
-          ctx.level1.waterSurfaceY - 0.14 + Math.sin(t * 3.6) * 0.03,
-          swimZ,
-        );
-        animateHorizontalSwim(ctx.level1.protagonist, t, 4.4);
-
-        // Wide establishing orbital sweep closing softly onto the swimmer
-        const orbitAngle = THREE.MathUtils.lerp(0.62, 0.98, easeInOutCubic(p));
-        const radius = THREE.MathUtils.lerp(11.4, 7.6, easeInOutCubic(p));
-        const camY = THREE.MathUtils.lerp(4.6, 2.55, easeInOutCubic(p));
-        ctx.camera.position.set(
-          Math.sin(orbitAngle) * radius,
-          camY,
-          swimZ + Math.cos(orbitAngle) * radius * 0.72,
-        );
-        ctx.camera.lookAt(swimX, -0.1, swimZ - 0.6);
-      },
-    },
-
-    // =========================================================================
-    // SHOT 2: EL APAGÓN (8–15 s)
-    // =========================================================================
-    {
-      id: 'pool_blackout',
-      phaseLabel: 'El Apagón',
-      duration: 7.0,
-      onEnter: (ctx) => {
-        ctx.setSceneMode('pool');
-        ctx.setFade(0);
-        ctx.setDanger(0.32);
-      },
-      cues: [
-        { at: 0.55, run: (ctx) => ctx.audio.playPolePowerDown() },
-        { at: 1.85, run: (ctx) => ctx.audio.playPolePowerDown() },
-        { at: 3.15, run: (ctx) => ctx.audio.playPolePowerDown() },
-        { at: 4.0, run: (ctx) => ctx.audio.playFlickerBuzz(0.8) },
-        { at: 4.85, run: (ctx) => ctx.audio.playPolePowerDown() },
-      ],
-      subtitles: [
-        {
-          start: 2.3,
-          end: 6.1,
-          get: (ctx) => ({
-            speaker: ctx.getPlayerName(),
-            text: '¿Hay alguien ahí?',
-            tone: 'normal',
-          }),
-        },
-      ],
-      onUpdate: (ctx, t, dt, globalTime) => {
-        const p = t / 7.0;
-        ctx.level1.updateWater(globalTime, THREE.MathUtils.lerp(0.75, 1.15, p));
-        ctx.level1.updateSpores(dt, globalTime, smoothstep(2.2, 6.8, t) * 0.45);
-
-        // Shut off 4 lamps one by one approaching protagonist (0 -> 1 -> 2 -> 3)
-        const offTimes = [0.55, 1.85, 3.15, 4.85];
-        for (let i = 0; i < 4; i++) {
-          if (t < offTimes[i] - 0.35) {
-            ctx.level1.setLampState(i, 7.2, 2.5);
-          } else if (t < offTimes[i]) {
-            const flick = Math.sin(globalTime * 46 + i * 3) > -0.1 ? 5.0 : 0.3;
-            ctx.level1.setLampState(i, flick, flick > 1 ? 1.9 : 0.12);
-          } else {
-            ctx.level1.setLampState(i, 0, 0.04);
-          }
-        }
-
-        // Water & pool floor darken into pitch-black abyss; shack red light ignites
-        const darkAmount = smoothstep(0.9, 6.2, t);
-        ctx.level1.setWaterDarkness(darkAmount);
-        ctx.level1.setUnderwaterLight(Math.max(0.18, 5.5 * (1 - darkAmount)));
-        const redOn = smoothstep(2.1, 3.4, t);
-        const redPulse = redOn * (4.4 + Math.sin(globalTime * 6.5) * 1.6);
-        ctx.level1.setEmergencyLight(0.18 + redPulse, 0.2 + redOn * 3.1);
-        ctx.setDanger(THREE.MathUtils.lerp(0.24, 0.58, p));
-
-        // Protagonist stops swimming, turns upright treading water, looks around, raises tail
-        const uprightT = easeOutCubic(Math.min(1, t / 1.45));
-        const treadY = ctx.level1.getTreadWaterY();
-        ctx.level1.swimContainer.rotation.order = 'YXZ';
-        ctx.level1.swimContainer.rotation.set(
-          THREE.MathUtils.lerp(Math.PI * 0.47, 0, uprightT),
-          Math.PI + Math.sin(t * 0.75) * 0.22 * uprightT,
-          0,
-        );
-        ctx.level1.swimContainer.position.set(
-          0,
-          THREE.MathUtils.lerp(ctx.level1.waterSurfaceY - 0.14, treadY, uprightT) +
-            Math.sin(globalTime * 3.8) * 0.04,
-          0.6,
-        );
-
-        const rig = ctx.level1.protagonist;
-        const rest = rig.rest;
-        rig.body.rotation.set(rest.body.rotation.x + 0.05, rest.body.rotation.y, 0);
-        rig.head.rotation.set(
-          rest.head.rotation.x - 0.05,
-          rest.head.rotation.y + Math.sin(t * 2.15) * 0.72 * uprightT,
-          rest.head.rotation.z,
-        );
-        rig.leftArm.rotation.set(
-          rest.leftArm.rotation.x - 0.45 + Math.sin(globalTime * 5.2) * 0.26,
-          rest.leftArm.rotation.y,
-          rest.leftArm.rotation.z + 0.22,
-        );
-        rig.rightArm.rotation.set(
-          rest.rightArm.rotation.x - 0.45 - Math.sin(globalTime * 5.2) * 0.26,
-          rest.rightArm.rotation.y,
-          rest.rightArm.rotation.z - 0.22,
-        );
-        rig.leftLeg.rotation.set(rest.leftLeg.rotation.x + Math.sin(globalTime * 5.6) * 0.28, 0, 0);
-        rig.rightLeg.rotation.set(rest.rightLeg.rotation.x - Math.sin(globalTime * 5.6) * 0.28, 0, 0);
-        // Raised alarmed tail
-        rig.tail.rotation.set(
-          rest.tail.rotation.x + 0.58 * uprightT,
-          rest.tail.rotation.y + Math.sin(globalTime * 12) * 0.08,
-          rest.tail.rotation.z,
-        );
-
-        // Keep demon safely hidden below y = -0.9; once water is black, hide pool floor & stand demon upright
-        if (darkAmount >= 0.96) {
-          ctx.level1.setPoolFloorVisible(false);
-          ctx.level1.positionDemonUprightSubmerged(-3.45, -1.25);
-        } else {
-          ctx.level1.setPoolFloorVisible(true);
-          ctx.level1.hideDemonInAbyss(-2.18, -1.6);
-        }
-        ctx.level1.setDemonGlow(0);
-
-        // Slow push-in across darkening pool
-        ctx.camera.position.set(
-          THREE.MathUtils.lerp(6.4, 4.1, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(2.5, 1.55, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(5.2, 4.3, easeInOutCubic(p)),
-        );
-        ctx.camera.lookAt(0, 0.18, 0.35);
-      },
-    },
-
-    // =========================================================================
-    // SHOT 3: BAJO EL AGUA (15–19 s)
-    // =========================================================================
-    {
-      id: 'pool_underwater',
-      phaseLabel: 'Bajo el agua',
-      duration: 4.0,
-      onEnter: (ctx) => {
-        ctx.setSceneMode('underwater');
-        ctx.audio.setUnderwaterFilter(true);
-        ctx.level1.setAllLamps(0, 0.04);
-        ctx.level1.setWaterDarkness(1.0);
-        ctx.level1.setPoolFloorVisible(false);
-        ctx.level1.setUnderwaterLight(1.15);
-        ctx.level1.setEmergencyLight(4.8, 3.2);
-        ctx.level1.positionDemonUprightSubmerged(-3.45, -1.25);
-        ctx.level1.setDemonGlow(0);
-        ctx.setDanger(0.75);
-      },
-      cues: [
-        {
-          at: 1.35,
-          run: (ctx) => ctx.audio.playDistantGrowl(),
-        },
-      ],
-      onUpdate: (ctx, t, dt, globalTime) => {
-        const p = t / 4.0;
-        ctx.level1.updateWater(globalTime, 1.25);
-        ctx.level1.updateSpores(dt, globalTime, 0.35);
-
-        // Protagonist treading water above, kicking paws visible from underneath
-        const treadY = ctx.level1.getTreadWaterY();
-        ctx.level1.swimContainer.rotation.set(0, Math.PI, 0);
-        ctx.level1.swimContainer.position.set(0, treadY + Math.sin(globalTime * 4.2) * 0.04, 0.6);
-
-        const rig = ctx.level1.protagonist;
-        const rest = rig.rest;
-        rig.leftLeg.rotation.x = rest.leftLeg.rotation.x + Math.sin(globalTime * 6.8) * 0.42;
-        rig.rightLeg.rotation.x = rest.rightLeg.rotation.x - Math.sin(globalTime * 6.8) * 0.42;
-        rig.leftArm.rotation.x = rest.leftArm.rotation.x - 0.4 + Math.sin(globalTime * 5.5) * 0.28;
-        rig.rightArm.rotation.x = rest.rightArm.rotation.x - 0.4 - Math.sin(globalTime * 5.5) * 0.28;
-
-        // Demon stands upright facing +Z in the black abyss (max Y stays strictly below -0.9)
-        const demonY = THREE.MathUtils.lerp(-3.45, -3.36, easeInOutCubic(p));
-        ctx.level1.positionDemonUprightSubmerged(demonY, -1.25);
-        const eyeGlow = smoothstep(0.95, 3.2, t) * 4.4;
-        ctx.level1.setDemonGlow(eyeGlow);
-
-        // Underwater camera looks up at silhouetted paws, then tilts down to meet the upright demon's eyes
-        ctx.camera.position.set(
-          THREE.MathUtils.lerp(1.45, 0.55, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(-1.58, -1.32, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(2.45, 2.05, easeInOutCubic(p)),
-        );
-        const lookTilt = smoothstep(1.35, 3.35, t);
-        _curLook.set(
-          0,
-          THREE.MathUtils.lerp(-0.22, -1.48, lookTilt),
-          THREE.MathUtils.lerp(0.55, -1.25, lookTilt),
-        );
-        ctx.camera.lookAt(_curLook);
-      },
-    },
-
-    // =========================================================================
-    // SHOT 4: LA CRIATURA (19–25 s) — ONLY shot with camera shake
-    // =========================================================================
-    {
-      id: 'pool_creature',
-      phaseLabel: 'La Criatura',
-      duration: 6.0,
-      onEnter: (ctx) => {
-        ctx.setSceneMode('pool');
         ctx.audio.setUnderwaterFilter(false);
-        ctx.level1.setAllLamps(0, 0.04);
-        ctx.level1.setWaterDarkness(1.0);
-        ctx.level1.setPoolFloorVisible(false);
-        ctx.level1.setUnderwaterLight(0.15);
-        ctx.level1.positionDemonUprightSubmerged(-3.36, -1.25);
-        ctx.level1.setDemonGlow(4.2);
-        ctx.setDanger(1.0);
+        ctx.audio.setMode('pool_day');
+        ctx.audio.setCicadasActive(true, false);
+        ctx.audio.setRadioMusicState('happy');
+
+        ctx.setFade(0);
+        ctx.setDanger(0);
       },
       cues: [
         {
-          at: 0.05,
+          at: 2.55,
+          run: (ctx) => ctx.audio.playWaterSplash(false),
+        },
+        {
+          at: 3.75,
           run: (ctx) => {
-            ctx.audio.playWaterSplash(true);
-            ctx.audio.playMonsterGrowl();
+            const { captured } = getCast(ctx);
+            ctx.audio.playCatMeow(captured.catId, 'relief');
           },
         },
         {
-          at: 2.75,
+          at: 5.55,
           run: (ctx) => {
-            ctx.audio.playWaterSplash(true);
+            const { companions } = getCast(ctx);
+            if (companions[0]) ctx.audio.playCatMeow(companions[0].catId, 'relief');
+            ctx.audio.playWaterSplash(false);
+          },
+        },
+        {
+          at: 6.1,
+          run: (ctx) => {
+            const { companions } = getCast(ctx);
+            if (companions[1]) ctx.audio.playCatMeow(companions[1].catId, 'relief');
           },
         },
       ],
       subtitles: [
         {
           start: 0.45,
+          end: 3.15,
+          get: () => ({
+            speaker: 'Verano de 1984',
+            text: 'Valdeluna, verano de 1984',
+            tone: 'system',
+          }),
+        },
+        {
+          start: 3.65,
+          end: 5.25,
+          get: (ctx) => ({
+            speaker: getCast(ctx).captured.name,
+            text: '¡Marco!',
+            tone: 'normal',
+          }),
+        },
+        {
+          start: 5.45,
+          end: 7.95,
+          get: (ctx) => {
+            const { companions } = getCast(ctx);
+            const names =
+              companions.length > 1
+                ? `${companions[0].name} y ${companions[1].name}`
+                : companions[0]?.name ?? ctx.getAllyName();
+            return {
+              speaker: names,
+              text: '¡Polo!',
+              tone: 'ally',
+            };
+          },
+        },
+      ],
+      onUpdate: (ctx, t, dt, globalTime) => {
+        const p = t / 9.0;
+        const waterY = ctx.level1.waterSurfaceY;
+        ctx.level1.updateWater(globalTime, 0.78);
+        ctx.level1.updateSpores(dt, globalTime, 0);
+        ctx.level1.updateDemon(dt);
+        // Keep demon strictly below water surface before Shot 4
+        ctx.level1.positionDemonSubmerged(-1.25, 0, 0.55);
+        ctx.level1.setDemonGlow(0, 0);
+
+        const { captured, companions } = getCast(ctx);
+
+        // 1. Capturado swims playfully toward center-south, calling "¡Marco!"
+        const capZ = THREE.MathUtils.lerp(2.7, 0.45, easeInOutCubic(Math.min(1, t / 7.5)));
+        const capX = Math.sin(t * 0.75) * 0.45;
+        if (t < 3.4) {
+          captured.container.rotation.order = 'YXZ';
+          captured.container.rotation.set(Math.PI * 0.45, Math.PI + Math.cos(t * 0.75) * 0.2, 0);
+          captured.container.position.set(capX, waterY - 0.14 + Math.sin(globalTime * 3.8) * 0.03, capZ);
+          animateHorizontalSwim(captured.rig, globalTime, 4.6);
+        } else {
+          const up = easeOutCubic(Math.min(1, (t - 3.4) / 0.85));
+          captured.container.rotation.order = 'YXZ';
+          captured.container.rotation.set(
+            THREE.MathUtils.lerp(Math.PI * 0.45, 0, up),
+            Math.PI + Math.sin(t * 1.1) * 0.35,
+            0,
+          );
+          captured.container.position.set(
+            capX,
+            THREE.MathUtils.lerp(waterY - 0.14, ctx.level1.getTreadWaterY(captured.rig), up) +
+              Math.sin(globalTime * 3.8) * 0.035,
+            capZ,
+          );
+          animateTreadWater(captured.rig, globalTime, 4.8, Math.sin(t * 2.2) * 0.42, 0);
+        }
+
+        // 2. Companion 0 dives off the diving board (0..2.6s) then swims joyfully
+        const diver = companions[0];
+        if (diver) {
+          diver.container.rotation.order = 'YXZ';
+          if (t < 1.35) {
+            // Walk/run to tip of diving board (plank top y = 0.465, z = -9.1 -> -7.05)
+            const runP = easeInOutCubic(t / 1.35);
+            const dz = THREE.MathUtils.lerp(-9.1, -7.05, runP);
+            diver.container.position.set(0, 0.465, dz);
+            diver.container.rotation.set(0, 0, 0);
+            animateCatRig(diver.rig, {
+              dt,
+              elapsed: globalTime,
+              animPhase: globalTime * 9.5,
+              moveMag: 0.85,
+              isSprinting: false,
+              postura: 'de_pie',
+              dangerLevel: 0,
+              holdingFlashlight: false,
+              flashlightOn: false,
+              flashlightFocused: false,
+            });
+          } else if (t < 2.58) {
+            // Clean parabolic dive into the sunlit water
+            const u = (t - 1.35) / 1.23;
+            const dx = THREE.MathUtils.lerp(0, 0.7, u);
+            const dz = THREE.MathUtils.lerp(-7.05, -3.65, u);
+            const dy =
+              THREE.MathUtils.lerp(0.465, waterY - 0.25, u) + Math.sin(u * Math.PI) * 1.48;
+            diver.container.position.set(dx, dy, dz);
+            diver.container.rotation.set(THREE.MathUtils.lerp(-0.25, Math.PI * 0.52, u), 0.18, 0);
+            animateJumpPose(diver.rig, u);
+          } else if (t < 6.4) {
+            // Surface & swim playfully toward east-center
+            const u = easeInOutCubic((t - 2.58) / 3.82);
+            const dx = THREE.MathUtils.lerp(0.7, 2.1, u);
+            const dz = THREE.MathUtils.lerp(-3.65, -1.1, u);
+            const yaw = Math.atan2(2.1 - 0.7, -1.1 - -3.65);
+            diver.container.position.set(dx, waterY - 0.14 + Math.sin(globalTime * 4.2) * 0.03, dz);
+            diver.container.rotation.set(Math.PI * 0.45, yaw, 0);
+            animateHorizontalSwim(diver.rig, globalTime + 1.2, 5.2);
+          } else {
+            // Tread water happily answering "¡Polo!"
+            const up = easeOutCubic(Math.min(1, (t - 6.4) / 0.7));
+            diver.container.position.set(
+              2.1,
+              THREE.MathUtils.lerp(waterY - 0.14, ctx.level1.getTreadWaterY(diver.rig), up) +
+                Math.sin(globalTime * 3.6) * 0.035,
+              -1.1,
+            );
+            diver.container.rotation.set(
+              THREE.MathUtils.lerp(Math.PI * 0.45, 0, up),
+              Math.atan2(capX - 2.1, capZ - -1.1),
+              0,
+            );
+            animateTreadWater(diver.rig, globalTime + 0.7, 4.4, Math.sin(t * 2.1) * 0.22, 0);
+          }
+        }
+
+        // 3. Companion 1 rides the bright coral floatie bobbing gently on the sunlit water
+        const rider = companions[1];
+        const fx = THREE.MathUtils.lerp(-2.65, -2.25, easeInOutCubic(p)) + Math.sin(globalTime * 0.9) * 0.12;
+        const fz = THREE.MathUtils.lerp(1.55, 0.25, easeInOutCubic(p));
+        const fBob = Math.sin(globalTime * 2.5 + 0.8) * 0.045;
+        ctx.level1.rideFloatie.position.set(fx, waterY + 0.02 + fBob, fz);
+        ctx.level1.rideFloatie.rotation.set(
+          Math.sin(globalTime * 1.9) * 0.05,
+          globalTime * 0.22,
+          Math.cos(globalTime * 1.7) * 0.05,
+        );
+        if (rider) {
+          rider.container.rotation.order = 'YXZ';
+          rider.container.position.set(fx, waterY - 0.16 + fBob, fz);
+          rider.container.rotation.set(0, Math.atan2(capX - fx, capZ - fz), Math.sin(globalTime * 1.8) * 0.05);
+          animateFloatieRide(rider.rig, globalTime, Math.sin(t * 1.6) * 0.25);
+        }
+
+        // 4. Optional companions 2 & 3 (for 4–5 cat casts) swim playfully around the pool
+        for (let i = 2; i < companions.length; i++) {
+          const extra = companions[i];
+          const base = getCompanionStartPos(i);
+          const angle = t * (i === 2 ? 0.55 : -0.5) + i * 2.1;
+          const ex = base.x + Math.cos(angle) * 0.75;
+          const ez = base.z + Math.sin(angle) * 0.85;
+          const nextAngle = angle + (i === 2 ? 0.1 : -0.1);
+          const yaw = Math.atan2(Math.cos(nextAngle) - Math.cos(angle), Math.sin(nextAngle) - Math.sin(angle));
+          extra.container.rotation.order = 'YXZ';
+          extra.container.position.set(ex, waterY - 0.14 + Math.sin(globalTime * 4 + i) * 0.03, ez);
+          extra.container.rotation.set(Math.PI * 0.45, yaw, 0);
+          animateHorizontalSwim(extra.rig, globalTime + i * 1.4, 4.9);
+        }
+
+        // Beach ball bobs and rolls lightly near the swimmers
+        ctx.level1.beachBall.position.set(
+          1.45 + Math.sin(globalTime * 0.85) * 0.45,
+          waterY + 0.18 + Math.sin(globalTime * 3.1) * 0.04,
+          -1.55 + Math.cos(globalTime * 0.7) * 0.38,
+        );
+        ctx.level1.beachBall.rotation.set(globalTime * 0.45, globalTime * 0.65, 0);
+
+        // Spare floatie drifts gently near north-west corner
+        ctx.level1.spareFloatie.position.set(
+          -2.8 + Math.sin(globalTime * 0.5) * 0.18,
+          waterY + 0.02 + Math.sin(globalTime * 2.2) * 0.03,
+          -4.35 + Math.cos(globalTime * 0.45) * 0.16,
+        );
+        ctx.level1.spareFloatie.rotation.y = globalTime * 0.15;
+
+        // Sunny wide establishing sweep showing pool, diving board, casa_ruina & forest
+        const orbit = THREE.MathUtils.lerp(0.56, 0.92, easeInOutCubic(p));
+        const rad = THREE.MathUtils.lerp(12.2, 9.2, easeInOutCubic(p));
+        ctx.camera.position.set(
+          Math.sin(orbit) * rad,
+          THREE.MathUtils.lerp(4.4, 2.75, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(9.2, 6.4, easeInOutCubic(p)),
+        );
+        ctx.camera.lookAt(
+          THREE.MathUtils.lerp(-0.2, 0.1, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(0.65, 0.25, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(-3.2, -1.2, easeInOutCubic(p)),
+        );
+      },
+    },
+
+    // =========================================================================
+    // SHOT 2: EL SILENCIO (9–15 s) — Cicadas cut, radio warbles, black stain spreads
+    // =========================================================================
+    {
+      id: 'pool_day_silence',
+      phaseLabel: 'El Silencio',
+      duration: 6.0,
+      onEnter: (ctx) => {
+        ctx.setSceneMode('pool_day');
+        ctx.audio.setUnderwaterFilter(false);
+        ctx.audio.setMode('pool_day');
+        // Abruptly kill cicadas and distort the portable radio while still in broad daylight
+        ctx.audio.setCicadasActive(false, true);
+        ctx.audio.setRadioMusicState('distorted');
+        ctx.setFade(0);
+        ctx.setDanger(0.24);
+      },
+      cues: [
+        {
+          at: 0.12,
+          run: (ctx) => ctx.audio.playFlickerBuzz(0.45),
+        },
+        {
+          at: 2.2,
+          run: (ctx) => {
+            const { captured } = getCast(ctx);
+            ctx.audio.playCatMeow(captured.catId, 'warn');
+          },
+        },
+      ],
+      subtitles: [
+        {
+          start: 2.1,
+          end: 5.3,
+          get: (ctx) => ({
+            speaker: getCast(ctx).captured.name,
+            text: '¿...Marco?',
+            tone: 'normal',
+          }),
+        },
+      ],
+      onUpdate: (ctx, t, dt, globalTime) => {
+        const p = t / 6.0;
+        const waterY = ctx.level1.waterSurfaceY;
+        ctx.level1.updateWater(globalTime, THREE.MathUtils.lerp(0.55, 0.92, p));
+        ctx.level1.updateSpores(dt, globalTime, 0);
+        ctx.level1.updateDemon(dt);
+
+        // Radio LED flickers erratically with the failing signal
+        const ledFlicker = Math.sin(globalTime * 34) > -0.15 ? 0.85 : 0.08;
+        ctx.level1.setRadioLed(ledFlicker);
+
+        // Black stain spreads across the pool floor beneath the capturado in broad daylight
+        const stainP = easeInOutCubic(smoothstep(0.35, 5.5, t));
+        const stainRadius = THREE.MathUtils.lerp(0.25, 5.8, stainP);
+        const stainOpacity = smoothstep(0.15, 2.0, t) * 0.96;
+        ctx.level1.setAbyssStain(stainRadius, stainOpacity, 0, 0.45);
+        ctx.level1.setWaterDarkness(stainP * 0.56);
+        ctx.setDanger(THREE.MathUtils.lerp(0.24, 0.54, p));
+
+        // Keep demon strictly below water surface before Shot 4
+        ctx.level1.positionDemonSubmerged(-1.1, 0, 0.45);
+        ctx.level1.setDemonGlow(0, 0);
+
+        const { captured, companions } = getCast(ctx);
+
+        // Capturado floats upright in center, looking around nervously; nobody answers
+        const capY = ctx.level1.getTreadWaterY(captured.rig);
+        captured.container.rotation.order = 'YXZ';
+        captured.container.position.set(0, capY + Math.sin(globalTime * 3.4) * 0.035, 0.45);
+        captured.container.rotation.set(0, Math.PI + Math.sin(t * 0.9) * 0.22, 0);
+        animateTreadWater(
+          captured.rig,
+          globalTime,
+          4.2,
+          Math.sin(t * 1.85) * 0.68,
+          smoothstep(1.2, 4.5, t),
+        );
+
+        // Companions stop playing and stare silently at the capturado & growing dark stain
+        for (let i = 0; i < companions.length; i++) {
+          const comp = companions[i];
+          const spot = getCompanionStartPos(i);
+          const lookYaw = Math.atan2(0 - spot.x, 0.45 - spot.z);
+          comp.container.rotation.order = 'YXZ';
+          if (i === 1) {
+            // Floatie rider stays frozen on the still floatie staring at capturado
+            const fBob = Math.sin(globalTime * 1.9) * 0.025;
+            ctx.level1.rideFloatie.position.set(spot.x, waterY + 0.02 + fBob, spot.z);
+            comp.container.position.set(spot.x, waterY - 0.16 + fBob, spot.z);
+            comp.container.rotation.set(0, lookYaw, 0);
+            animateFloatieRide(comp.rig, globalTime * 0.35, 0);
+          } else {
+            comp.container.position.set(
+              spot.x,
+              ctx.level1.getTreadWaterY(comp.rig) + Math.sin(globalTime * 2.8 + i) * 0.025,
+              spot.z,
+            );
+            comp.container.rotation.set(0, lookYaw, 0);
+            animateTreadWater(comp.rig, globalTime + i, 2.8, 0, smoothstep(1.5, 4.8, t) * 0.7);
+          }
+        }
+
+        // Beach ball slows to an eerie drift
+        ctx.level1.beachBall.position.set(
+          1.6,
+          waterY + 0.18 + Math.sin(globalTime * 2.0) * 0.025,
+          -1.65,
+        );
+
+        // Uneasy slow push-in toward capturado & spreading black stain underneath
+        const camP = easeInOutCubic(p);
+        ctx.camera.position.set(
+          THREE.MathUtils.lerp(6.8, 4.35, camP),
+          THREE.MathUtils.lerp(3.2, 2.35, camP),
+          THREE.MathUtils.lerp(6.1, 4.65, camP),
+        );
+        ctx.camera.lookAt(0, THREE.MathUtils.lerp(0.0, -0.45, camP), 0.35);
+      },
+    },
+
+    // =========================================================================
+    // SHOT 3: BAJO EL AGUA (15–19 s) — Sun above, all cats' paws, black hole & eyes/heart
+    // =========================================================================
+    {
+      id: 'pool_day_underwater',
+      phaseLabel: 'Bajo el agua',
+      duration: 4.0,
+      onEnter: (ctx) => {
+        ctx.setSceneMode('underwater_day');
+        ctx.audio.setRadioMusicState('off');
+        ctx.audio.setCicadasActive(false, true);
+        ctx.audio.setUnderwaterFilter(true);
+        ctx.level1.setRadioLed(0.05);
+        ctx.level1.setPoolFloorVisible(false);
+        ctx.level1.setAbyssStain(5.5, 0.96, 0, 0.45);
+        ctx.level1.setWaterDarkness(0.42);
+        ctx.level1.setUnderwaterLightPosition(0, -0.4, 0.6);
+        ctx.level1.setUnderwaterLight(2.4);
+        ctx.level1.playDemonClip('bajo_agua', 0, true);
+        ctx.level1.positionDemonUprightSubmerged(undefined, -1.25);
+        ctx.level1.setDemonGlow(0, 0);
+        ctx.setDanger(0.72);
+      },
+      cues: [
+        {
+          at: 1.3,
+          run: (ctx) => ctx.audio.playDistantGrowl(),
+        },
+      ],
+      onUpdate: (ctx, t, dt, globalTime) => {
+        const p = t / 4.0;
+        ctx.level1.updateWater(globalTime, 1.12);
+        ctx.level1.updateSpores(dt, globalTime, 0.28);
+        ctx.level1.updateDemon(dt);
+
+        const { captured, companions } = getCast(ctx);
+
+        // Capturado & all other cats kick paws near the sunlit turquoise surface above
+        captured.container.rotation.set(0, Math.PI, 0);
+        captured.container.position.set(
+          0,
+          ctx.level1.getTreadWaterY(captured.rig) + Math.sin(globalTime * 4.4) * 0.04,
+          0.45,
+        );
+        animateTreadWater(captured.rig, globalTime, 6.4, 0, 0.8);
+
+        for (let i = 0; i < companions.length; i++) {
+          const comp = companions[i];
+          const spot = getCompanionStartPos(i);
+          comp.container.rotation.set(0, Math.atan2(-spot.x, 0.45 - spot.z), 0);
+          comp.container.position.set(
+            spot.x * 0.82,
+            ctx.level1.getTreadWaterY(comp.rig) + Math.sin(globalTime * 4.1 + i) * 0.04,
+            spot.z,
+          );
+          animateTreadWater(comp.rig, globalTime + i * 0.9, 5.8, 0, 0.5);
+        }
+
+        // Animated demon stays strictly below waterSurfaceY (-0.22) using real Box3 height
+        const baseSubmergedY = ctx.level1.waterSurfaceY - ctx.level1.demonMaxLocalY - 0.34;
+        const demonY = THREE.MathUtils.lerp(baseSubmergedY - 0.14, baseSubmergedY, easeInOutCubic(p));
+        ctx.level1.positionDemonUprightSubmerged(demonY, -1.25);
+
+        // Two eyes ('ojo') and red heart ('savia') ignite in the dark hole below
+        const eyeGlow = smoothstep(0.95, 3.15, t) * 4.6;
+        const heartGlow = smoothstep(1.25, 3.45, t) * 4.0;
+        ctx.level1.setDemonGlow(eyeGlow, heartGlow);
+
+        // Underwater camera looks up toward sunlit surface & kicking paws, then tilts down to demon
+        ctx.camera.position.set(
+          THREE.MathUtils.lerp(1.55, 0.55, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(-1.58, -1.32, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(2.65, 2.1, easeInOutCubic(p)),
+        );
+        const lookTilt = smoothstep(1.3, 3.3, t);
+        _curLook.set(
+          0,
+          THREE.MathUtils.lerp(-0.18, -1.52, lookTilt),
+          THREE.MathUtils.lerp(0.45, -1.25, lookTilt),
+        );
+        ctx.camera.lookAt(_curLook);
+      },
+    },
+
+    // =========================================================================
+    // SHOT 4: LA CRIATURA (19–25 s) — Full daylight emergence, grab & drag (ONLY shot with shake)
+    // =========================================================================
+    {
+      id: 'pool_day_creature',
+      phaseLabel: 'La Criatura',
+      duration: 6.0,
+      onEnter: (ctx) => {
+        ctx.setSceneMode('pool_day');
+        ctx.audio.setUnderwaterFilter(false);
+        ctx.audio.setRadioMusicState('off');
+        ctx.audio.setCicadasActive(false, true);
+        ctx.level1.setPoolFloorVisible(false);
+        ctx.level1.setAbyssStain(4.8, 0.98, 0, 0.45);
+        ctx.level1.setWaterDarkness(0.64);
+        ctx.level1.positionDemonUprightSubmerged(undefined, -0.55);
+        ctx.level1.playDemonClip('emerger', 0.2, true);
+        ctx.level1.setDemonGlow(4.4, 3.8);
+        ctx.setDanger(1.0);
+      },
+      cues: [
+        {
+          at: 0.08,
+          run: (ctx) => {
+            ctx.audio.playWaterSplash(true);
+            ctx.audio.playMonsterGrowl();
+          },
+        },
+        {
+          at: 2.35,
+          run: (ctx) => {
+            ctx.level1.playDemonClip('agarrar', 0.2, true);
+          },
+        },
+        {
+          at: 2.85,
+          run: (ctx) => {
+            ctx.audio.playWaterSplash(true);
+          },
+        },
+      ],
+      subtitles: [
+        {
+          start: 0.55,
           end: 2.75,
           get: (ctx) => ({
-            speaker: ctx.getPlayerName(),
-            text: '¡La escalera... no llego!',
+            speaker: getCast(ctx).captured.name,
+            text: '¡Ayuda!',
             tone: 'warning',
           }),
         },
       ],
       onUpdate: (ctx, t, dt, globalTime) => {
-        const churn = t < 3.6 ? 2.3 : THREE.MathUtils.lerp(2.3, 0.3, smoothstep(3.6, 5.8, t));
+        const churn = t < 3.9 ? 2.25 : THREE.MathUtils.lerp(2.25, 0.85, smoothstep(3.9, 6.0, t));
         ctx.level1.updateWater(globalTime, churn);
-        ctx.level1.updateSpores(dt, globalTime, 0.72);
-        ctx.level1.setEmergencyLight(5.8 + Math.sin(globalTime * 13) * 2.2, 3.6);
+        ctx.level1.updateSpores(dt, globalTime, 0.22);
+        ctx.level1.updateDemon(dt);
 
-        const ladder = ctx.level1.ladderWorldPos;
-        const swimYaw = Math.atan2(ladder.x - 0, ladder.z - 0.6);
-        const rig = ctx.level1.protagonist;
-        const pRest = rig.rest;
-        const demon = ctx.level1.creature;
-        const cRest = demon.rest;
+        const waterY = ctx.level1.waterSurfaceY;
+        const { captured, companions } = getCast(ctx);
+        const startDemonY = waterY - ctx.level1.demonMaxLocalY - 0.24;
 
-        if (t < 2.75) {
-          // Demon surges upright directly from its Shot 3 position (0, -3.36, -1.25)
-          const u = t / 2.75;
-          const rise = easeOutCubic(Math.min(1, u * 1.15));
+        // Companions flee urgently to the pool edges and climb onto the concrete border
+        for (let i = 0; i < companions.length; i++) {
+          const comp = companions[i];
+          const start = getCompanionStartPos(i);
+          const edge = EDGE_SPOTS[i % EDGE_SPOTS.length];
+          const fleeU = easeOutCubic(Math.min(1, t / 3.4));
+          const climbU = smoothstep(2.65, 4.1, t);
 
-          const px = THREE.MathUtils.lerp(0.0, 2.95, easeOutCubic(u));
-          const pz = THREE.MathUtils.lerp(0.6, 1.92, easeOutCubic(u));
-          ctx.level1.swimContainer.rotation.order = 'YXZ';
-          ctx.level1.swimContainer.rotation.set(Math.PI * 0.44, swimYaw, 0);
-          ctx.level1.swimContainer.position.set(px, ctx.level1.waterSurfaceY - 0.14, pz);
-          animateHorizontalSwim(rig, globalTime, 7.6);
+          const cx = THREE.MathUtils.lerp(start.x, edge.x, fleeU);
+          const cz = THREE.MathUtils.lerp(start.z, edge.z, fleeU);
+          const cy = THREE.MathUtils.lerp(waterY - 0.14, 0, climbU);
+          const swimYaw = Math.atan2(edge.x - start.x, edge.z - start.z);
+          const lookBackYaw = Math.atan2(0 - edge.x, 0.45 - edge.z);
 
-          const dx = THREE.MathUtils.lerp(0.0, 2.15, easeInOutCubic(u));
-          const dz = THREE.MathUtils.lerp(-1.25, 1.28, easeInOutCubic(u));
-          const dy = THREE.MathUtils.lerp(-3.36, -0.25, rise);
-          demon.root.position.set(dx, dy, dz);
+          comp.container.rotation.order = 'YXZ';
+          if (climbU < 0.85) {
+            comp.container.position.set(cx, cy, cz);
+            comp.container.rotation.set(
+              THREE.MathUtils.lerp(Math.PI * 0.44, 0, climbU),
+              THREE.MathUtils.lerp(swimYaw, lookBackYaw, climbU),
+              0,
+            );
+            animateHorizontalSwim(comp.rig, globalTime + i, 8.2);
+          } else {
+            comp.container.position.set(edge.x, 0, edge.z);
+            comp.container.rotation.set(0, lookBackYaw, 0);
+            animateCatRig(comp.rig, {
+              dt,
+              elapsed: globalTime,
+              animPhase: globalTime * 2.2,
+              moveMag: 0,
+              isSprinting: false,
+              postura: 'agachado',
+              dangerLevel: 0.9,
+              holdingFlashlight: false,
+              flashlightOn: false,
+              flashlightFocused: false,
+            });
+          }
+        }
+
+        // Empty floatie drifts away toward west wall
+        ctx.level1.rideFloatie.position.set(
+          THREE.MathUtils.lerp(-2.25, -3.65, easeOutCubic(Math.min(1, t / 3.5))),
+          waterY + 0.02 + Math.sin(globalTime * 4.5) * 0.05,
+          THREE.MathUtils.lerp(0.25, -1.8, easeOutCubic(Math.min(1, t / 3.5))),
+        );
+
+        // Capturado tries to swim away, demon emerges with 'emerger', grabs with 'agarrar', drags under
+        if (t < 2.65) {
+          const u = t / 2.65;
+          const rise = easeOutCubic(Math.min(1, u * 1.12));
+
+          const px = THREE.MathUtils.lerp(0, 1.35, easeOutCubic(u));
+          const pz = THREE.MathUtils.lerp(0.45, 1.45, easeOutCubic(u));
+          const escapeYaw = Math.atan2(1.35, 1.0);
+          captured.container.rotation.order = 'YXZ';
+          captured.container.rotation.set(Math.PI * 0.44, escapeYaw, 0);
+          captured.container.position.set(px, waterY - 0.14, pz);
+          animateHorizontalSwim(captured.rig, globalTime, 8.4);
+
+          const dx = THREE.MathUtils.lerp(0, 0.72, easeInOutCubic(u));
+          const dz = THREE.MathUtils.lerp(-0.55, 0.78, easeInOutCubic(u));
+          const dy = THREE.MathUtils.lerp(startDemonY, -0.52, rise);
           const chaseYaw = Math.atan2(px - dx, pz - dz);
-          demon.root.rotation.set(
-            THREE.MathUtils.lerp(0, 0.06, rise),
-            THREE.MathUtils.lerp(0, chaseYaw, easeInOutCubic(u)),
-            0,
-          );
-          demon.jaw.rotation.x = cRest.jaw.rotation.x + 0.68 * rise;
-          demon.leftArm.rotation.x = cRest.leftArm.rotation.x - 1.45 * rise;
-          demon.rightArm.rotation.x = cRest.rightArm.rotation.x - 1.45 * rise;
-        } else if (t < 4.35) {
-          // Pulled straight down into the black pool before reaching the ladder
-          const drag = easeInOutCubic((t - 2.75) / 1.6);
-          const px = THREE.MathUtils.lerp(2.95, 2.65, drag);
-          const pz = THREE.MathUtils.lerp(1.92, 1.7, drag);
-          ctx.level1.swimContainer.rotation.order = 'YXZ';
-          ctx.level1.swimContainer.rotation.set(
-            THREE.MathUtils.lerp(Math.PI * 0.44, 0, drag),
-            swimYaw,
-            0,
-          );
-          ctx.level1.swimContainer.position.set(
-            px,
-            THREE.MathUtils.lerp(ctx.level1.waterSurfaceY - 0.14, -3.1, drag),
-            pz,
-          );
-          rig.leftArm.rotation.x = pRest.leftArm.rotation.x - 2.25;
-          rig.rightArm.rotation.x = pRest.rightArm.rotation.x - 2.15;
+          ctx.level1.setDemonPose(dx, dy, dz, THREE.MathUtils.lerp(0, chaseYaw, easeInOutCubic(u)), 0);
+        } else if (t < 4.55) {
+          const drag = easeInOutCubic((t - 2.65) / 1.9);
+          const px = THREE.MathUtils.lerp(1.35, 0.35, drag);
+          const pz = THREE.MathUtils.lerp(1.45, 0.55, drag);
+          captured.container.rotation.order = 'YXZ';
+          captured.container.rotation.set(THREE.MathUtils.lerp(Math.PI * 0.44, 0, drag), 0.7, 0);
+          captured.container.position.set(px, THREE.MathUtils.lerp(waterY - 0.14, -3.6, drag), pz);
+          const pRest = captured.rig.rest;
+          captured.rig.leftArm.rotation.x = pRest.leftArm.rotation.x - 2.25;
+          captured.rig.rightArm.rotation.x = pRest.rightArm.rotation.x - 2.15;
 
-          demon.root.position.set(
-            THREE.MathUtils.lerp(2.15, 2.55, drag),
-            THREE.MathUtils.lerp(-0.25, -3.25, drag),
-            THREE.MathUtils.lerp(1.28, 1.62, drag),
-          );
-          demon.jaw.rotation.x = cRest.jaw.rotation.x + 0.55;
+          const dx = THREE.MathUtils.lerp(0.72, 0.25, drag);
+          const dz = THREE.MathUtils.lerp(0.78, 0.35, drag);
+          const dy = THREE.MathUtils.lerp(-0.52, startDemonY - 0.55, drag);
+          ctx.level1.setDemonPose(dx, dy, dz, 0.7, 0);
         } else {
-          // Water closes & calms over the empty dark pool
-          ctx.level1.swimContainer.position.y = -3.4;
-          demon.root.position.y = -3.6;
-          ctx.level1.setDemonGlow(0);
-          ctx.setDanger(THREE.MathUtils.lerp(1.0, 0.3, smoothstep(4.35, 5.9, t)));
+          captured.container.position.set(0.35, -4.2, 0.55);
+          captured.container.visible = false;
+          ctx.level1.positionDemonSubmerged(0.35, 0.25, 0.75);
+          ctx.level1.setDemonGlow(0, 0);
+          ctx.setDanger(THREE.MathUtils.lerp(1.0, 0.4, smoothstep(4.55, 6.0, t)));
         }
 
         // Camera shake ONLY in Shot 4 (disabled under prefers-reduced-motion)
-        const shakeAmt =
-          !ctx.isReducedMotion() && t < 4.2 ? (1 - t / 4.2) * 0.1 : 0;
+        const shakeAmt = !ctx.isReducedMotion() && t < 4.5 ? (1 - t / 4.5) * 0.1 : 0;
         const sx = Math.sin(globalTime * 47) * shakeAmt;
         const sy = Math.cos(globalTime * 53) * shakeAmt * 0.8;
 
-        const pCam = easeInOutCubic(Math.min(1, t / 5.4));
+        const pCam = easeInOutCubic(Math.min(1, t / 5.5));
         ctx.camera.position.set(
-          THREE.MathUtils.lerp(5.8, 4.6, pCam) + sx,
-          THREE.MathUtils.lerp(1.85, 2.2, pCam) + sy,
-          THREE.MathUtils.lerp(5.8, 4.7, pCam),
+          THREE.MathUtils.lerp(5.8, 4.9, pCam) + sx,
+          THREE.MathUtils.lerp(2.2, 2.55, pCam) + sy,
+          THREE.MathUtils.lerp(6.4, 5.9, pCam),
         );
         ctx.camera.lookAt(
-          THREE.MathUtils.lerp(1.6, 2.5, pCam),
-          THREE.MathUtils.lerp(0.15, -0.35, pCam),
-          THREE.MathUtils.lerp(0.8, 1.75, pCam),
+          THREE.MathUtils.lerp(0.45, 0.2, pCam),
+          THREE.MathUtils.lerp(0.45, -0.2, pCam),
+          THREE.MathUtils.lerp(0.35, 0.45, pCam),
         );
-
-        // Fade to black at end of Shot 4
-        ctx.setFade(smoothstep(4.65, 5.9, t));
       },
     },
 
     // =========================================================================
-    // SHOT 5: LA GUARIDA (25–34 s) — Level 2 start arches, roots, companion approaches
+    // SHOT 5: EL SALTO (25–31 s) — Calm water, open black hole, companions jump in -> fade black
+    // =========================================================================
+    {
+      id: 'pool_day_jump',
+      phaseLabel: 'El Salto',
+      duration: 6.0,
+      onEnter: (ctx) => {
+        ctx.setSceneMode('pool_day');
+        ctx.audio.setUnderwaterFilter(false);
+        ctx.audio.setRadioMusicState('off');
+        ctx.audio.setCicadasActive(false, true);
+        ctx.level1.setPoolFloorVisible(false);
+        ctx.level1.setAbyssStain(4.6, 0.98, 0, 0.45);
+        ctx.level1.setWaterDarkness(0.62);
+        ctx.level1.positionDemonSubmerged(0, 0, 0.85);
+        ctx.level1.setDemonGlow(0, 0);
+
+        const { captured, companions } = getCast(ctx);
+        captured.container.visible = false;
+        captured.container.position.set(0, -4.4, 0.45);
+        jumpSplashTriggered = companions.map(() => false);
+
+        ctx.setFade(0);
+        ctx.setDanger(0.35);
+      },
+      subtitles: [
+        {
+          start: 0.65,
+          end: 3.15,
+          get: (ctx) => {
+            const { companions } = getCast(ctx);
+            return {
+              speaker: companions[0]?.name ?? ctx.getAllyName(),
+              text: 'No lo vamos a dejar solo.',
+              tone: 'ally',
+            };
+          },
+        },
+      ],
+      onUpdate: (ctx, t, dt, globalTime) => {
+        const p = t / 6.0;
+        const waterY = ctx.level1.waterSurfaceY;
+        const calmChurn = THREE.MathUtils.lerp(0.65, 0.14, easeOutCubic(Math.min(1, t / 2.2)));
+        ctx.level1.updateWater(globalTime, calmChurn);
+        ctx.level1.updateSpores(dt, globalTime, 0.12);
+        ctx.level1.updateDemon(dt);
+
+        const { companions } = getCast(ctx);
+        const holeX = 0;
+        const holeZ = 0.45;
+
+        for (let i = 0; i < companions.length; i++) {
+          const comp = companions[i];
+          const edge = EDGE_SPOTS[i % EDGE_SPOTS.length];
+          const lookHoleYaw = Math.atan2(holeX - edge.x, holeZ - edge.z);
+          const otherIdx = (i + 1) % companions.length;
+          const otherEdge = EDGE_SPOTS[otherIdx % EDGE_SPOTS.length];
+          const lookOtherYaw =
+            companions.length > 1
+              ? Math.atan2(otherEdge.x - edge.x, otherEdge.z - edge.z)
+              : lookHoleYaw;
+
+          // Staggered jumps so each cat leaps into the open black hole one by one
+          const jumpStart = 2.45 + i * 0.58;
+          const jumpDur = 1.15;
+
+          comp.container.rotation.order = 'YXZ';
+          if (t < jumpStart) {
+            // Stand on the edge looking down at the hole, then glance at each other before jumping
+            const glance = smoothstep(0.75, 1.3, t) * (1 - smoothstep(1.9, 2.35, t));
+            comp.container.visible = true;
+            comp.container.position.set(edge.x, 0, edge.z);
+            comp.container.rotation.set(0, THREE.MathUtils.lerp(lookHoleYaw, lookOtherYaw, glance * 0.55), 0);
+            animateCatRig(comp.rig, {
+              dt,
+              elapsed: globalTime,
+              animPhase: globalTime * 1.9,
+              moveMag: 0,
+              isSprinting: false,
+              postura: 'de_pie',
+              dangerLevel: 0.35,
+              holdingFlashlight: false,
+              flashlightOn: false,
+              flashlightFocused: false,
+            });
+          } else if (t < jumpStart + jumpDur) {
+            const u = (t - jumpStart) / jumpDur;
+            const targetX = holeX + (i - (companions.length - 1) * 0.5) * 0.35;
+            const targetZ = holeZ;
+            const jx = THREE.MathUtils.lerp(edge.x, targetX, u);
+            const jz = THREE.MathUtils.lerp(edge.z, targetZ, u);
+            const jy =
+              u < 0.72
+                ? THREE.MathUtils.lerp(0, waterY - 0.15, u / 0.72) +
+                  Math.sin((u / 0.72) * Math.PI) * 1.45
+                : THREE.MathUtils.lerp(waterY - 0.15, -3.2, (u - 0.72) / 0.28);
+
+            if (u >= 0.7 && !jumpSplashTriggered[i]) {
+              jumpSplashTriggered[i] = true;
+              ctx.audio.playWaterSplash(false);
+            }
+
+            comp.container.visible = true;
+            comp.container.position.set(jx, jy, jz);
+            comp.container.rotation.set(THREE.MathUtils.lerp(-0.15, Math.PI * 0.45, u), lookHoleYaw, 0);
+            animateJumpPose(comp.rig, u);
+          } else {
+            comp.container.visible = false;
+            comp.container.position.set(holeX, -4.0, holeZ);
+          }
+        }
+
+        // Camera glides smoothly over the sunlit deck looking down at the companions & black hole
+        const camP = easeInOutCubic(p);
+        ctx.camera.position.set(
+          THREE.MathUtils.lerp(0.6, 0.0, camP),
+          THREE.MathUtils.lerp(3.15, 4.35, camP),
+          THREE.MathUtils.lerp(9.6, 7.2, camP),
+        );
+        ctx.camera.lookAt(0, THREE.MathUtils.lerp(0.15, -0.35, camP), 0.45);
+
+        // Fade to black at end of Shot 5; day -> night switch happens while screen is completely black
+        ctx.setFade(smoothstep(4.65, 5.92, t));
+      },
+    },
+
+    // =========================================================================
+    // SHOT 6: LA GUARIDA (31–40 s) — Night forest / dark dimension lair wake-up
     // =========================================================================
     {
       id: 'lair_wake',
@@ -715,7 +1161,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
     },
 
     // =========================================================================
-    // SHOT 6: EL RESCATE (34–41 s) — Beam shrinks roots, stand up, handoff flashlight, close roar
+    // SHOT 7: EL RESCATE (40–47 s) — Beam shrinks roots, stand up, handoff flashlight, close roar
     // =========================================================================
     {
       id: 'lair_rescue',
@@ -904,7 +1350,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
     },
 
     // =========================================================================
-    // SHOT 7: EMPALME (41–42 s) — Seamless glide to exact gameplay chase camera
+    // SHOT 8: EMPALME (47–48 s) — Seamless glide to exact gameplay chase camera
     // =========================================================================
     {
       id: 'handoff_blend',
@@ -915,7 +1361,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.setDanger(0.2);
         ctx.level2.setLairRootsState(false, 1, 0);
 
-        // Lock exact gameplay start transforms so no cut/pop happens when Shot 7 completes
+        // Lock exact gameplay start transforms so no cut/pop happens when Shot 8 completes
         const playerRig = ctx.getPlayerRig();
         playerRig.root.position.copy(ctx.playerStart);
         playerRig.root.rotation.set(0, Math.PI, 0);
@@ -962,7 +1408,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           flashlightFocused: false,
         });
 
-        // Smoothly transition flashlight from Shot 6 values to exact gameplay frame-1 values
+        // Smoothly transition flashlight from Shot 7 values to exact gameplay frame-1 values
         playerRig.root.updateMatrixWorld(true);
         if (playerRig.flashlightTip) {
           playerRig.flashlightTip.getWorldPosition(_tipWorld);

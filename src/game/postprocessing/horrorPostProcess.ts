@@ -181,14 +181,21 @@ export class HorrorPostProcess {
     this.applyBloomResolution();
   }
 
-  public render(elapsed: number, dangerLevel: number, reducedMotion: boolean): void {
+  public render(elapsed: number, dangerLevel: number, reducedMotion: boolean, daylight = false): void {
     const u = this.finishPass.uniforms;
     u.uTime.value = reducedMotion ? 0 : elapsed;
-    u.uGrainAmount.value = reducedMotion ? 0.012 : 0.025;
+    u.uVignetteDarkness.value = daylight ? 0.22 : 0.68;
+    u.uGrainAmount.value = daylight
+      ? reducedMotion
+        ? 0.006
+        : 0.011
+      : reducedMotion
+        ? 0.012
+        : 0.025;
     // Chromatic aberration increases subtly with danger and is forced to 0 under reduced-motion
     u.uChromaticAmount.value = reducedMotion
       ? 0.0
-      : 0.0005 + THREE.MathUtils.clamp(dangerLevel, 0, 1) * 0.0024;
+      : (daylight ? 0.00015 : 0.0005) + THREE.MathUtils.clamp(dangerLevel, 0, 1) * 0.0024;
 
     this.composer.render();
   }

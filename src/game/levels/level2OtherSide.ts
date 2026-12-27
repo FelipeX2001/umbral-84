@@ -240,7 +240,7 @@ function getLampStyle(luzName: string): {
 } {
   switch (luzName) {
     case 'luz_tele':
-      return { color: 0x7dd3fc, intensity: 4.2, distance: 12, emissiveIntensity: 2.2, flickerKind: 'tv' };
+      return { color: 0x7dd3fc, intensity: 1.4, distance: 12, emissiveIntensity: 0.25, flickerKind: 'tv' };
     case 'luz_sala':
     case 'luz_cocina':
     case 'luz_cuartos':
@@ -252,7 +252,7 @@ function getLampStyle(luzName: string): {
     case 'luz_estufa':
       return { color: 0xff7b36, intensity: 5.2, distance: 13, emissiveIntensity: 2.4, flickerKind: 'fire' };
     case 'luz_radio':
-      return { color: 0x38bdf8, intensity: 3.6, distance: 10, emissiveIntensity: 2.2, flickerKind: 'tv' };
+      return { color: 0x38bdf8, intensity: 1.6, distance: 10, emissiveIntensity: 0.5, flickerKind: 'tv' };
     case 'luz_cristales':
       return { color: 0x67e8f9, intensity: 5.4, distance: 16, emissiveIntensity: 2.3, flickerKind: 'crystal' };
     case 'luz_runas':
@@ -2538,7 +2538,8 @@ export class Level2OtherSideScene {
           if (anchor.flickerKind === 'fire') {
             flicker = 0.86 + Math.sin(elapsed * 9.5 + anchor.phase) * 0.1 + Math.sin(elapsed * 17.3 + anchor.phase) * 0.06;
           } else if (anchor.flickerKind === 'tv') {
-            flicker = 0.88 + Math.sin(elapsed * 14.0 + anchor.phase) * 0.12;
+            // Cap TV/radio flicker strictly within +20% above base intensity
+            flicker = Math.min(1.2, 0.94 + Math.sin(elapsed * 14.0 + anchor.phase) * 0.14);
           } else if (anchor.flickerKind === 'crystal') {
             flicker = 0.9 + Math.sin(elapsed * 2.4 + anchor.phase) * 0.1;
           }

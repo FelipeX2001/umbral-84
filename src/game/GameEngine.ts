@@ -38,7 +38,7 @@ import {
 import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
-import { Level1PoolScene } from './levels/level1Pool';
+import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
@@ -286,6 +286,7 @@ export class GameEngine {
   private cinematicProgress = 0;
   private cinematicPhaseLabel = '';
   private cinematicFade = 0;
+  private introDaylightActive = false;
   private isTouchDevice: boolean;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
@@ -573,6 +574,7 @@ export class GameEngine {
       playerStart: this.level2Scene.playerStart,
       getPlayerName: () => this.playerName,
       getAllyName: () => this.allyName,
+      getIntroCastConfig: () => buildSinglePlayerIntroCast(this.selectedCatId),
       isReducedMotion: () => this.reducedMotion,
       setSceneMode: (mode) => this.setIntroSceneMode(mode),
       computeGameplayChaseCamera: (outPos, outLook) =>
@@ -621,6 +623,17 @@ export class GameEngine {
    * (portada, selección, intro, bosque) with their lights visible so there are zero first-frame hitches.
    */
   public async warmUpShaders(): Promise<void> {
+    if (this.disposed) return;
+
+    // Load intro house & forest tree GLBs (shared with GPU and software WebGL)
+    try {
+      await this.level1Scene.loadIntroAssets(
+        this.settings.quality,
+        this.renderer.capabilities.getMaxAnisotropy(),
+      );
+    } catch {
+      // Non-fatal: fallback procedural geometry stays visible if loading fails
+    }
     if (this.disposed || this.isSoftwareGl) return;
 
     const compileFn =
@@ -656,14 +669,18 @@ export class GameEngine {
       await compileFn(this.scene, this.camera);
       if (this.disposed) return;
 
-      // 3. Intro (pool surface + underwater abyss cast)
-      this.setIntroSceneMode('pool');
+      // 3. Intro (daytime pool + house/forest + underwater cast)
+      this.setIntroSceneMode('pool_day');
       this.level1Scene.setCastVisible(true);
+      this.camera.position.set(6, 2.5, 5);
+      this.camera.lookAt(0, 0, 0);
+      await compileFn(this.scene, this.camera);
+      if (this.disposed) return;
+
+      this.setIntroSceneMode('pool');
       this.level1Scene.setAllLamps(7.5, 2.6);
       this.level1Scene.setUnderwaterLight(5.5);
       this.level1Scene.setEmergencyLight(4.8, 3.2);
-      this.camera.position.set(6, 2.5, 5);
-      this.camera.lookAt(0, 0, 0);
       await compileFn(this.scene, this.camera);
       if (this.disposed) return;
 
@@ -909,9 +926,46 @@ export class GameEngine {
       this.level2OtherSide.group.visible = false;
     }
 
-    if (mode === 'pool') {
+    if (mode === 'pool_day') {
+      this.introDaylightActive = true;
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
+      this.level1Scene.setDaylight(true);
+      this.level2Scene.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
+      // Summer afternoon sky, soft clear mist, warm hemisphere + existing directional light as sun
+      this.sceneBgColor.setHex(0x7cc4f0);
+      this.sceneFog.color.setHex(0xaedaf6);
+      this.sceneFog.density = 0.0062;
+      this.hemiLight.color.setHex(0xfff4d8);
+      this.hemiLight.groundColor.setHex(0x688c56);
+      this.hemiLight.intensity = 1.55;
+      this.moonLight.color.setHex(0xffe4b8);
+      this.moonLight.intensity = 1.35;
+      this.moonLight.position.set(20, 26, 14);
+      this.moonLight.target.position.set(0, 0, -2);
+    } else if (mode === 'underwater_day') {
+      this.introDaylightActive = false;
+      this.levelId = 'level1_pool';
+      this.level1Scene.group.visible = true;
+      this.level1Scene.setDaylight(true);
+      this.level2Scene.group.visible = false;
+      this.gameplayActorsGroup.visible = false;
+      this.sceneBgColor.setHex(0x0c4a6e);
+      this.sceneFog.color.setHex(0x0b4363);
+      this.sceneFog.density = 0.115;
+      this.hemiLight.color.setHex(0x67e8f9);
+      this.hemiLight.groundColor.setHex(0x020612);
+      this.hemiLight.intensity = 1.15;
+      this.moonLight.color.setHex(0xa5f3fc);
+      this.moonLight.intensity = 0.95;
+      this.moonLight.position.set(12, 26, 8);
+      this.moonLight.target.position.set(0, -1, 0);
+    } else if (mode === 'pool') {
+      this.introDaylightActive = false;
+      this.levelId = 'level1_pool';
+      this.level1Scene.group.visible = true;
+      this.level1Scene.setDaylight(false);
       this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       const mood = LEVEL_BLUEPRINTS.level1_pool.environmentMood;
@@ -923,9 +977,13 @@ export class GameEngine {
       this.hemiLight.intensity = 0.65;
       this.moonLight.color.setHex(mood.keyLightColor);
       this.moonLight.intensity = 0.9;
+      this.moonLight.position.set(16, 26, 12);
+      this.moonLight.target.position.set(0, 0, 0);
     } else if (mode === 'underwater') {
+      this.introDaylightActive = false;
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
+      this.level1Scene.setDaylight(false);
       this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       this.sceneBgColor.setHex(0x02121f);
@@ -936,9 +994,13 @@ export class GameEngine {
       this.hemiLight.intensity = 0.55;
       this.moonLight.color.setHex(0x38bdf8);
       this.moonLight.intensity = 0.35;
+      this.moonLight.position.set(16, 26, 12);
+      this.moonLight.target.position.set(0, 0, 0);
     } else {
+      this.introDaylightActive = false;
       this.levelId = 'level2_forest';
       this.level1Scene.group.visible = false;
+      this.level1Scene.setDaylight(false);
       this.level2Scene.group.visible = true;
       this.gameplayActorsGroup.visible = true;
       const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
@@ -950,10 +1012,14 @@ export class GameEngine {
       this.hemiLight.intensity = 0.65;
       this.moonLight.color.setHex(mood.keyLightColor);
       this.moonLight.intensity = 0.9;
+      this.moonLight.position.set(16, 26, 12);
+      this.moonLight.target.position.set(0, 0, 0);
     }
   }
 
   private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
+    this.introDaylightActive = false;
+    this.level1Scene.setDaylight(false);
     const isPlayableLevel2 = target === 'level2_forest' || target === 'level2_other_side';
     if (!isPlayableLevel2) {
       this.fpHandRig.root.visible = false;
@@ -1407,12 +1473,19 @@ export class GameEngine {
   public confirmCharacterAndStartStory(): void {
     this.audio.unlock();
     this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('pool');
+    this.audio.stopIntroSummerAudio();
+    this.audio.setMode('pool_day');
     this.clearInputs();
     clearCheckpointProgress('level1_pool');
 
     // Rebuild Level 1 & Level 2 rigs once on confirmation
     this.applySelectedCharacters(this.selectedCatId);
+    const introCast = buildSinglePlayerIntroCast(this.selectedCatId);
+    this.level1Scene.setIntroCast(introCast.catIds, introCast.capturedCatId);
+    void this.level1Scene.loadIntroAssets(
+      this.settings.quality,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
     this.restoreLevel2FromProgress(null, false);
     for (const enemy of this.enemies) {
       enemy.rig.root.visible = false;
@@ -1423,9 +1496,9 @@ export class GameEngine {
     this.level2Scene.setLairRootsState(false, 0, 0);
     this.cinematicFade = 0;
     this.cinematicProgress = 0;
-    this.cinematicPhaseLabel = 'La Piscina · Valdeluna, 1984';
+    this.cinematicPhaseLabel = 'Valdeluna · Verano de 1984';
     this.introPlayer.reset();
-    this.setIntroSceneMode('pool');
+    this.setIntroSceneMode('pool_day');
     this.screen = 'cinematic_pool';
     this.subtitle = null;
     this.emitHud();
@@ -2492,6 +2565,11 @@ export class GameEngine {
 
   public skipIntro(): void {
     this.cinematicFade = 0;
+    this.introDaylightActive = false;
+    this.introPlayer.reset();
+    this.level1Scene.setDaylight(false);
+    this.level1Scene.reset();
+    this.audio.stopIntroSummerAudio();
     this.audio.setUnderwaterFilter(false);
     this.level2Scene.setLairRootsState(false, 1, 0);
     this.ally.setFlashlightVisible(false, 0);
@@ -2602,7 +2680,12 @@ export class GameEngine {
     this.subtitle = null;
     this.subtitleTimer = 0;
     this.audio.setSilence(false);
+    this.audio.stopIntroSummerAudio();
     this.audio.setUnderwaterFilter(false);
+    this.introDaylightActive = false;
+    this.introPlayer.reset();
+    this.level1Scene.setDaylight(false);
+    this.level1Scene.reset();
     this.level2Scene.setLairRootsState(false, 0, 0);
     this.ally.setFlashlightVisible(false, 0);
     if (this.playerRig.flashlightPivot) {
@@ -3498,8 +3581,12 @@ export class GameEngine {
       this.audio.updateAmbience(dt, state.dangerLevel);
 
       if (state.finished) {
-        // Seamless Shot 7 -> gameplay handoff with zero cut or camera snap
+        // Seamless Shot 8 -> gameplay handoff with zero cut or camera snap
         this.cinematicFade = 0;
+        this.introDaylightActive = false;
+        this.level1Scene.setDaylight(false);
+        this.level1Scene.reset();
+        this.audio.stopIntroSummerAudio();
         this.audio.setUnderwaterFilter(false);
         this.audio.setMode('forest');
         this.level2Scene.setLairRootsState(false, 1, 0);
@@ -5528,7 +5615,12 @@ export class GameEngine {
       this.updateFrame(dt);
       this.audio.updateListener(this.camera);
       if (this.postProcess?.isEnabled()) {
-        this.postProcess.render(this.elapsed, this.dangerLevel, this.reducedMotion);
+        this.postProcess.render(
+          this.elapsed,
+          this.dangerLevel,
+          this.reducedMotion,
+          this.introDaylightActive && this.screen === 'cinematic_pool',
+        );
       } else {
         this.renderer.render(this.scene, this.camera);
       }

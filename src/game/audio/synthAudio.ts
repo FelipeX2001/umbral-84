@@ -44,6 +44,14 @@ export class RetroSynthAudio {
   private humOsc: OscillatorNode | null = null;
   private humGain: GainNode | null = null;
 
+  // Daytime summer cicada chorus bed (intro Shot 1 -> abrupt cut in Shot 2)
+  private cicadaSource: AudioBufferSourceNode | null = null;
+  private cicadaLfo: OscillatorNode | null = null;
+  private cicadaGain: GainNode | null = null;
+  private cicadasActive = false;
+  private radioMusicState: 'off' | 'happy' | 'distorted' = 'off';
+  private radioDistortElapsed = 0;
+
   // Shared 2s white noise buffer (zero per-event buffer allocation)
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -62,7 +70,7 @@ export class RetroSynthAudio {
   // Mix & runtime state
   private dangerLevel = 0;
   private isChasing = false;
-  private mode: 'title' | 'pool' | 'forest' | 'paused' = 'title';
+  private mode: 'title' | 'pool' | 'pool_day' | 'forest' | 'paused' = 'title';
   private muted = false;
   private silenced = false;
   private underwaterFiltered = false;
@@ -74,6 +82,15 @@ export class RetroSynthAudio {
   private readonly arpNotesForest = [146.83, 174.61, 220.0, 233.08, 220.0, 174.61, 155.56, 130.81];
   private readonly arpNotesPool = [130.81, 164.81, 196.0, 246.94, 196.0, 164.81, 146.83, 123.47];
   private readonly bassNotesForest = [73.42, 73.42, 65.41, 69.3, 73.42, 73.42, 58.27, 65.41];
+  // Upbeat 1984 summer C-major pop radio melody & bass (16 steps)
+  private readonly radioLeadNotes = [
+    523.25, 0, 659.25, 587.33, 523.25, 659.25, 783.99, 0,
+    659.25, 587.33, 523.25, 440.0, 523.25, 0, 587.33, 659.25,
+  ];
+  private readonly radioBassNotes = [
+    130.81, 130.81, 130.81, 130.81, 196.0, 196.0, 196.0, 196.0,
+    220.0, 220.0, 220.0, 220.0, 174.61, 174.61, 196.0, 196.0,
+  ];
 
   // Reusable scratch vectors for AudioListener sync (zero GC)
   private readonly _camPos = new THREE.Vector3();
@@ -145,7 +162,9 @@ export class RetroSynthAudio {
           ? 0.34
           : this.mode === 'pool'
             ? 0.42
-            : 0.46;
+            : this.mode === 'pool_day'
+              ? 0.48
+              : 0.46;
     return Math.max(0.0001, modeBase * this.musicVolume);
   }
 
@@ -198,13 +217,44 @@ export class RetroSynthAudio {
     }
   }
 
-  public setMode(mode: 'title' | 'pool' | 'forest' | 'paused'): void {
+  public setMode(mode: 'title' | 'pool' | 'pool_day' | 'forest' | 'paused'): void {
     this.mode = mode;
     if (mode !== 'forest') {
       this.isChasing = false;
     }
+    if (mode !== 'pool_day') {
+      this.stopIntroSummerAudio();
+    }
     if (!this.ctx || !this.musicGain) return;
     this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(), this.ctx.currentTime, 0.22);
+  }
+
+  public setCicadasActive(active: boolean, abrupt = false): void {
+    this.cicadasActive = active;
+    if (!this.ctx || !this.cicadaGain) return;
+    const now = this.ctx.currentTime;
+    this.cicadaGain.gain.cancelScheduledValues(now);
+    if (active) {
+      this.cicadaGain.gain.setTargetAtTime(0.09, now, 0.22);
+    } else if (abrupt) {
+      this.cicadaGain.gain.setValueAtTime(Math.max(0.0001, this.cicadaGain.gain.value), now);
+      this.cicadaGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
+    } else {
+      this.cicadaGain.gain.setTargetAtTime(0.0001, now, 0.14);
+    }
+  }
+
+  public setRadioMusicState(state: 'off' | 'happy' | 'distorted'): void {
+    if (state === 'distorted' && this.radioMusicState !== 'distorted') {
+      this.radioDistortElapsed = 0;
+    }
+    this.radioMusicState = state;
+  }
+
+  public stopIntroSummerAudio(): void {
+    this.setCicadasActive(false, true);
+    this.radioMusicState = 'off';
+    this.radioDistortElapsed = 0;
   }
 
   /**
@@ -283,41 +333,53 @@ export class RetroSynthAudio {
       return;
     }
 
-    // Sub-bass drone bed: faint in calm, rises smoothly as danger builds
+    if (this.radioMusicState === 'distorted') {
+      this.radioDistortElapsed += dt;
+    }
+
+    // Sub-bass drone bed: silent on sunny afternoon (pool_day) until danger creeps in
     const cutoff =
       this.mode === 'title'
         ? 145
-        : this.mode === 'pool'
-          ? 210 + this.dangerLevel * 360
-          : 150 + this.dangerLevel * 540;
+        : this.mode === 'pool_day'
+          ? 120 + this.dangerLevel * 320
+          : this.mode === 'pool'
+            ? 210 + this.dangerLevel * 360
+            : 150 + this.dangerLevel * 540;
     const droneTarget =
       this.mode === 'title'
         ? 0.09
         : this.mode === 'paused'
           ? 0.05
-          : this.mode === 'forest'
-            ? 0.09 + this.dangerLevel * 0.22
-            : 0.15 + this.dangerLevel * 0.18;
+          : this.mode === 'pool_day'
+            ? this.dangerLevel > 0.28
+              ? (this.dangerLevel - 0.28) * 0.26
+              : 0.0001
+            : this.mode === 'forest'
+              ? 0.09 + this.dangerLevel * 0.22
+              : 0.15 + this.dangerLevel * 0.18;
 
     this.droneFilter.frequency.setTargetAtTime(cutoff, now, 0.18);
     this.droneGain.gain.setTargetAtTime(droneTarget, now, 0.24);
 
-    // Cold wind bed in forest, quiet in pool/title
+    // Cold wind bed in forest, gentle breeze in pool_day
     if (this.windGain && this.windFilter) {
       const windTarget =
         this.mode === 'forest'
           ? 0.11 + (1 - this.dangerLevel) * 0.05
           : this.mode === 'title'
             ? 0.032
-            : this.mode === 'pool'
-              ? 0.045
-              : 0.015;
+            : this.mode === 'pool_day'
+              ? 0.016
+              : this.mode === 'pool'
+                ? 0.045
+                : 0.015;
       const windFreq = this.mode === 'forest' ? 320 + Math.sin(now * 0.35) * 120 : 260;
       this.windGain.gain.setTargetAtTime(windTarget, now, 0.3);
       this.windFilter.frequency.setTargetAtTime(windFreq, now, 0.35);
     }
 
-    // Subtle 120 Hz fluorescent pool lamp hum on title & pool intro
+    // Subtle 120 Hz fluorescent pool lamp hum on title & night pool intro (OFF during daytime)
     if (this.humGain) {
       const humTarget =
         this.mode === 'title'
@@ -425,6 +487,40 @@ export class RetroSynthAudio {
     humFilter.connect(this.humGain);
     this.humGain.connect(this.musicGain);
     this.humOsc.start();
+
+    // Summer afternoon cicada chorus (high resonant bandpass noise + 14 Hz wing-buzz AM)
+    if (this.sfxGain) {
+      this.cicadaSource = this.ctx.createBufferSource();
+      this.cicadaSource.buffer = this.noiseBuffer;
+      this.cicadaSource.loop = true;
+
+      const cicadaBand = this.ctx.createBiquadFilter();
+      cicadaBand.type = 'bandpass';
+      cicadaBand.frequency.value = 5150;
+      cicadaBand.Q.value = 4.2;
+
+      const cicadaAmGain = this.ctx.createGain();
+      cicadaAmGain.gain.value = 0.55;
+
+      this.cicadaLfo = this.ctx.createOscillator();
+      this.cicadaLfo.type = 'sine';
+      this.cicadaLfo.frequency.value = 14.5;
+      const lfoDepth = this.ctx.createGain();
+      lfoDepth.gain.value = 0.42;
+      this.cicadaLfo.connect(lfoDepth);
+      lfoDepth.connect(cicadaAmGain.gain);
+
+      this.cicadaGain = this.ctx.createGain();
+      this.cicadaGain.gain.value = this.cicadasActive ? 0.09 : 0.0001;
+
+      this.cicadaSource.connect(cicadaBand);
+      cicadaBand.connect(cicadaAmGain);
+      cicadaAmGain.connect(this.cicadaGain);
+      this.cicadaGain.connect(this.sfxGain);
+
+      this.cicadaSource.start();
+      this.cicadaLfo.start();
+    }
   }
 
   /**
@@ -457,9 +553,13 @@ export class RetroSynthAudio {
         this.stepIndex += 1;
         // 16th/8th-feel dark synth pulse (~0.245s base, tightening slightly during active chase)
         const stepDur =
-          this.mode === 'forest' && (this.isChasing || this.dangerLevel >= 0.62)
-            ? 0.215
-            : 0.255;
+          this.mode === 'pool_day' && this.radioMusicState === 'happy'
+            ? 0.21
+            : this.mode === 'pool_day' && this.radioMusicState === 'distorted'
+              ? 0.275 + Math.sin(this.stepIndex * 0.7) * 0.055
+              : this.mode === 'forest' && (this.isChasing || this.dangerLevel >= 0.62)
+                ? 0.215
+                : 0.255;
         this.nextStepTime += stepDur;
       }
     }, lookaheadMs);
@@ -468,6 +568,14 @@ export class RetroSynthAudio {
   private scheduleMusicalStep(time: number, step: number): void {
     if (!this.ctx || !this.musicGain || this.muted || this.silenced) return;
     if (this.mode === 'paused') return;
+
+    // 0. Daytime summer pool intro: portable 1984 radio (cheerful 80s pop or tape-drag distortion)
+    if (this.mode === 'pool_day') {
+      if (this.radioMusicState !== 'off') {
+        this.scheduleRadioStep(time, step, this.radioMusicState === 'distorted');
+      }
+      return;
+    }
 
     // 1. Title screen: let crickets, water & hum breathe; only a lonely haunting note every 24 steps
     if (this.mode === 'title') {
@@ -1773,6 +1881,73 @@ export class RetroSynthAudio {
     noise.start(now, 0, dur);
   }
 
+  private scheduleRadioStep(time: number, step: number, distorted: boolean): void {
+    if (!this.ctx || !this.musicGain) return;
+    const idx = step % this.radioLeadNotes.length;
+    const leadFreq = this.radioLeadNotes[idx];
+    const bassFreq = this.radioBassNotes[idx];
+
+    // Small portable 1984 radio bandpass speaker coloration
+    const speaker = this.ctx.createBiquadFilter();
+    speaker.type = 'bandpass';
+    speaker.frequency.setValueAtTime(distorted ? 960 : 1450, time);
+    speaker.Q.setValueAtTime(distorted ? 1.8 : 0.8, time);
+    speaker.connect(this.musicGain);
+
+    const sag = distorted
+      ? Math.max(0.56, 0.88 - this.radioDistortElapsed * 0.065) *
+        (1 + Math.sin(step * 1.9) * 0.07)
+      : 1.0;
+
+    // Occasional dropouts & static crackle when distorted
+    if (distorted && step % 5 === 2) {
+      if (this.noiseBuffer) {
+        const nSrc = this.ctx.createBufferSource();
+        nSrc.buffer = this.noiseBuffer;
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.08, time);
+        nGain.gain.exponentialRampToValueAtTime(0.0008, time + 0.14);
+        nSrc.connect(nGain);
+        nGain.connect(speaker);
+        nSrc.start(time, (step * 0.17) % 1.4, 0.15);
+      }
+      return;
+    }
+
+    if (leadFreq > 0) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = distorted ? 'sawtooth' : 'triangle';
+      const baseF = leadFreq * sag;
+      osc.frequency.setValueAtTime(baseF, time);
+      if (distorted) {
+        osc.frequency.linearRampToValueAtTime(baseF * 0.86, time + 0.24);
+      }
+      const peak = distorted ? 0.11 : 0.15;
+      gain.gain.setValueAtTime(0.0005, time);
+      gain.gain.linearRampToValueAtTime(peak, time + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0005, time + (distorted ? 0.26 : 0.19));
+      osc.connect(gain);
+      gain.connect(speaker);
+      osc.start(time);
+      osc.stop(time + 0.28);
+    }
+
+    if (step % 2 === 0 && bassFreq > 0) {
+      const bOsc = this.ctx.createOscillator();
+      const bGain = this.ctx.createGain();
+      bOsc.type = 'sawtooth';
+      bOsc.frequency.setValueAtTime(bassFreq * sag, time);
+      bGain.gain.setValueAtTime(0.0005, time);
+      bGain.gain.linearRampToValueAtTime(distorted ? 0.08 : 0.11, time + 0.012);
+      bGain.gain.exponentialRampToValueAtTime(0.0005, time + 0.2);
+      bOsc.connect(bGain);
+      bGain.connect(speaker);
+      bOsc.start(time);
+      bOsc.stop(time + 0.22);
+    }
+  }
+
   public dispose(): void {
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
@@ -1783,6 +1958,8 @@ export class RetroSynthAudio {
       this.droneOsc2?.stop();
       this.windSource?.stop();
       this.humOsc?.stop();
+      this.cicadaSource?.stop();
+      this.cicadaLfo?.stop();
     } catch {
       // Ignore already stopped nodes
     }

@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
+import { CapturedConsole } from './components/CapturedConsole';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
@@ -217,6 +218,16 @@ export default function App() {
   }, [library]);
 
   const showTouchControls = touchOverride ?? hud.isTouchDevice;
+  const isCapturedRole = hud.multiplayer?.role === 'capturado';
+  const isMultiplayerHost = Boolean(
+    mpState.room?.players.find((p) => p.id === mpState.playerId)?.isHost,
+  );
+  const handleLeaveMultiplayerRoom = () => {
+    engineRef.current?.cancelMultiplayerLoading();
+    mpClient.leaveRoom();
+    setMpLobbyOpen(false);
+    engineRef.current?.returnToTitle();
+  };
   const loadPct =
     loadState.status === 'warming_shaders'
       ? 0.96
@@ -345,6 +356,35 @@ export default function App() {
         />
       )}
 
+      {/* Captured Player 1984 CRT Console */}
+      {loadState.status === 'ready' &&
+        isCapturedRole &&
+        (hud.screen === 'playing' || hud.screen === 'paused') &&
+        hud.multiplayer && (
+          <CapturedConsole
+            roomCode={hud.multiplayer.roomCode}
+            remainingSec={hud.multiplayer.remainingSec}
+            connectedCount={hud.multiplayer.connectedCount}
+            playerCount={hud.multiplayer.playerCount}
+            pingMs={hud.multiplayer.pingMs}
+            connectionStatus={hud.multiplayer.connectionStatus}
+            puzzleState={mpState.puzzleState}
+            capturedSecrets={mpState.capturedSecrets}
+            chatMessages={mpState.chatMessages}
+            myPlayerId={mpState.playerId}
+            isHost={isMultiplayerHost}
+            victory={mpState.victory}
+            muted={hud.muted}
+            reducedMotion={hud.reducedMotion}
+            onToggleMineLamp={() => mpClient.sendPuzzleAction({ action: 'toggle_mine_lamp' })}
+            onSendChat={(text) => mpClient.sendChat(text)}
+            onToggleMute={() => engineRef.current?.toggleMute()}
+            onPause={() => engineRef.current?.setPaused(true)}
+            onReturnToLobby={() => mpClient.returnToLobby()}
+            onLeaveMatch={handleLeaveMultiplayerRoom}
+          />
+        )}
+
       {/* Gameplay & Cinematic HUD */}
       {loadState.status === 'ready' && (
         <GameHud
@@ -356,27 +396,37 @@ export default function App() {
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
           onInteract={() => engineRef.current?.triggerInteract()}
+          chatMessages={mpState.chatMessages}
+          myPlayerId={mpState.playerId}
+          isMultiplayerHost={isMultiplayerHost}
+          victory={mpState.victory}
+          onSendChat={(text) => mpClient.sendChat(text)}
+          onReturnToLobby={() => mpClient.returnToLobby()}
+          onLeaveMultiplayerRoom={handleLeaveMultiplayerRoom}
         />
       )}
 
-      {/* Mobile-first Touch Controls */}
-      {loadState.status === 'ready' && hud.screen === 'playing' && showTouchControls && (
-        <TouchControls
-          hud={hud}
-          onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
-          onSprintChange={(sprinting) => engineRef.current?.setVirtualSprint(sprinting)}
-          onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
-          onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
-          onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
-          onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
-          onToggleProne={() => engineRef.current?.triggerToggleProne()}
-          onToggleView={() => engineRef.current?.triggerToggleView()}
-          onBatAttack={() => engineRef.current?.triggerBatAttack()}
-          onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
-          onInteract={() => engineRef.current?.triggerInteract()}
-          onMeow={() => engineRef.current?.triggerMeow()}
-        />
-      )}
+      {/* Mobile-first Touch Controls (hidden for capturado CRT console) */}
+      {loadState.status === 'ready' &&
+        hud.screen === 'playing' &&
+        showTouchControls &&
+        !isCapturedRole && (
+          <TouchControls
+            hud={hud}
+            onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
+            onSprintChange={(sprinting) => engineRef.current?.setVirtualSprint(sprinting)}
+            onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
+            onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
+            onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
+            onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
+            onToggleProne={() => engineRef.current?.triggerToggleProne()}
+            onToggleView={() => engineRef.current?.triggerToggleView()}
+            onBatAttack={() => engineRef.current?.triggerBatAttack()}
+            onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
+            onInteract={() => engineRef.current?.triggerInteract()}
+            onMeow={() => engineRef.current?.triggerMeow()}
+          />
+        )}
 
       {/* Title, Character Select, Pause, Game Over, and Prototype Complete Modals */}
       {loadState.status === 'ready' && (

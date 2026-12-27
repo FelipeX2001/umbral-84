@@ -13,7 +13,7 @@ import {
   setCharacterRigFirstPersonHidden,
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
-import { INICIO, puntoDe } from './assets/forest3d/forestLayout';
+import { INICIO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -45,10 +45,15 @@ import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient } from './net/multiplayerClient';
 import {
+  ClockId,
   DoorSyncState,
+  PieceId,
+  PublicPuzzleState,
+  PuzzleActionPayload,
   RemotePlayerSnapshot,
   RoomSnapshot,
   SNAPSHOT_HZ,
+  ValveId,
 } from '../shared/protocol';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
 import { TitleScene } from './scenes/titleScene';
@@ -208,6 +213,9 @@ export class GameEngine {
   private mpRemainingSec = 0;
   private mpLastMoveMag = 0;
   private mpLastSprinting = false;
+  private mpNearPhonePost = false;
+  private localCarriedPieceId: PieceId | null = null;
+  private localCarriedPieceNode: THREE.Object3D | null = null;
   private pendingMeow = false;
   private meowCooldown = 0;
 
@@ -312,6 +320,7 @@ export class GameEngine {
     | { kind: 'hiding'; spotIndex: number }
     | { kind: 'exit_hiding' }
     | { kind: 'ladder'; goUp: boolean }
+    | { kind: 'puzzle'; payload: PuzzleActionPayload }
     | null = null;
   private showDebugStats = false;
   private liveFps = 60;
@@ -748,12 +757,13 @@ export class GameEngine {
     this.selectBeamCone.visible = false;
     this.characterSelectGroup.add(this.selectBeamCone);
 
-    // All 4 cats standing on the south pool deck (z ≈ 9.3, y = 0) in a gentle arc facing +Z
+    // All 5 cats standing on the south pool deck (z ≈ 9.3, y = 0) in a gentle arc facing +Z
     const arcPositions: [number, number, number][] = [
-      [-2.15, 9.48, 0.24],
-      [-0.72, 9.22, 0.08],
-      [0.72, 9.22, -0.08],
-      [2.15, 9.48, -0.24],
+      [-2.75, 9.58, 0.3],
+      [-1.38, 9.28, 0.14],
+      [0.0, 9.16, 0.0],
+      [1.38, 9.28, -0.14],
+      [2.75, 9.58, -0.3],
     ];
 
     const hitboxMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -1464,7 +1474,7 @@ export class GameEngine {
         void this.preloadMultiplayerMap(room);
       },
 
-      onMatchStarted: ({ room, spawns, doors, hidingSpots, playersState, remainingSec, serverTime }) => {
+      onMatchStarted: ({ room, spawns, doors, hidingSpots, playersState, puzzleState, remainingSec, serverTime }) => {
         const curState = client.getState();
         if (!curState.room || curState.room.code !== room.code) return;
         const myId = curState.playerId;
@@ -1479,14 +1489,26 @@ export class GameEngine {
         for (const [spotId, pid] of Object.entries(hidingSpots)) {
           this.mpHidingOccupancy.set(spotId, pid);
         }
-        void this.startMultiplayerMatch(room, mySpawn, doors, playersState, serverTime);
+        void this.startMultiplayerMatch(room, mySpawn, doors, playersState, serverTime, puzzleState);
       },
 
-      onRejoinedMatch: ({ room, spawn, doors, hidingSpots, playersState, serverTime }) => {
+      onRejoinedMatch: ({ room, spawn, doors, hidingSpots, playersState, puzzleState, serverTime }) => {
         this.mpRemainingSec = room.remainingSec;
         this.mpHidingOccupancy.clear();
         for (const [spotId, pid] of Object.entries(hidingSpots)) {
           this.mpHidingOccupancy.set(spotId, pid);
+        }
+        const st = client.getState();
+        if (st.myRole === 'capturado') {
+          void this.startMultiplayerMatch(
+            room,
+            { x: INICIO.x, y: INICIO.y, z: INICIO.z, yaw: INICIO.yaw },
+            doors,
+            playersState,
+            serverTime,
+            puzzleState,
+          );
+          return;
         }
         const fallbackSpawn = spawn ?? {
           x: this.playerPos.x || INICIO.x,
@@ -1495,14 +1517,17 @@ export class GameEngine {
           yaw: this.playerYaw,
         };
         if (this.isMultiplayer && this.level2OtherSide?.isLoaded && this.levelId === 'level2_other_side') {
-          // Seamless in-match reconnection without reloading the scene
           this.resetHidingState();
           this.playerPos.set(fallbackSpawn.x, fallbackSpawn.y, fallbackSpawn.z);
           this.playerVelY = 0;
           for (const d of doors) {
             this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, false);
           }
-          this.remotePlayers.syncFromSnapshot(playersState, client.getState().playerId, serverTime);
+          if (puzzleState) {
+            this.level2OtherSide.applyPuzzleState(puzzleState, true);
+            this.syncCarriedPiecesVisuals(puzzleState);
+          }
+          this.remotePlayers.syncFromSnapshot(playersState, st.playerId, serverTime);
           this.remotePlayers.resetInterpolationAfterTabResume(serverTime);
           this.mpSendAccum = 0;
           this.showSubtitle(
@@ -1511,15 +1536,75 @@ export class GameEngine {
           );
           this.emitHud();
         } else {
-          // Page reload or late join: load map first, then request fresh current state via map_loaded
           void this.preloadMultiplayerMap(room);
         }
       },
 
-      onWorldSnapshot: ({ serverTime, remainingSec, players }) => {
+      onWorldSnapshot: ({ serverTime, remainingSec, players, heartBurnProgress }) => {
         if (!this.isMultiplayer) return;
         this.mpRemainingSec = remainingSec;
-        this.remotePlayers.syncFromSnapshot(players, client.getState().playerId, serverTime);
+        if (client.getState().myRole !== 'capturado') {
+          this.remotePlayers.syncFromSnapshot(players, client.getState().playerId, serverTime);
+          const pState = client.getState().puzzleState;
+          if (pState && this.level2OtherSide?.isLoaded) {
+            this.remotePlayers.syncCarriedPieces(pState, (pid) =>
+              this.level2OtherSide!.getPieceTemplate(pid),
+            );
+          }
+          if (heartBurnProgress && this.level2OtherSide?.isLoaded) {
+            this.level2OtherSide.updateHeartBurnProgress(heartBurnProgress);
+          }
+        }
+      },
+
+      onPuzzleState: (puzzleState, actorId, event) => {
+        if (!this.isMultiplayer) return;
+        const st = client.getState();
+        const isCaptured = st.myRole === 'capturado';
+        if (!isCaptured && this.level2OtherSide?.isLoaded) {
+          this.level2OtherSide.applyPuzzleState(puzzleState, false);
+          this.syncCarriedPiecesVisuals(puzzleState);
+        }
+        this.handlePuzzleFeedback(event, actorId === st.playerId, isCaptured);
+        this.emitHud();
+      },
+
+      onHeartBurned: ({ heartId, burnedCount, heartsRequired, mainBarrierDown }) => {
+        if (!this.isMultiplayer) return;
+        const pos = this.level2OtherSide?.getObjectWorldPos(heartId) ?? undefined;
+        const audioPos = pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined;
+        this.audio.playHeartBurnBurst(audioPos);
+        if (mainBarrierDown) {
+          this.audio.playBarrierLower();
+          this.showSubtitle(
+            {
+              speaker: 'Portal abierto',
+              text: `¡Corazones quemados (${burnedCount}/${heartsRequired})! La barrera principal ha cedido. Reúnanse en el portal.`,
+              tone: 'ally',
+            },
+            5.0,
+          );
+        } else {
+          this.showSubtitle(
+            {
+              speaker: 'Progreso',
+              text: `Corazón de raíz destruido (${burnedCount}/${heartsRequired}).`,
+              tone: 'ally',
+            },
+            3.6,
+          );
+        }
+        this.emitHud();
+      },
+
+      onMatchVictory: () => {
+        if (!this.isMultiplayer) return;
+        this.audio.playPortalVictory();
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        this.clearInputs();
+        this.emitHud();
       },
 
       onDoorUpdated: (door, actorId) => {
@@ -1551,7 +1636,6 @@ export class GameEngine {
         const myId = client.getState().playerId;
         if (occupiedBy) {
           this.mpHidingOccupancy.set(spotId, occupiedBy);
-          // If server assigned this spot to someone else while we were optimistically entering it, abort cleanly
           if (this.activeHidingSpot?.id === spotId && occupiedBy !== myId) {
             this.playerPos.copy(this.hidingGlideStartPos);
             this.playerYaw = this.hidingGlideStartYaw;
@@ -1575,6 +1659,7 @@ export class GameEngine {
 
       onPlayerSound: ({ catId, kind, x, y, z, mood, on }) => {
         if (!this.isMultiplayer || !this.isInOtherSide()) return;
+        if (client.getState().myRole === 'capturado') return;
         const pos = { x, y, z };
         if (kind === 'meow') {
           this.audio.playCatMeow(catId, mood === 'calm' ? 'relief' : 'warn', pos);
@@ -1595,8 +1680,11 @@ export class GameEngine {
 
       onError: (code, message) => {
         if (!this.isMultiplayer && !this.mpLoadingActive) return;
-        if (code === 'DOOR_BLOCKED' || code === 'DOOR_TOO_FAR') {
-          this.showSubtitle({ speaker: 'Puerta', text: message, tone: 'system' }, 2.2);
+        if (code === 'DOOR_BLOCKED' || code === 'DOOR_TOO_FAR' || code === 'DOOR_LOCKED') {
+          this.showSubtitle({ speaker: 'Puerta', text: message, tone: 'system' }, 2.6);
+          this.emitHud();
+        } else if (code === 'ACTION_TOO_FAR' || code === 'ACTION_INVALID' || code === 'WRONG_ROLE') {
+          this.showSubtitle({ speaker: 'Acción', text: message, tone: 'system' }, 2.4);
           this.emitHud();
         } else if (code === 'HIDING_OCCUPIED' || code === 'HIDING_TOO_FAR') {
           if (this.hidingState !== 'none') {
@@ -1613,12 +1701,137 @@ export class GameEngine {
         }
       },
 
-      onStateChange: () => {
+      onStateChange: (st) => {
+        if (this.isMultiplayer && st.room?.phase === 'lobby') {
+          this.exitMultiplayerMatch(true);
+          return;
+        }
         if (this.isMultiplayer) {
           this.emitHud();
         }
       },
     });
+  }
+
+  private handlePuzzleFeedback(event: string | undefined, isLocalActor: boolean, isCaptured: boolean): void {
+    if (!event) return;
+    if (event === 'key_collected') {
+      if (isLocalActor) this.audio.playItemPickup();
+      this.showSubtitle({ speaker: 'Progreso', text: 'El grupo encontró la llave de la casa.', tone: 'ally' }, 3.2);
+    } else if (event === 'back_door_unlocked') {
+      this.showSubtitle({ speaker: 'Progreso', text: 'Puerta trasera destrabada. El bosque está abierto.', tone: 'ally' }, 3.2);
+    } else if (event === 'walkie_collected') {
+      if (isLocalActor) this.audio.playItemPickup();
+      this.showSubtitle({ speaker: 'Progreso', text: 'Walkie recogido: comunicación directa disponible.', tone: 'ally' }, 3.2);
+    } else if (event.startsWith('piece_picked:')) {
+      if (isLocalActor) this.audio.playItemPickup();
+    } else if (event.startsWith('piece_placed:')) {
+      if (isLocalActor) this.audio.playItemPickup();
+      this.showSubtitle({ speaker: 'Torre de radio', text: 'Pieza instalada en la torre de radio.', tone: 'system' }, 2.8);
+    } else if (event === 'radio_powered') {
+      const pos = this.level2OtherSide?.getObjectWorldPos('torre_radio');
+      this.audio.playRadioPowerUp(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+      this.showSubtitle(
+        {
+          speaker: 'Torre de radio',
+          text: isCaptured
+            ? '¡Señal recibida! Ya tienes las instrucciones en consola.'
+            : '¡Torre de radio encendida! El capturado ya tiene señal.',
+          tone: 'ally',
+        },
+        4.2,
+      );
+    } else if (event === 'valve_error') {
+      this.audio.playValveErrorSlam();
+      this.showSubtitle(
+        { speaker: 'Válvulas', text: 'Orden incorrecto: las válvulas volvieron a su posición inicial.', tone: 'warning' },
+        3.4,
+      );
+    } else if (event.startsWith('valve_turned:')) {
+      const vid = event.split(':')[1];
+      const pos = this.level2OtherSide?.getObjectWorldPos(vid);
+      this.audio.playValveTurn(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+    } else if (event === 'lake_drained') {
+      const pos = this.level2OtherSide?.getObjectWorldPos('compuerta');
+      this.audio.playValveTurn(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+      this.audio.playBarrierLower();
+      this.showSubtitle(
+        { speaker: 'Lago', text: '¡Compuerta abierta! El agua del lago está bajando.', tone: 'ally' },
+        4.2,
+      );
+    } else if (event.startsWith('clock_tick:')) {
+      const cid = event.split(':')[1];
+      const pos = this.level2OtherSide?.getObjectWorldPos(cid);
+      this.audio.playClockTick(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+    } else if (event === 'clocks_solved') {
+      this.audio.playClockChimes();
+      this.audio.playBarrierLower();
+      this.showSubtitle(
+        { speaker: 'Relojes', text: '¡Los tres relojes suenan al unísono! Se abrió el paso junto a la cabaña.', tone: 'ally' },
+        4.4,
+      );
+    } else if (event.startsWith('crystal_rotated:')) {
+      const idx = Number(event.split(':')[1] ?? 0);
+      const pos = this.level2OtherSide?.getObjectWorldPos(`cristal_${idx + 1}`);
+      this.audio.playCrystalRotate(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+    } else if (event === 'mine_lamp_on') {
+      this.audio.playRadioPowerUp();
+      this.showSubtitle(
+        { speaker: 'Mina', text: 'La lámpara de la mina se ha encendido.', tone: 'ally' },
+        3.4,
+      );
+    } else if (event === 'mine_solved') {
+      const pos = this.level2OtherSide?.getObjectWorldPos('receptor');
+      this.audio.playMineSolved(!isCaptured && pos ? { x: pos.x, y: pos.y, z: pos.z } : undefined);
+      this.showSubtitle(
+        { speaker: 'Mina', text: '¡El rayo alcanzó el receptor! Los pétalos se abren.', tone: 'ally' },
+        4.2,
+      );
+    }
+  }
+
+  private syncCarriedPiecesVisuals(puzzleState: PublicPuzzleState | null): void {
+    if (!this.level2OtherSide?.isLoaded) return;
+    const myId = this.mpClient?.getState().playerId ?? null;
+    this.remotePlayers.syncCarriedPieces(puzzleState, (pid) =>
+      this.level2OtherSide!.getPieceTemplate(pid),
+    );
+
+    let myDesired: PieceId | null = null;
+    if (puzzleState && myId) {
+      for (const pid of ['plato', 'varilla', 'bobina'] as const) {
+        if (!puzzleState.pieces[pid].placed && puzzleState.pieces[pid].holderId === myId) {
+          myDesired = pid;
+          break;
+        }
+      }
+    }
+
+    if (this.localCarriedPieceId === myDesired) return;
+    if (this.localCarriedPieceNode) {
+      this.localCarriedPieceNode.parent?.remove(this.localCarriedPieceNode);
+      this.localCarriedPieceNode = null;
+    }
+    this.localCarriedPieceId = myDesired;
+    if (myDesired) {
+      const tpl = this.level2OtherSide.getPieceTemplate(myDesired);
+      if (tpl) {
+        const clone = tpl.clone(true);
+        clone.scale.setScalar(0.68);
+        clone.position.set(0, 0.22, -0.24);
+        clone.rotation.set(0.25, Math.PI, 0);
+        clone.traverse((c) => {
+          if (c instanceof THREE.Mesh) {
+            c.castShadow = false;
+            c.receiveShadow = true;
+            c.userData.sharedGeometry = true;
+          }
+        });
+        const attachParent = this.playerRig.body ?? this.playerRig.root;
+        attachParent.add(clone);
+        this.localCarriedPieceNode = clone;
+      }
+    }
   }
 
   public cancelMultiplayerLoading(): void {
@@ -1716,15 +1929,25 @@ export class GameEngine {
     this.mpLoadingActive = true;
     this.clearInputs();
 
-    const myId = this.mpClient?.getState().playerId ?? null;
+    const st = this.mpClient?.getState();
+    const myId = st?.playerId ?? null;
     const myInfo = room.players.find((p) => p.id === myId);
     if (myInfo) {
       this.applySelectedCharacters(myInfo.catId);
     }
 
+    // Captured player operates the 1980s CRT console and does not spawn inside the 3D forest
+    if (myInfo?.role === 'capturado') {
+      this.mpLoadingActive = false;
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+      this.emitHud();
+      this.mpClient?.sendMapLoaded();
+      return;
+    }
+
     const loaded = await this.ensureOtherSideLoaded();
     if (seq !== this.mpLoadSeq) {
-      // Player left the room or cancelled while loading — never enter the match
       return;
     }
     this.mpLoadingActive = false;
@@ -1749,6 +1972,7 @@ export class GameEngine {
     doors: DoorSyncState[],
     playersState: Record<string, RemotePlayerSnapshot>,
     serverTime: number,
+    puzzleState?: PublicPuzzleState,
   ): Promise<void> {
     const seq = ++this.mpLoadSeq;
     const targetCode = room.code;
@@ -1760,10 +1984,31 @@ export class GameEngine {
     this.cinematicFade = 0;
     this.clearInputs();
 
-    const myId = this.mpClient?.getState().playerId ?? null;
+    const st = this.mpClient?.getState();
+    const myId = st?.playerId ?? null;
     const myInfo = room.players.find((p) => p.id === myId);
     if (myInfo) {
       this.applySelectedCharacters(myInfo.catId);
+    }
+
+    // Captured player enters full-screen CRT console immediately without forest body or collision
+    if (myInfo?.role === 'capturado') {
+      this.mpLoadingActive = false;
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+      this.isMultiplayer = true;
+      this.mpRemainingSec = room.remainingSec;
+      this.levelId = 'level2_other_side';
+      this.remotePlayers.clear();
+      this.ally.rig.root.visible = false;
+      this.playerRig.root.visible = false;
+      this.fpHandRig.root.visible = false;
+      this.screen = 'playing';
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      this.emitHud();
+      return;
     }
 
     const loaded = await this.ensureOtherSideLoaded();
@@ -1786,6 +2031,7 @@ export class GameEngine {
     this.level2OtherSide.setQuality(this.settings.quality);
     this.remotePlayers.applyQuality(this.settings.quality);
     this.resetOtherSideState();
+    this.playerRig.root.visible = true;
 
     // Hide AI ally whenever real players are in the match
     this.ally.rig.root.visible = false;
@@ -1808,22 +2054,27 @@ export class GameEngine {
       this.cameraLookAtCurrent,
     );
 
-    // Apply authoritative current doors & remote players
+    // Apply authoritative current doors, puzzles, & remote players
     for (const d of doors) {
       this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, true);
     }
+    const activePuzzle = puzzleState ?? this.mpClient?.getState().puzzleState ?? null;
+    if (activePuzzle) {
+      this.level2OtherSide.applyPuzzleState(activePuzzle, true);
+    }
     this.remotePlayers.clear();
     this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
+    this.syncCarriedPiecesVisuals(activePuzzle);
 
     this.setActiveSceneVisibility('level2_other_side');
     this.screen = 'playing';
     this.showSubtitle(
       {
-        speaker: `Sala ${room.code} · El Otro Lado`,
-        text: 'Partida en grupo iniciada. Pulsa M para maullar y R para abrir puertas.',
+        speaker: `Sala ${room.code} · Rescatador`,
+        text: 'Busca la llave en la casa, enciende la torre de radio y destruye los corazones con el haz concentrado (F).',
         tone: 'system',
       },
-      4.5,
+      5.2,
     );
     this.emitHud();
   }
@@ -1834,6 +2085,13 @@ export class GameEngine {
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
     this.isMultiplayer = false;
+    this.mpNearPhonePost = false;
+    if (this.localCarriedPieceNode) {
+      this.localCarriedPieceNode.parent?.remove(this.localCarriedPieceNode);
+      this.localCarriedPieceNode = null;
+    }
+    this.localCarriedPieceId = null;
+    this.playerRig.root.visible = true;
     this.remotePlayers.clear();
     this.ally.rig.root.visible = true;
     this.returnToTitle();
@@ -1855,6 +2113,7 @@ export class GameEngine {
     this.isMultiplayer = false;
     this.remotePlayers.clear();
     this.ally.rig.root.visible = true;
+    this.playerRig.root.visible = true;
 
     const saved = loadProgress();
     this.applySelectedCharacters(saved.selectedCat);
@@ -1864,6 +2123,7 @@ export class GameEngine {
     if (!loaded || !this.level2OtherSide) return;
 
     this.level2OtherSide.setQuality(this.settings.quality);
+    this.level2OtherSide.setExplorationMode();
     this.resetOtherSideState();
     this.setActiveSceneVisibility('level2_other_side');
     this.screen = 'playing';
@@ -2138,57 +2398,13 @@ export class GameEngine {
   private teleportOtherSideTestPoint(slot: number): void {
     if (!this.isInOtherSide() || this.screen !== 'playing' || !this.level2OtherSide) return;
     const world = this.level2OtherSide.world;
-    let x = INICIO.x;
-    let y = INICIO.y;
-    let z = INICIO.z;
-    let camYaw = 0;
-    let label = 'Piscina vacía';
-
-    if (slot === 1) {
-      x = INICIO.x;
-      y = INICIO.y;
-      z = INICIO.z;
-      label = '1 · Piscina vacía';
-    } else if (slot === 2) {
-      const pt = puntoDe('casa', 'segundo_piso_1');
-      x = pt.x;
-      y = pt.y;
-      z = pt.z;
-      label = '2 · Segundo piso de la casa';
-    } else if (slot === 3) {
-      x = 4;
-      z = -52;
-      y = world.floorHeightAt(x, z, 0);
-      label = '3 · El claro';
-    } else if (slot === 4) {
-      x = -50;
-      z = -51;
-      y = world.floorHeightAt(x, z, 0);
-      label = '4 · Campamento';
-    } else if (slot === 5) {
-      x = -50;
-      z = -96;
-      y = world.floorHeightAt(x, z, 0);
-      label = '5 · El lago';
-    } else if (slot === 6) {
-      x = 46;
-      z = -58;
-      y = world.floorHeightAt(x, z, 0);
-      camYaw = -Math.PI * 0.5;
-      label = '6 · La cabaña';
-    } else if (slot === 7) {
-      x = 62;
-      z = -99.5;
-      y = world.floorHeightAt(x, z, 0);
-      label = '7 · Entrada de la cueva';
-    } else if (slot === 8) {
-      x = 0;
-      z = -155;
-      y = world.floorHeightAt(x, z, 0);
-      label = '8 · Ruinas del portal';
-    } else {
-      return;
-    }
+    const pt = PUNTOS_PRUEBA.find((p) => p.tecla === slot);
+    if (!pt) return;
+    const x = pt.x;
+    const y = pt.y;
+    const z = pt.z;
+    const camYaw = pt.cameraYaw;
+    const label = `${pt.tecla} · ${pt.titulo}`;
 
     this.resetHidingState();
     this.playerPos.set(x, y, z);
@@ -2590,6 +2806,22 @@ export class GameEngine {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
+    // Ignore game hotkeys whenever typing in chat/lobby inputs or operating the captured console
+    const targetEl = e.target as HTMLElement | null;
+    if (
+      targetEl &&
+      (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.isContentEditable)
+    ) {
+      return;
+    }
+    if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
+      if (e.code === 'Escape') {
+        if (this.screen === 'playing') this.setPaused(true);
+        else if (this.screen === 'paused') this.setPaused(false);
+      }
+      return;
+    }
+
     if (this.screen === 'character_select') {
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
@@ -2654,7 +2886,7 @@ export class GameEngine {
         this.emitHud();
       } else if (!this.isMultiplayer && e.code.startsWith('Digit')) {
         const slot = Number(e.code.slice(5));
-        if (slot >= 1 && slot <= 8) {
+        if (slot >= 1 && slot <= 9) {
           this.teleportOtherSideTestPoint(slot);
         }
       }
@@ -3298,6 +3530,16 @@ export class GameEngine {
       return;
     }
 
+    // Captured player operates the full-screen CRT console and has no forest body
+    if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
+      this.audio.updateAmbience(dt, 0, false);
+      if (this.subtitleTimer > 0) {
+        this.subtitleTimer -= dt;
+        if (this.subtitleTimer <= 0) this.subtitle = null;
+      }
+      return;
+    }
+
     // --- Level 2: Inverted Forest Playable Update ---
     const input = this.collectInput();
 
@@ -3683,15 +3925,19 @@ export class GameEngine {
         this.lowCeilingSquish = Math.max(targetSquish, this.lowCeilingSquish - squishStep);
       }
 
-      // Unified contextual action picker (< 1.6 m & looking toward target, closest to view center)
+      // Unified contextual action picker (looking toward target, closest to view center)
       const otherSide = this.level2OtherSide!;
+      this.mpNearPhonePost = this.isMultiplayer && otherSide.isNearPhonePost(this.playerPos, 3.0);
+
       if (this.hidingState !== 'none') {
         this.activeInteractPrompt = 'Salir';
         this.activeInteractTarget = { kind: 'exit_hiding' };
       } else {
         this.camera.getWorldDirection(this._camForwardDir);
         const camPos = this.camera.position;
-        const myId = this.mpClient?.getState().playerId ?? null;
+        const mpState = this.mpClient?.getState();
+        const myId = mpState?.playerId ?? null;
+        const pState = this.isMultiplayer ? (mpState?.puzzleState ?? null) : null;
 
         let bestScore = Infinity;
         let nextPrompt: string | null = null;
@@ -3700,12 +3946,188 @@ export class GameEngine {
           | { kind: 'hiding'; spotIndex: number }
           | { kind: 'exit_hiding' }
           | { kind: 'ladder'; goUp: boolean }
+          | { kind: 'puzzle'; payload: PuzzleActionPayload }
           | null = null;
+
+        const considerPuzzlePoint = (
+          wx: number,
+          wy: number,
+          wz: number,
+          lookYOffset: number,
+          prompt: string,
+          payload: PuzzleActionPayload,
+          priorityBonus = 0.25,
+        ) => {
+          const dy = Math.abs(wy - this.playerPos.y);
+          if (dy > 1.5) return;
+          const dist = Math.hypot(wx - this.playerPos.x, wz - this.playerPos.z);
+          if (dist > 2.15) return;
+          this._toInteractTarget.set(wx - camPos.x, wy + lookYOffset - camPos.y, wz - camPos.z);
+          const len = this._toInteractTarget.length();
+          if (len < 0.01) return;
+          const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
+          if (dot < 0.22) return;
+          const score = (1 - dot) * 2.1 + dist * 0.36 - priorityBonus;
+          if (score < bestScore) {
+            bestScore = score;
+            nextPrompt = prompt;
+            nextTarget = { kind: 'puzzle', payload };
+          }
+        };
+
+        // 0. Cooperative multiplayer puzzle objects & pickups (highest priority when aimed at)
+        if (pState && !pState.matchVictory) {
+          // Key
+          if (!pState.keyCollected) {
+            considerPuzzlePoint(
+              LLAVE.x,
+              LLAVE.y,
+              LLAVE.z,
+              0.15,
+              'Recoger llave',
+              { action: 'pickup_key' },
+              0.42,
+            );
+          }
+
+          // Walkie
+          if (pState.walkieHolderId === null) {
+            considerPuzzlePoint(
+              pState.walkiePos.x,
+              pState.walkiePos.y,
+              pState.walkiePos.z,
+              0.18,
+              'Recoger walkie',
+              { action: 'pickup_walkie' },
+              0.38,
+            );
+          }
+
+          // Antenna pieces on ground
+          const holdingPiece = (['plato', 'varilla', 'bobina'] as const).find(
+            (id) => !pState.pieces[id].placed && pState.pieces[id].holderId === myId,
+          );
+          if (!holdingPiece) {
+            const pieceLabels: Record<PieceId, string> = {
+              plato: 'Recoger plato',
+              varilla: 'Recoger varilla',
+              bobina: 'Recoger bobina',
+            };
+            for (const pid of ['plato', 'varilla', 'bobina'] as const) {
+              const piece = pState.pieces[pid];
+              if (!piece.placed && piece.holderId === null) {
+                considerPuzzlePoint(
+                  piece.x,
+                  piece.y,
+                  piece.z,
+                  0.2,
+                  pieceLabels[pid],
+                  { action: 'pickup_piece', pieceId: pid },
+                  0.4,
+                );
+              }
+            }
+          }
+
+          // Radio tower: place piece OR pull lever
+          if (!pState.radioPowered) {
+            const radioUse = puntoDe('torre_radio', 'usar_1');
+            const allPlaced = (['plato', 'varilla', 'bobina'] as const).every(
+              (id) => pState.pieces[id].placed,
+            );
+            if (holdingPiece) {
+              considerPuzzlePoint(
+                radioUse.x,
+                radioUse.y,
+                radioUse.z,
+                0.9,
+                'Colocar pieza en torre',
+                { action: 'place_piece' },
+                0.45,
+              );
+            } else if (allPlaced) {
+              considerPuzzlePoint(
+                radioUse.x,
+                radioUse.y,
+                radioUse.z,
+                1.0,
+                'Bajar palanca de radio',
+                { action: 'pull_radio_lever' },
+                0.45,
+              );
+            }
+          }
+
+          // Lake valves
+          if (!pState.lakeDrained) {
+            const signNames: Record<string, string> = {
+              pez: 'pez',
+              luna: 'luna',
+              hoja: 'hoja',
+            };
+            for (const vid of ['valvula_1', 'valvula_2', 'valvula_3'] as ValveId[]) {
+              const pt = puntoDe(vid, 'usar_1');
+              const sign = pState.valveSigns[vid];
+              const alreadyTurned = pState.turnedValves.includes(sign);
+              if (!alreadyTurned) {
+                considerPuzzlePoint(
+                  pt.x,
+                  pt.y,
+                  pt.z,
+                  0.95,
+                  `Girar válvula (${signNames[sign] ?? sign})`,
+                  { action: 'turn_valve', valveId: vid },
+                  0.36,
+                );
+              }
+            }
+          }
+
+          // 3 Clocks
+          if (!pState.clocksSolved) {
+            const clockDefs: Array<{ id: ClockId; label: string }> = [
+              { id: 'reloj_claro', label: 'Adelantar reloj (+30m)' },
+              { id: 'reloj_guardabosques', label: 'Adelantar reloj (+30m)' },
+              { id: 'reloj_cabana', label: 'Adelantar reloj (+30m)' },
+            ];
+            for (const cd of clockDefs) {
+              const obj = OBJETOS.find((o) => o.id === cd.id);
+              if (!obj) continue;
+              const floorY = otherSide.collision.pisoEn(obj.x, obj.z, obj.y);
+              const anchorY = Math.abs(obj.y - floorY) > 1.0 ? floorY : obj.y;
+              const lookOffset = Math.abs(obj.y - floorY) > 1.0 ? 1.45 : 1.15;
+              considerPuzzlePoint(
+                obj.x,
+                anchorY,
+                obj.z,
+                lookOffset,
+                cd.label,
+                { action: 'advance_clock', clockId: cd.id },
+                0.36,
+              );
+            }
+          }
+
+          // 3 Mine crystals
+          if (!pState.mineSolved) {
+            (['cristal_1', 'cristal_2', 'cristal_3'] as const).forEach((cid, idx) => {
+              const pt = puntoDe(cid, 'usar_1');
+              considerPuzzlePoint(
+                pt.x,
+                pt.y,
+                pt.z,
+                1.0,
+                'Girar cristal',
+                { action: 'rotate_crystal', crystalIndex: idx as 0 | 1 | 2 },
+                0.36,
+              );
+            });
+          }
+        }
 
         // 1. Hiding spots (acostado_N, agachado_N, escondite_N)
         for (let i = 0; i < otherSide.hidingSpots.length; i++) {
           const spot = otherSide.hidingSpots[i];
-          // If wardrobe door is closed, let the player open the door first before hiding inside
           if (spot.wardrobeDoor && spot.wardrobeDoor.closed) continue;
           if (this.isMultiplayer) {
             const occ = this.mpHidingOccupancy.get(spot.id);
@@ -3729,7 +4151,6 @@ export class GameEngine {
           const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
           if (dot < 0.34) continue;
 
-          // Slight tie-break bonus so looking inside an open wardrobe picks "Esconderse" naturally
           const score = (1 - dot) * 2.4 + dist * 0.42 - (spot.wardrobeDoor ? 0.08 : 0);
           if (score < bestScore) {
             bestScore = score;
@@ -3748,7 +4169,7 @@ export class GameEngine {
             refPos.x - this.playerPos.x,
             refPos.z - this.playerPos.z,
           );
-          if (dist >= 1.6) continue;
+          if (dist >= 1.85) continue;
 
           this._toInteractTarget.set(
             refPos.x - camPos.x,
@@ -3763,7 +4184,15 @@ export class GameEngine {
           const score = (1 - dot) * 2.4 + dist * 0.42;
           if (score < bestScore) {
             bestScore = score;
-            nextPrompt = door.closed ? 'Abrir' : 'Cerrar';
+            const isLockedBackDoor =
+              pState && door.id === 'casa' && door.art.nodo === 'puerta_atras' && pState.backDoorLocked;
+            nextPrompt = isLockedBackDoor
+              ? pState.keyCollected
+                ? 'Destrabar puerta'
+                : 'Cerrada con llave'
+              : door.closed
+                ? 'Abrir'
+                : 'Cerrar';
             nextTarget = { kind: 'door', doorIndex: i };
           }
         }
@@ -3792,19 +4221,21 @@ export class GameEngine {
           }
         }
 
+        const chosenTarget = nextTarget as typeof this.activeInteractTarget;
         this.activeInteractPrompt = nextPrompt;
-        this.activeInteractTarget = nextTarget;
+        this.activeInteractTarget = chosenTarget;
 
-        if (input.interactPressed && nextTarget) {
-          if (nextTarget.kind === 'hiding') {
-            const spot = otherSide.hidingSpots[nextTarget.spotIndex];
+        if (input.interactPressed && chosenTarget) {
+          if (chosenTarget.kind === 'puzzle') {
+            this.mpClient?.sendPuzzleAction(chosenTarget.payload);
+          } else if (chosenTarget.kind === 'hiding') {
+            const spot = otherSide.hidingSpots[chosenTarget.spotIndex];
             if (spot) {
               this.startEnteringHidingSpot(spot);
             }
-          } else if (nextTarget.kind === 'door') {
-            const door = otherSide.doors[nextTarget.doorIndex];
+          } else if (chosenTarget.kind === 'door') {
+            const door = otherSide.doors[chosenTarget.doorIndex];
             if (this.isMultiplayer && this.mpClient) {
-              // Authoritative server door toggle in multiplayer
               this.mpClient.sendToggleDoor(door.id, door.art.nodo);
             } else {
               const res = otherSide.toggleDoor(door, [
@@ -3820,8 +4251,8 @@ export class GameEngine {
                 this.audio.playDoorSound(res.closed, door.isFurniture);
               }
             }
-          } else if (nextTarget.kind === 'ladder' && otherSide.ladder) {
-            const dest = nextTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
+          } else if (chosenTarget.kind === 'ladder' && otherSide.ladder) {
+            const dest = chosenTarget.goUp ? otherSide.ladder.topPos : otherSide.ladder.bottomPos;
             this.playerPos.copy(dest);
             this.playerVelY = 0;
             this.postura = 'de_pie';
@@ -4792,9 +5223,37 @@ export class GameEngine {
           isSprinting,
           aplastado: this.lowCeilingSquish,
           oculto: this.oculto,
+          beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
+          beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
         });
       }
     }
+  }
+
+  private computeMultiplayerObjectiveText(pState: PublicPuzzleState | null): string {
+    if (!pState) return 'Explora el bosque y ayuda a tu grupo';
+    if (pState.matchVictory) return '¡Escaparon de El Otro Lado!';
+    if (pState.mainBarrierDown) {
+      const dist = Math.round(Math.hypot(this.playerPos.x - PORTAL.x, this.playerPos.z - PORTAL.z));
+      return dist < 10
+        ? 'Esperando a los rescatadores en el portal'
+        : 'La barrera cayó: reúnanse en el portal';
+    }
+    if (!pState.keyCollected && pState.backDoorLocked) {
+      return 'Busca la llave dentro de la casa';
+    }
+    if (pState.backDoorLocked) {
+      return 'Destraba la puerta trasera de la casa';
+    }
+    if (!pState.radioPowered) {
+      const placedCount = (['plato', 'varilla', 'bobina'] as const).filter(
+        (id) => pState.pieces[id].placed,
+      ).length;
+      return placedCount < 3
+        ? `Reúne las piezas de antena (${placedCount}/3) en la torre de radio`
+        : 'Baja la palanca de la torre de radio';
+    }
+    return `Quema ${pState.heartsRequired} ${pState.heartsRequired === 1 ? 'corazón' : 'corazones'} con el haz concentrado (F)`;
   }
 
   private emitHud(): void {
@@ -4807,13 +5266,18 @@ export class GameEngine {
       this.playerPos.distanceTo(this.getActivePortalPosition()),
     );
 
+    const mpState = this.isMultiplayer && this.mpClient ? this.mpClient.getState() : null;
+    const mpPuzzle = mpState?.puzzleState ?? null;
+
     const objectiveText =
       this.levelId === 'level1_pool'
         ? 'Intro cinematográfica: La Piscina'
         : isOtherSide
-          ? portalDistance < 12
-            ? 'Llegaste a las ruinas del portal en El Otro Lado'
-            : 'Explora la piscina, la casa y el bosque hacia el portal'
+          ? this.isMultiplayer
+            ? this.computeMultiplayerObjectiveText(mpPuzzle)
+            : portalDistance < 12
+              ? 'Llegaste a las ruinas del portal en El Otro Lado'
+              : 'Explora la piscina, la casa y el bosque hacia el portal'
           : portalDistance < 20
             ? 'Cruza la grieta azul para escapar del bosque'
             : 'Alcanza el portal azul al final del Bosque Invertido';
@@ -4883,6 +5347,26 @@ export class GameEngine {
         if (!room) return null;
         const connectedCount = room.players.filter((p) => p.connected).length;
         const me = room.players.find((p) => p.id === st.playerId);
+        const ps = st.puzzleState;
+        const pieceLabels: Record<PieceId, string> = {
+          plato: 'Plato de antena',
+          varilla: 'Varilla de antena',
+          bobina: 'Bobina de antena',
+        };
+        const heldPiece =
+          ps && st.playerId
+            ? (['plato', 'varilla', 'bobina'] as const).find(
+                (id) => !ps.pieces[id].placed && ps.pieces[id].holderId === st.playerId,
+              )
+            : undefined;
+        const hasWalkie = Boolean(ps && st.playerId && ps.walkieHolderId === st.playerId);
+        const activeHeartBurnProgress = ps
+          ? Math.max(
+              ps.burnedHearts.includes('corazon_lago') ? 0 : ps.heartBurnProgress.corazon_lago,
+              ps.burnedHearts.includes('corazon_cabana') ? 0 : ps.heartBurnProgress.corazon_cabana,
+              ps.burnedHearts.includes('corazon_mina') ? 0 : ps.heartBurnProgress.corazon_mina,
+            )
+          : 0;
         return {
           roomCode: room.code,
           remainingSec: this.mpRemainingSec,
@@ -4891,6 +5375,21 @@ export class GameEngine {
           pingMs: st.pingMs,
           connectionStatus: st.status,
           isHost: Boolean(me?.isHost),
+          role: st.myRole,
+          burnedHearts: ps?.burnedHearts.length ?? 0,
+          heartsRequired: ps?.heartsRequired ?? 3,
+          carriedPieceLabel: heldPiece ? pieceLabels[heldPiece] : null,
+          hasWalkie,
+          hasKey: Boolean(ps?.keyCollected),
+          nearPhonePost: this.mpNearPhonePost,
+          canUseChat: st.myRole === 'capturado' || hasWalkie || this.mpNearPhonePost,
+          radioPowered: Boolean(ps?.radioPowered),
+          lakeDrained: Boolean(ps?.lakeDrained),
+          clocksSolved: Boolean(ps?.clocksSolved),
+          mineSolved: Boolean(ps?.mineSolved),
+          mainBarrierDown: Boolean(ps?.mainBarrierDown),
+          matchVictory: Boolean(ps?.matchVictory),
+          activeHeartBurnProgress,
         };
       })(),
     });

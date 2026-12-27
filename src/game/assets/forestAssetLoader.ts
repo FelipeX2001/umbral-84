@@ -67,7 +67,7 @@ export function findAllNodesByOriginalName(
  * template node) so nature assets can be rendered via InstancedMesh without cloning materials
  * or mutating shared geometries.
  */
-function extractTemplateParts(template: THREE.Object3D): ExtractedMeshPart[] {
+export function extractTemplateParts(template: THREE.Object3D): ExtractedMeshPart[] {
   const parts: ExtractedMeshPart[] = [];
   template.updateMatrixWorld(true);
   const invRoot = new THREE.Matrix4().copy(template.matrixWorld).invert();

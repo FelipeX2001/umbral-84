@@ -1,12 +1,19 @@
 import { CatModelId } from '../characters';
 import {
+  CapturedSecrets,
+  ChatMessage,
   ClientMessage,
   DifficultyId,
   DoorSyncState,
+  HeartId,
+  isPlayerRole,
   normalizeRoomCode,
+  PlayerRole,
   PlayerSoundKind,
   PlayerStateSample,
   PROTOCOL_VERSION,
+  PublicPuzzleState,
+  PuzzleActionPayload,
   RemotePlayerSnapshot,
   RoomSnapshot,
   ServerErrorCode,
@@ -18,6 +25,18 @@ const SESSION_STORAGE_KEY = 'umbral84_mp_reconnect_session';
 interface StoredReconnectSession {
   code: string;
   reconnectToken: string;
+}
+
+function getDevPreferredRoleFromUrl(): PlayerRole | undefined {
+  try {
+    if (!import.meta.env?.DEV) return undefined;
+    if (typeof window === 'undefined') return undefined;
+    const params = new URLSearchParams(window.location.search);
+    const rol = params.get('rol');
+    return isPlayerRole(rol) ? rol : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function loadStoredSession(): StoredReconnectSession | null {
@@ -60,10 +79,20 @@ function clearStoredSession(): void {
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
 
+export interface MultiplayerVictoryInfo {
+  elapsedSec: number;
+  burnedHearts: HeartId[];
+}
+
 export interface MultiplayerClientState {
   status: ConnectionStatus;
   playerId: string | null;
+  myRole: PlayerRole | null;
   room: RoomSnapshot | null;
+  puzzleState: PublicPuzzleState | null;
+  capturedSecrets: CapturedSecrets | null;
+  chatMessages: ChatMessage[];
+  victory: MultiplayerVictoryInfo | null;
   savedSessionCode: string | null;
   pingMs: number | null;
   errorCode: ServerErrorCode | 'SERVER_UNAVAILABLE' | null;
@@ -77,6 +106,7 @@ export interface MultiplayerEventHandlers {
     room: RoomSnapshot;
     spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
     doors: DoorSyncState[];
+    puzzleState?: PublicPuzzleState;
     serverTime: number;
   }) => void;
   onMatchStarted?: (payload: {
@@ -85,6 +115,7 @@ export interface MultiplayerEventHandlers {
     doors: DoorSyncState[];
     hidingSpots: Record<string, string>;
     playersState: Record<string, RemotePlayerSnapshot>;
+    puzzleState?: PublicPuzzleState;
     remainingSec: number;
     serverTime: number;
   }) => void;
@@ -94,13 +125,29 @@ export interface MultiplayerEventHandlers {
     doors: DoorSyncState[];
     hidingSpots: Record<string, string>;
     playersState: Record<string, RemotePlayerSnapshot>;
+    puzzleState?: PublicPuzzleState;
     serverTime: number;
   }) => void;
   onWorldSnapshot?: (payload: {
     serverTime: number;
     remainingSec: number;
     players: Record<string, RemotePlayerSnapshot>;
+    heartBurnProgress?: Record<HeartId, number>;
   }) => void;
+  onPuzzleState?: (puzzleState: PublicPuzzleState, actorId?: string, event?: string) => void;
+  onCapturedSecrets?: (secrets: CapturedSecrets) => void;
+  onHeartBurned?: (payload: {
+    heartId: HeartId;
+    burnedCount: number;
+    heartsRequired: number;
+    mainBarrierDown: boolean;
+  }) => void;
+  onMatchVictory?: (payload: {
+    elapsedSec: number;
+    burnedHearts: HeartId[];
+    puzzleState: PublicPuzzleState;
+  }) => void;
+  onChatMessage?: (message: ChatMessage) => void;
   onDoorUpdated?: (door: DoorSyncState, actorId: string) => void;
   onHidingUpdated?: (spotId: string, occupiedBy: string | null) => void;
   onPosCorrection?: (x: number, y: number, z: number, reason: string) => void;
@@ -125,8 +172,6 @@ export function mapErrorMessage(code: ServerErrorCode | 'SERVER_UNAVAILABLE', fa
   switch (code) {
     case 'ROOM_FULL':
       return 'La sala está llena (máximo 5 jugadores).';
-    case 'FIFTH_CAT_SOON':
-      return 'Pronto habrá un quinto gato.';
     case 'ROOM_NOT_FOUND':
       return 'No existe ninguna sala con ese código.';
     case 'CAT_TAKEN':
@@ -145,10 +190,20 @@ export function mapErrorMessage(code: ServerErrorCode | 'SERVER_UNAVAILABLE', fa
       return 'Alguien está en el umbral de la puerta.';
     case 'DOOR_TOO_FAR':
       return 'Acércate más a la puerta.';
+    case 'DOOR_LOCKED':
+      return fallback || 'Puerta cerrada con llave.';
     case 'HIDING_OCCUPIED':
       return 'Ese escondite ya está ocupado.';
     case 'HIDING_TOO_FAR':
       return 'Acércate más para esconderte ahí.';
+    case 'ACTION_TOO_FAR':
+      return fallback || 'Acércate más para interactuar.';
+    case 'ACTION_INVALID':
+      return fallback || 'No puedes hacer esa acción ahora.';
+    case 'WRONG_ROLE':
+      return fallback || 'Tu rol no permite esta acción.';
+    case 'CHAT_OUT_OF_RANGE':
+      return fallback || 'Acércate a un poste telefónico o usa el walkie para escribir.';
     case 'RATE_LIMITED':
       return 'Demasiados envíos seguidos.';
     case 'CREATE_ROOM_COOLDOWN':
@@ -168,6 +223,10 @@ export class MultiplayerClient {
   private playerId: string | null = null;
   private reconnectToken: string | null = null;
   private room: RoomSnapshot | null = null;
+  private puzzleState: PublicPuzzleState | null = null;
+  private capturedSecrets: CapturedSecrets | null = null;
+  private chatMessages: ChatMessage[] = [];
+  private victory: MultiplayerVictoryInfo | null = null;
   private storedSession: StoredReconnectSession | null = loadStoredSession();
   private attemptingSavedResume = false;
   private pingMs: number | null = null;
@@ -226,11 +285,22 @@ export class MultiplayerClient {
     return `${protocol}//${window.location.host}/ws`;
   }
 
+  private resolveMyRole(): PlayerRole | null {
+    if (!this.room || !this.playerId) return null;
+    const me = this.room.players.find((p) => p.id === this.playerId);
+    return me?.role ?? null;
+  }
+
   public getState(): MultiplayerClientState {
     return {
       status: this.status,
       playerId: this.playerId,
+      myRole: this.resolveMyRole(),
       room: this.room,
+      puzzleState: this.puzzleState,
+      capturedSecrets: this.capturedSecrets,
+      chatMessages: this.chatMessages,
+      victory: this.victory,
       savedSessionCode: this.room ? null : (this.storedSession?.code ?? null),
       pingMs: this.pingMs,
       errorCode: this.errorCode,
@@ -323,7 +393,6 @@ export class MultiplayerClient {
         this.errorMessage = null;
       }
 
-      // If we were already inside a room, immediately re-authenticate with our reconnectToken
       if (this.room && this.reconnectToken) {
         this.sendRaw({
           type: 'reconnect_room',
@@ -333,7 +402,6 @@ export class MultiplayerClient {
         });
       }
 
-      // Flush queued messages (create_room / join_room)
       const queued = this.pendingOpenMessages.splice(0);
       for (const m of queued) {
         this.sendRaw(m);
@@ -456,6 +524,12 @@ export class MultiplayerClient {
         this.playerId = msg.playerId;
         this.reconnectToken = msg.reconnectToken;
         this.room = msg.room;
+        this.puzzleState = msg.puzzleState ?? null;
+        this.capturedSecrets = msg.capturedSecrets ?? null;
+        this.chatMessages = msg.chatHistory ? [...msg.chatHistory] : [];
+        this.victory = msg.puzzleState?.matchVictory
+          ? { elapsedSec: 0, burnedHearts: [...msg.puzzleState.burnedHearts] }
+          : null;
         this.attemptingSavedResume = false;
         this.storedSession = { code: msg.room.code, reconnectToken: msg.reconnectToken };
         saveStoredSession(msg.room.code, msg.reconnectToken);
@@ -478,6 +552,7 @@ export class MultiplayerClient {
               room: msg.room,
               spawns,
               doors: msg.doors,
+              puzzleState: msg.puzzleState,
               serverTime: msg.serverTime,
             });
           }
@@ -489,6 +564,7 @@ export class MultiplayerClient {
               doors: msg.doors,
               hidingSpots: msg.hidingSpots ?? {},
               playersState: msg.playersState,
+              puzzleState: msg.puzzleState,
               serverTime: msg.serverTime,
             });
           }
@@ -497,13 +573,24 @@ export class MultiplayerClient {
       }
 
       case 'room_state': {
+        const wasPlaying = this.room?.phase === 'playing';
         this.room = msg.room;
+        if (msg.room.phase === 'lobby' && wasPlaying) {
+          this.puzzleState = null;
+          this.capturedSecrets = null;
+          this.chatMessages = [];
+          this.victory = null;
+        }
         this.emitState();
         return;
       }
 
       case 'match_loading': {
         this.room = msg.room;
+        this.puzzleState = msg.puzzleState ?? null;
+        this.capturedSecrets = msg.capturedSecrets ?? null;
+        this.chatMessages = msg.chatHistory ? [...msg.chatHistory] : [];
+        this.victory = null;
         this.errorCode = null;
         this.errorMessage = null;
         this.noticeMessage = null;
@@ -515,6 +602,7 @@ export class MultiplayerClient {
             room: msg.room,
             spawns: msg.spawns,
             doors: msg.doors,
+            puzzleState: msg.puzzleState,
             serverTime: msg.serverTime,
           });
         }
@@ -523,6 +611,9 @@ export class MultiplayerClient {
 
       case 'match_started': {
         this.room = msg.room;
+        if (msg.puzzleState) this.puzzleState = msg.puzzleState;
+        if (msg.capturedSecrets !== undefined) this.capturedSecrets = msg.capturedSecrets;
+        if (msg.chatHistory) this.chatMessages = [...msg.chatHistory];
         this.errorCode = null;
         this.errorMessage = null;
         this.noticeMessage = null;
@@ -536,6 +627,7 @@ export class MultiplayerClient {
             doors: msg.doors,
             hidingSpots: msg.hidingSpots ?? {},
             playersState: msg.playersState,
+            puzzleState: msg.puzzleState,
             remainingSec: msg.remainingSec,
             serverTime: msg.serverTime,
           });
@@ -547,12 +639,75 @@ export class MultiplayerClient {
         if (this.room) {
           this.room = { ...this.room, remainingSec: msg.remainingSec };
         }
+        if (this.puzzleState && msg.heartBurnProgress) {
+          this.puzzleState = {
+            ...this.puzzleState,
+            heartBurnProgress: msg.heartBurnProgress,
+          };
+        }
         for (const ev of this.eventListeners) {
           ev.onWorldSnapshot?.({
             serverTime: msg.serverTime,
             remainingSec: msg.remainingSec,
             players: msg.players,
+            heartBurnProgress: msg.heartBurnProgress,
           });
+        }
+        return;
+      }
+
+      case 'puzzle_state': {
+        this.puzzleState = msg.puzzleState;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onPuzzleState?.(msg.puzzleState, msg.actorId, msg.event);
+        }
+        return;
+      }
+
+      case 'captured_secrets': {
+        this.capturedSecrets = msg.secrets;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onCapturedSecrets?.(msg.secrets);
+        }
+        return;
+      }
+
+      case 'heart_burned': {
+        for (const ev of this.eventListeners) {
+          ev.onHeartBurned?.({
+            heartId: msg.heartId,
+            burnedCount: msg.burnedCount,
+            heartsRequired: msg.heartsRequired,
+            mainBarrierDown: msg.mainBarrierDown,
+          });
+        }
+        return;
+      }
+
+      case 'match_victory': {
+        this.puzzleState = msg.puzzleState;
+        this.victory = {
+          elapsedSec: msg.elapsedSec,
+          burnedHearts: [...msg.burnedHearts],
+        };
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onMatchVictory?.({
+            elapsedSec: msg.elapsedSec,
+            burnedHearts: msg.burnedHearts,
+            puzzleState: msg.puzzleState,
+          });
+        }
+        return;
+      }
+
+      case 'chat_message': {
+        this.chatMessages = [...this.chatMessages.slice(-59), msg.message];
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onChatMessage?.(msg.message);
         }
         return;
       }
@@ -596,6 +751,10 @@ export class MultiplayerClient {
 
       case 'time_up': {
         this.room = msg.room;
+        this.puzzleState = null;
+        this.capturedSecrets = null;
+        this.chatMessages = [];
+        this.victory = null;
         this.noticeMessage = 'Se acabó el tiempo de la partida. De vuelta a la sala.';
         this.emitState();
         for (const ev of this.eventListeners) {
@@ -614,6 +773,10 @@ export class MultiplayerClient {
           this.room = null;
           this.playerId = null;
           this.reconnectToken = null;
+          this.puzzleState = null;
+          this.capturedSecrets = null;
+          this.chatMessages = [];
+          this.victory = null;
           this.storedSession = null;
           this.attemptingSavedResume = false;
           clearStoredSession();
@@ -634,13 +797,19 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.puzzleState = null;
+    this.capturedSecrets = null;
+    this.chatMessages = [];
+    this.victory = null;
     this.pendingOpenMessages.length = 0;
+    const preferredRole = getDevPreferredRoleFromUrl();
     this.sendOrQueue({
       type: 'create_room',
       version: PROTOCOL_VERSION,
       name,
       catId,
       difficulty,
+      ...(preferredRole ? { preferredRole } : {}),
     });
   }
 
@@ -649,13 +818,19 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.puzzleState = null;
+    this.capturedSecrets = null;
+    this.chatMessages = [];
+    this.victory = null;
     this.pendingOpenMessages.length = 0;
+    const preferredRole = getDevPreferredRoleFromUrl();
     this.sendOrQueue({
       type: 'join_room',
       version: PROTOCOL_VERSION,
       code: code.trim().toUpperCase(),
       name,
       catId,
+      ...(preferredRole ? { preferredRole } : {}),
     });
   }
 
@@ -693,6 +868,10 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.puzzleState = null;
+    this.capturedSecrets = null;
+    this.chatMessages = [];
+    this.victory = null;
     this.storedSession = null;
     this.attemptingSavedResume = false;
     clearStoredSession();
@@ -721,6 +900,11 @@ export class MultiplayerClient {
   public startMatch(): void {
     this.clearError();
     this.sendRaw({ type: 'start_match' });
+  }
+
+  public returnToLobby(): void {
+    this.clearError();
+    this.sendRaw({ type: 'return_to_lobby' });
   }
 
   public sendMapLoaded(): void {
@@ -766,6 +950,20 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'exit_hiding' });
   }
 
+  public sendPuzzleAction(payload: PuzzleActionPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'puzzle_action', payload });
+  }
+
+  public sendChat(text: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'send_chat', text });
+  }
+
   public sendPlayerSound(kind: PlayerSoundKind, opts?: { mood?: 'calm' | 'warn'; on?: boolean }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
       return;
@@ -798,6 +996,10 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.puzzleState = null;
+    this.capturedSecrets = null;
+    this.chatMessages = [];
+    this.victory = null;
     this.pingMs = null;
     this.status = 'idle';
     this.emitState();

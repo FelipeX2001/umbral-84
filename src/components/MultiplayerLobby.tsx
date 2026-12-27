@@ -554,7 +554,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 <span className="font-medium text-slate-300">Elige tu gato</span>
                 <span className="text-slate-400">Cada jugador usa uno distinto</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {CAT_ROSTER.map((cat) => {
                   const isMine = myPlayer?.catId === cat.id;
                   const takenBy = takenCatsByOther.get(cat.id);
@@ -594,11 +594,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 <span className="font-medium text-slate-300">
                   Jugadores ({room.players.length}/{room.maxPlayers})
                 </span>
-                {room.availableCatsCount < room.maxPlayers && (
-                  <span className="text-[11px] text-slate-400">
-                    {room.availableCatsCount} gatos activos · pronto habrá un 5.º gato
-                  </span>
-                )}
               </div>
 
               <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">

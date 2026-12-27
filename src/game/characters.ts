@@ -1,4 +1,9 @@
-export type CatModelId = 'gato_naranja' | 'gato_gris' | 'gato_blanco' | 'gato_crema';
+export type CatModelId =
+  | 'gato_naranja'
+  | 'gato_gris'
+  | 'gato_blanco'
+  | 'gato_crema'
+  | 'gato_atigrado';
 
 export interface CatProfile {
   id: CatModelId;
@@ -9,7 +14,7 @@ export interface CatProfile {
 
 /**
  * Single source of truth for playable cat characters.
- * All 4 cats share identical gameplay statistics.
+ * All 5 cats share identical gameplay statistics.
  */
 export const CAT_ROSTER: readonly CatProfile[] = [
   {
@@ -35,6 +40,12 @@ export const CAT_ROSTER: readonly CatProfile[] = [
     name: 'Canela',
     accentHex: '#2dd4bf',
     tagline: 'Nadie conoce mejor esa piscina.',
+  },
+  {
+    id: 'gato_atigrado',
+    name: 'Trueno',
+    accentHex: '#f2b81f',
+    tagline: 'Siempre encuentra otro camino.',
   },
 ] as const;
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ExtractedMeshPart,
+  extractTemplateParts,
   findAllNodesByOriginalName,
   findNodeByOriginalName,
   LoadedForestAssets,
@@ -9,19 +10,33 @@ import {
 import {
   ARROYO,
   arroyoZ,
+  CORAZONES,
   crearColisiones,
   distanciaSendero,
   enAgua,
+  EstadoLago,
   generarVegetacion,
   HUECO_PISCINA,
   INICIO,
   LAGO,
+  LLAVE,
   MAPA,
   OBJETOS,
   PORTAL,
   puntoDe,
   terreno,
+  WALKIE,
 } from '../assets/forest3d/forestLayout';
+import { agujas, giroCristal } from '../assets/forest3d/forestPuzzles';
+import {
+  ClockId,
+  HeartId,
+  PieceId,
+  PublicPuzzleState,
+  Signo,
+  TramoLuz,
+  ValveId,
+} from '../../shared/protocol';
 
 type ObjetoMapa = (typeof OBJETOS)[number];
 import {
@@ -91,6 +106,61 @@ export interface LampAnchor {
   distance: number;
   flickerKind: 'none' | 'fire' | 'tv' | 'crystal';
   phase: number;
+  enabled: boolean;
+  ownerId?: string;
+  luzName?: string;
+}
+
+interface HeartVisualEntry {
+  id: HeartId;
+  instance: THREE.Object3D;
+  center: THREE.Vector3;
+  lampAnchor: LampAnchor | null;
+  emissiveMaterials: THREE.MeshStandardMaterial[];
+  basePos: THREE.Vector3;
+  burned: boolean;
+  burnProgress: number;
+}
+
+interface ValveVisualEntry {
+  id: ValveId;
+  instance: THREE.Object3D;
+  ruedaNode: THREE.Object3D | null;
+  ruedaArt: Articulacion | null;
+  signos: Record<Signo, THREE.Object3D | null>;
+  currentAngle: number;
+  targetAngle: number;
+  recoilVelocity: number;
+}
+
+interface ClockVisualEntry {
+  id: ClockId;
+  instance: THREE.Object3D;
+  horario: THREE.Object3D | null;
+  minutero: THREE.Object3D | null;
+  pendulo: THREE.Object3D | null;
+  currentHorario: number;
+  targetHorario: number;
+  currentMinutero: number;
+  targetMinutero: number;
+}
+
+interface CrystalVisualEntry {
+  index: 0 | 1 | 2;
+  id: string;
+  instance: THREE.Object3D;
+  node: THREE.Object3D | null;
+  currentY: number;
+  targetY: number;
+}
+
+interface SapEmberParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+  isEmber: boolean;
 }
 
 interface OccluderEntry {
@@ -127,8 +197,26 @@ const MAX_POOLED_LIGHTS = 4;
 
 const NATURAL_SET = new Set<string>(NATURALES);
 const LOD_TREE_SET = new Set<string>(CON_VERSION_LEJOS);
-const INSTANCED_OBJECT_PROPS = new Set<PropName>(['risco', 'zarza']);
+const INSTANCED_OBJECT_PROPS = new Set<PropName>(['risco', 'zarza', 'farol_camino']);
 const PLANT_PROPS = new Set<PropName>(['arbusto', 'helecho', 'pasto_alto', 'hongos', 'zarza']);
+const INTERIOR_PROPS = new Set<PropName>([
+  'casa_piscina',
+  'cabana',
+  'caseta_radio',
+  'cueva',
+  'mina',
+  'guardabosques',
+  'aserradero',
+]);
+const DISTANCE_CULLED_LANDMARKS = new Set<PropName>([
+  'cabana',
+  'caseta_radio',
+  'cueva',
+  'mina',
+  'guardabosques',
+  'aserradero',
+]);
+const MINE_MAX_DRAW_DIST = 70;
 
 function distPointToAABB2D(
   px: number,
@@ -174,6 +262,16 @@ function getLampStyle(luzName: string): {
       return { color: 0xf43f5e, intensity: 4.8, distance: 14, emissiveIntensity: 2.1, flickerKind: 'crystal' };
     case 'luz_hongos':
       return { color: 0x34d399, intensity: 3.4, distance: 11, emissiveIntensity: 1.9, flickerKind: 'crystal' };
+    case 'luz_consola':
+    case 'luz_torre':
+      return { color: 0x4ade80, intensity: 5.5, distance: 16, emissiveIntensity: 2.4, flickerKind: 'tv' };
+    case 'luz_valvula':
+      return { color: 0xf59e0b, intensity: 3.6, distance: 10, emissiveIntensity: 1.9, flickerKind: 'none' };
+    case 'luz_lampara':
+      return { color: 0xfef08a, intensity: 7.5, distance: 20, emissiveIntensity: 2.8, flickerKind: 'none' };
+    case 'luz_cristal':
+    case 'luz_receptor':
+      return { color: 0x38bdf8, intensity: 4.5, distance: 13, emissiveIntensity: 2.3, flickerKind: 'crystal' };
     default:
       return { color: 0xffd29d, intensity: 4.5, distance: 14, emissiveIntensity: 2.0, flickerKind: 'none' };
   }
@@ -230,11 +328,13 @@ export class Level2OtherSideScene {
   public readonly portalPosition = new THREE.Vector3(PORTAL.x, PORTAL.y, PORTAL.z);
 
   public readonly vegetation: ReturnType<typeof generarVegetacion>;
+  public readonly lago: EstadoLago = { bajo: false };
   public readonly collision: WorldCollision;
   public readonly world: WorldAdapter;
 
   public readonly doors: DoorController[] = [];
   public readonly hidingSpots: HidingSpotController[] = [];
+  public readonly phonePosts: Array<{ id: string; pos: THREE.Vector3 }> = [];
   public ladder: LadderController | null = null;
   public isLoaded = false;
 
@@ -242,6 +342,7 @@ export class Level2OtherSideScene {
   private quality: QualityLevel = 'medium';
   private maxHardwareAnisotropy = 8;
   private shadowsAllowed = true;
+  private multiplayerPuzzleMode = false;
 
   private terrainChunks: TerrainChunkEntry[] = [];
   private instancedBlocks: InstancedBlock[] = [];
@@ -249,11 +350,83 @@ export class Level2OtherSideScene {
   private lampAnchors: LampAnchor[] = [];
   private pooledLights: THREE.PointLight[] = [];
   private waterMat: THREE.MeshStandardMaterial | null = null;
+  private lakeMesh: THREE.Mesh | null = null;
+  private lakeCurrentY: number = LAGO.nivel;
+  private lakeTargetY: number = LAGO.nivel;
   private nightSkyDome: THREE.Mesh | null = null;
   private nightSkyUniforms: { uTime: { value: number } } | null = null;
   private indoorZones: THREE.Box3[] = [];
+  private distanceCulledLandmarks: Array<{
+    node: THREE.Object3D;
+    x: number;
+    z: number;
+    isMine: boolean;
+  }> = [];
+  private ambientSpinNodes: THREE.Object3D[] = [];
   private ownGeometries: THREE.BufferGeometry[] = [];
   private ownMaterials: THREE.Material[] = [];
+
+  // Cooperative puzzle & heart visual controllers
+  private readonly objectPosMap = new Map<string, THREE.Vector3>();
+  private mainBarrierNode: THREE.Object3D | null = null;
+  private mainBarrierBaseY = 0;
+  private mainBarrierOffset = -2.8;
+  private mainBarrierTargetOffset = -2.8;
+
+  private clockBarrierNode: THREE.Object3D | null = null;
+  private clockBarrierBaseY = 0;
+  private clockBarrierOffset = 0;
+  private clockBarrierTargetOffset = 0;
+
+  private compuertaHojaNode: THREE.Object3D | null = null;
+  private compuertaHojaBaseY = 0;
+  private compuertaOffset = 0;
+  private compuertaTargetOffset = 0;
+
+  private radioPalancaNode: THREE.Object3D | null = null;
+  private radioPalancaArt: Articulacion | null = null;
+  private radioPalancaCurrent = 0;
+  private radioPalancaTarget = 0;
+  private radioPuestaNodes: Record<PieceId, THREE.Object3D | null> = {
+    plato: null,
+    varilla: null,
+    bobina: null,
+  };
+  private radioLightMats: THREE.MeshStandardMaterial[] = [];
+  private radioLightAnchors: LampAnchor[] = [];
+
+  private valveEntries = new Map<ValveId, ValveVisualEntry>();
+  private lastValveErrorNonce = 0;
+  private clockEntries = new Map<ClockId, ClockVisualEntry>();
+  private crystalEntries: CrystalVisualEntry[] = [];
+
+  private mineLampMats: THREE.MeshStandardMaterial[] = [];
+  private mineLampAnchors: LampAnchor[] = [];
+  private minePetals: Array<{ node: THREE.Object3D; baseY: number }> = [];
+  private minePetalsOffset = 0;
+  private minePetalsTargetOffset = 0;
+  private mineBeamSlots: Array<{ core: THREE.Mesh; halo: THREE.Mesh }> = [];
+  private mineBeamGroup = new THREE.Group();
+
+  private heartEntries = new Map<HeartId, HeartVisualEntry>();
+  private portalRuneAnchors: LampAnchor[] = [];
+  private portalBeaconMesh: THREE.Mesh | null = null;
+  private portalActive = false;
+
+  // World pickup visuals (shown only in multiplayer puzzle mode)
+  private keyPickupNode: THREE.Object3D | null = null;
+  private walkiePickupNode: THREE.Object3D | null = null;
+  private piecePickupNodes: Record<PieceId, THREE.Object3D | null> = {
+    plato: null,
+    varilla: null,
+    bobina: null,
+  };
+  private pickupBaseY = new Map<THREE.Object3D, number>();
+
+  // Pre-allocated sap & ember particle pool for burning hearts
+  private sapEmberPool: SapEmberParticle[] = [];
+  private sapEmberCursor = 0;
+  private burnSizzleEmitAccum = 0;
 
   private readonly _raycaster = new THREE.Raycaster();
   private readonly _rayDir = new THREE.Vector3();
@@ -266,8 +439,23 @@ export class Level2OtherSideScene {
 
   constructor() {
     this.vegetation = generarVegetacion();
-    this.collision = crearColisiones(this.vegetation);
-    this.world = new CollisionWorldAdapter(this.collision, enAgua);
+    this.collision = crearColisiones(this.vegetation, this.lago);
+    this.world = new CollisionWorldAdapter(this.collision, (x, z, pies) => {
+      if (this.lago.bajo) {
+        const dx = (x - LAGO.x) / LAGO.rx;
+        const dz = (z - LAGO.z) / LAGO.rz;
+        if (dx * dx + dz * dz <= 1.15) {
+          return pies < LAGO.nivelBajo - 0.05;
+        }
+      }
+      return enAgua(x, z, pies);
+    });
+    for (const obj of OBJETOS) {
+      this.objectPosMap.set(obj.id, new THREE.Vector3(obj.x, obj.y, obj.z));
+      if (obj.prop === 'telefono_poste') {
+        this.phonePosts.push({ id: obj.id, pos: new THREE.Vector3(obj.x, obj.y, obj.z) });
+      }
+    }
     this.group.visible = false;
   }
 
@@ -283,13 +471,26 @@ export class Level2OtherSideScene {
       return;
     }
 
-    // Load only the non-natural props actually referenced in OBJETOS (skips unused casa_ruina etc.)
+    // Load all non-natural props referenced in OBJETOS + pickup/piece props used in multiplayer puzzles
     const requiredNonNaturalProps: PropName[] = [];
     const seen = new Set<PropName>();
     for (const obj of OBJETOS) {
       if (!NATURAL_SET.has(obj.prop) && !seen.has(obj.prop)) {
         seen.add(obj.prop);
         requiredNonNaturalProps.push(obj.prop);
+      }
+    }
+    const extraPickupProps: PropName[] = [
+      'llave',
+      'walkie',
+      'pieza_plato',
+      'pieza_varilla',
+      'pieza_bobina',
+    ];
+    for (const prop of extraPickupProps) {
+      if (!seen.has(prop)) {
+        seen.add(prop);
+        requiredNonNaturalProps.push(prop);
       }
     }
 
@@ -307,17 +508,15 @@ export class Level2OtherSideScene {
 
     onProgress?.({ progress: 0.94, label: 'Colocando casa y lugares...' });
     this.buildPlacedObjects(this.assets);
+    this.buildPuzzlePickupsAndFx(this.assets);
 
     onProgress?.({ progress: 0.97, label: 'Instanciando bosque y rocas...' });
     this.buildInstancedBlocks(this.assets);
 
     this.initPooledLights();
 
-    // Exploration test mode setup:
-    // 1) Back door of the house starts open (collision + visual rest pose)
-    this.collision.cerrarPuerta('casa', 'puerta_atras', false);
-    // 2) Portal barrier disabled & visually lowered 2.8 m so the portal can be reached
-    this.collision.activar('barrera', false);
+    // Default to solo exploration test mode (multiplayer overrides via applyPuzzleState)
+    this.setExplorationMode();
 
     this.isLoaded = true;
     onProgress?.({ progress: 1, label: 'Mapa listo' });
@@ -530,6 +729,9 @@ export class Level2OtherSideScene {
     lakeMesh.position.set(LAGO.x, LAGO.nivel, LAGO.z);
     lakeMesh.receiveShadow = true;
     lakeMesh.userData.sharedGeometry = true;
+    this.lakeMesh = lakeMesh;
+    this.lakeCurrentY = LAGO.nivel;
+    this.lakeTargetY = LAGO.nivel;
     this.group.add(lakeMesh);
 
     // 2. Stream ribbon following arroyoZ(x) from ARROYO.x0 to ARROYO.x1 at ARROYO.nivel
@@ -781,19 +983,114 @@ export class Level2OtherSideScene {
 
       const info = PROP_INFO[obj.prop];
 
-      // 1. Barrier test mode: lower node 'barrera' by 2.8 m
+      // 1. Root barriers (barrera & barrera_relojes) + dam gate (compuerta) + puzzle controllers
       if (obj.id === 'barrera') {
         const barreraNode = findNodeByOriginalName(instance, 'barrera');
         if (barreraNode) {
-          barreraNode.position.y -= 2.8;
-          barreraNode.updateMatrixWorld(true);
+          this.mainBarrierNode = barreraNode;
+          this.mainBarrierBaseY = barreraNode.position.y;
         }
+      } else if (obj.id === 'barrera_relojes') {
+        const barreraNode = findNodeByOriginalName(instance, 'barrera');
+        if (barreraNode) {
+          this.clockBarrierNode = barreraNode;
+          this.clockBarrierBaseY = barreraNode.position.y;
+        }
+      } else if (obj.id === 'compuerta') {
+        const hojaNode = findNodeByOriginalName(instance, 'hoja');
+        if (hojaNode) {
+          this.compuertaHojaNode = hojaNode;
+          this.compuertaHojaBaseY = hojaNode.position.y;
+        }
+      } else if (obj.id === 'torre_radio') {
+        this.radioPalancaNode = findNodeByOriginalName(instance, 'palanca');
+        this.radioPalancaArt = info?.articulaciones?.find((a) => a.nodo === 'palanca') ?? null;
+        this.radioPuestaNodes = {
+          plato: findNodeByOriginalName(instance, 'puesta_plato'),
+          varilla: findNodeByOriginalName(instance, 'puesta_varilla'),
+          bobina: findNodeByOriginalName(instance, 'puesta_bobina'),
+        };
+      } else if (obj.id === 'valvula_1' || obj.id === 'valvula_2' || obj.id === 'valvula_3') {
+        this.valveEntries.set(obj.id, {
+          id: obj.id,
+          instance,
+          ruedaNode: findNodeByOriginalName(instance, 'rueda'),
+          ruedaArt: info?.articulaciones?.find((a) => a.nodo === 'rueda') ?? null,
+          signos: {
+            pez: findNodeByOriginalName(instance, 'signo_pez'),
+            luna: findNodeByOriginalName(instance, 'signo_luna'),
+            hoja: findNodeByOriginalName(instance, 'signo_hoja'),
+          },
+          currentAngle: 0,
+          targetAngle: 0,
+          recoilVelocity: 0,
+        });
+      } else if (obj.id === 'reloj_claro' || obj.id === 'reloj_guardabosques' || obj.id === 'reloj_cabana') {
+        this.clockEntries.set(obj.id, {
+          id: obj.id,
+          instance,
+          horario: findNodeByOriginalName(instance, 'horario'),
+          minutero: findNodeByOriginalName(instance, 'minutero'),
+          pendulo: findNodeByOriginalName(instance, 'pendulo'),
+          currentHorario: 0,
+          targetHorario: 0,
+          currentMinutero: 0,
+          targetMinutero: 0,
+        });
+      } else if (obj.id === 'cristal_1' || obj.id === 'cristal_2' || obj.id === 'cristal_3') {
+        const idx = obj.id === 'cristal_1' ? 0 : obj.id === 'cristal_2' ? 1 : 2;
+        this.crystalEntries.push({
+          index: idx,
+          id: obj.id,
+          instance,
+          node: findNodeByOriginalName(instance, 'cristal'),
+          currentY: 0,
+          targetY: 0,
+        });
+      } else if (obj.id === 'receptor') {
+        for (let pIdx = 1; pIdx <= 6; pIdx++) {
+          const petalo = findNodeByOriginalName(instance, `petalo_${pIdx}`);
+          if (petalo) {
+            this.minePetals.push({ node: petalo, baseY: petalo.position.y });
+          }
+        }
+      } else if (obj.id === 'corazon_lago' || obj.id === 'corazon_cabana' || obj.id === 'corazon_mina') {
+        const heartMats: THREE.MeshStandardMaterial[] = [];
+        instance.traverse((c) => {
+          if (!(c instanceof THREE.Mesh) || !c.material) return;
+          if (Array.isArray(c.material)) {
+            c.material = c.material.map((m) => {
+              const cloned = m.clone();
+              this.ownMaterials.push(cloned);
+              if (cloned instanceof THREE.MeshStandardMaterial) heartMats.push(cloned);
+              return cloned;
+            });
+          } else {
+            const cloned = c.material.clone();
+            this.ownMaterials.push(cloned);
+            if (cloned instanceof THREE.MeshStandardMaterial) heartMats.push(cloned);
+            c.material = cloned;
+          }
+        });
+        this.heartEntries.set(obj.id, {
+          id: obj.id,
+          instance,
+          center: new THREE.Vector3(obj.x, obj.y + 0.95, obj.z),
+          lampAnchor: null,
+          emissiveMaterials: heartMats,
+          basePos: new THREE.Vector3(obj.x, obj.y, obj.z),
+          burned: false,
+          burnProgress: 0,
+        });
       }
 
-      // 2. Doors with bloqueo (house/cabin doors) AND furniture doors (puerta_ropero, puerta_armario)
+      // 2. Doors with bloqueo (house/cabin/guardabosques doors) AND furniture doors (puerta_ropero, puerta_armario, puerta_gabinete)
       if (info?.articulaciones) {
         for (const art of info.articulaciones) {
-          const isFurniture = art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario';
+          const isFurniture =
+            art.nodo === 'puerta_ropero' ||
+            art.nodo === 'puerta_armario' ||
+            art.nodo === 'puerta_gabinete';
           if (!art.bloqueo && !isFurniture) continue;
           const doorNode = findNodeByOriginalName(instance, art.nodo);
           if (!doorNode) continue;
@@ -940,25 +1237,31 @@ export class Level2OtherSideScene {
         }
       }
 
-      // 4. Indoor camera pull-in zones (house, cabin, radio shack, cave)
-      if (
-        obj.prop === 'casa_piscina' ||
-        obj.prop === 'cabana' ||
-        obj.prop === 'caseta_radio' ||
-        obj.prop === 'cueva'
-      ) {
+      // 4. Indoor camera pull-in zones (house, cabin, radio shack, cave, mine, ranger post, sawmill)
+      if (INTERIOR_PROPS.has(obj.prop)) {
         const b = new THREE.Box3().setFromObject(instance);
         b.expandByScalar(-0.2);
         this.indoorZones.push(b);
       }
 
+      // 4b. Distance culling for large landmarks (mine strictly < 70 m; cabin/cave/ranger/sawmill follow draw distance)
+      if (DISTANCE_CULLED_LANDMARKS.has(obj.prop)) {
+        this.distanceCulledLandmarks.push({
+          node: instance,
+          x: obj.x,
+          z: obj.z,
+          isMine: obj.prop === 'mina',
+        });
+      }
+
+      // 4c. Sawmill ambient spinning saw blade
+      if (obj.prop === 'aserradero') {
+        const discoNode = findNodeByOriginalName(instance, 'disco');
+        if (discoNode) this.ambientSpinNodes.push(discoNode);
+      }
+
       // 5. Roof / 2nd-floor dynamic occluders (only hidden when actually blocking 3P view)
-      if (
-        obj.prop === 'casa_piscina' ||
-        obj.prop === 'cabana' ||
-        obj.prop === 'caseta_radio' ||
-        obj.prop === 'cueva'
-      ) {
+      if (INTERIOR_PROPS.has(obj.prop)) {
         for (const kind of ['techo', 'segundo_piso'] as const) {
           const nodes = findAllNodesByOriginalName(instance, kind);
           for (const node of nodes) {
@@ -981,12 +1284,31 @@ export class Level2OtherSideScene {
 
       // 6. Lamps listed in PROP_INFO[prop].luces (emissive glow + anchors for 4 pooled PointLights)
       if (info?.luces && info.luces.length > 0) {
+        const isToggleableLamp =
+          obj.id === 'torre_radio' || obj.id === 'lampara_mina';
         for (const luzName of info.luces) {
           const lampNodes = findAllNodesByOriginalName(instance, luzName);
           const style = getLampStyle(luzName);
           for (const lampNode of lampNodes) {
             lampNode.traverse((c) => {
               if (!(c instanceof THREE.Mesh)) return;
+              if (isToggleableLamp && c.material) {
+                const cloneLampMat = (m: THREE.Material): THREE.Material => {
+                  const cloned = m.clone();
+                  this.ownMaterials.push(cloned);
+                  if (cloned instanceof THREE.MeshStandardMaterial) {
+                    if (cloned.emissive.getHex() === 0x000000) cloned.emissive.setHex(style.color);
+                    cloned.emissiveIntensity = Math.max(cloned.emissiveIntensity, style.emissiveIntensity);
+                    if (obj.id === 'torre_radio') this.radioLightMats.push(cloned);
+                    if (obj.id === 'lampara_mina') this.mineLampMats.push(cloned);
+                  }
+                  return cloned;
+                };
+                c.material = Array.isArray(c.material)
+                  ? c.material.map(cloneLampMat)
+                  : cloneLampMat(c.material);
+                return;
+              }
               const mats = Array.isArray(c.material) ? c.material : c.material ? [c.material] : [];
               for (const m of mats) {
                 if (m instanceof THREE.MeshStandardMaterial && !boostedEmissiveMats.has(m)) {
@@ -1004,20 +1326,686 @@ export class Level2OtherSideScene {
               ? lampNode.getWorldPosition(new THREE.Vector3())
               : box.getCenter(new THREE.Vector3());
 
-            this.lampAnchors.push({
+            const anchor: LampAnchor = {
               position: pos,
               color: style.color,
               intensity: style.intensity,
               distance: style.distance,
               flickerKind: style.flickerKind,
               phase: pos.x * 0.73 + pos.z * 0.41,
-            });
+              enabled: true,
+              ownerId: obj.id,
+              luzName,
+            };
+            this.lampAnchors.push(anchor);
+            if (obj.id === 'torre_radio') this.radioLightAnchors.push(anchor);
+            if (obj.id === 'lampara_mina') this.mineLampAnchors.push(anchor);
+            if (obj.id === 'ruina_portal') this.portalRuneAnchors.push(anchor);
+            if (obj.id === 'corazon_lago' || obj.id === 'corazon_cabana' || obj.id === 'corazon_mina') {
+              const he = this.heartEntries.get(obj.id);
+              if (he) he.lampAnchor = anchor;
+            }
           }
         }
       }
     }
 
     this.group.add(propsGroup);
+  }
+
+  private buildPuzzlePickupsAndFx(assets: LoadedForestAssets): void {
+    const createPickupVisual = (prop: PropName, scale = 1.15): THREE.Object3D | null => {
+      const tpl = assets.propTemplates.get(prop);
+      if (!tpl) return null;
+      const clone = tpl.clone(true);
+      clone.scale.setScalar(scale);
+      clone.visible = false;
+      clone.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          c.castShadow = false;
+          c.receiveShadow = true;
+          c.userData.sharedGeometry = true;
+        }
+      });
+      this.group.add(clone);
+      return clone;
+    };
+
+    this.keyPickupNode = createPickupVisual('llave', 1.35);
+    if (this.keyPickupNode) {
+      this.keyPickupNode.position.set(LLAVE.x, LLAVE.y + 0.08, LLAVE.z);
+      this.pickupBaseY.set(this.keyPickupNode, LLAVE.y + 0.08);
+    }
+
+    this.walkiePickupNode = createPickupVisual('walkie', 1.25);
+    if (this.walkiePickupNode) {
+      this.walkiePickupNode.position.set(WALKIE.x, WALKIE.y + 0.12, WALKIE.z);
+      this.pickupBaseY.set(this.walkiePickupNode, WALKIE.y + 0.12);
+    }
+
+    const piecePropMap: Record<PieceId, PropName> = {
+      plato: 'pieza_plato',
+      varilla: 'pieza_varilla',
+      bobina: 'pieza_bobina',
+    };
+    (['plato', 'varilla', 'bobina'] as const).forEach((pid) => {
+      this.piecePickupNodes[pid] = createPickupVisual(piecePropMap[pid], 1.15);
+    });
+
+    // Pre-allocate 6 reusable mine laser beam segments (core + soft outer halo)
+    const beamUnitGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+    beamUnitGeo.rotateX(Math.PI / 2);
+    this.ownGeometries.push(beamUnitGeo);
+
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f7ff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.ownMaterials.push(coreMat, haloMat);
+
+    this.mineBeamGroup.name = 'mine_light_beams';
+    for (let i = 0; i < 6; i++) {
+      const core = new THREE.Mesh(beamUnitGeo, coreMat);
+      const halo = new THREE.Mesh(beamUnitGeo, haloMat);
+      core.visible = false;
+      halo.visible = false;
+      core.renderOrder = 5;
+      halo.renderOrder = 4;
+      core.userData.sharedGeometry = true;
+      halo.userData.sharedGeometry = true;
+      this.mineBeamGroup.add(core);
+      this.mineBeamGroup.add(halo);
+      this.mineBeamSlots.push({ core, halo });
+    }
+    this.group.add(this.mineBeamGroup);
+
+    // Subtle activated portal vertical energy veil at PORTAL (only visible when main barrier lowers)
+    const portalGeo = new THREE.CylinderGeometry(1.45, 1.45, 3.6, 20, 1, true);
+    this.ownGeometries.push(portalGeo);
+    const portalMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.26,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.ownMaterials.push(portalMat);
+    const portalMesh = new THREE.Mesh(portalGeo, portalMat);
+    portalMesh.position.set(PORTAL.x, PORTAL.y + 1.8, PORTAL.z);
+    portalMesh.visible = false;
+    portalMesh.renderOrder = 4;
+    portalMesh.userData.sharedGeometry = true;
+    this.portalBeaconMesh = portalMesh;
+    this.group.add(portalMesh);
+
+    // Pre-allocated sap & ember burst particle pool (zero allocation during burn)
+    const particleGeo = new THREE.IcosahedronGeometry(0.08, 0);
+    this.ownGeometries.push(particleGeo);
+    const emberMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b29,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sapMat = new THREE.MeshBasicMaterial({
+      color: 0x5c1126,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.ownMaterials.push(emberMat, sapMat);
+
+    for (let i = 0; i < 42; i++) {
+      const isEmber = i % 3 !== 0;
+      const mesh = new THREE.Mesh(particleGeo, isEmber ? emberMat : sapMat);
+      mesh.visible = false;
+      mesh.userData.sharedGeometry = true;
+      this.group.add(mesh);
+      this.sapEmberPool.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1,
+        baseScale: isEmber ? 0.75 : 1.15,
+        isEmber,
+      });
+    }
+  }
+
+  public getPieceTemplate(pieceId: PieceId): THREE.Group | null {
+    if (!this.assets) return null;
+    const propMap: Record<PieceId, PropName> = {
+      plato: 'pieza_plato',
+      varilla: 'pieza_varilla',
+      bobina: 'pieza_bobina',
+    };
+    return this.assets.propTemplates.get(propMap[pieceId]) ?? null;
+  }
+
+  public getObjectWorldPos(id: string): THREE.Vector3 | null {
+    return this.objectPosMap.get(id) ?? null;
+  }
+
+  public isNearPhonePost(pos: THREE.Vector3, maxHoriz = 3.0): boolean {
+    for (let i = 0; i < this.phonePosts.length; i++) {
+      const pp = this.phonePosts[i].pos;
+      if (Math.hypot(pos.x - pp.x, pos.z - pp.z) < maxHoriz && Math.abs(pos.y - pp.y) <= 2.2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public spawnHeartBurnBurst(heartId: HeartId): void {
+    const entry = this.heartEntries.get(heartId);
+    if (!entry) return;
+    for (let i = 0; i < 26; i++) {
+      const p = this.sapEmberPool[this.sapEmberCursor];
+      this.sapEmberCursor = (this.sapEmberCursor + 1) % this.sapEmberPool.length;
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 1.2 + Math.random() * 2.8;
+      p.mesh.position.set(
+        entry.center.x + (Math.random() - 0.5) * 0.6,
+        entry.center.y + (Math.random() - 0.5) * 0.6,
+        entry.center.z + (Math.random() - 0.5) * 0.6,
+      );
+      p.vel.set(
+        Math.cos(angle) * spd,
+        p.isEmber ? 1.8 + Math.random() * 2.6 : 1.0 + Math.random() * 1.8,
+        Math.sin(angle) * spd,
+      );
+      p.maxLife = p.isEmber ? 0.75 + Math.random() * 0.55 : 0.65 + Math.random() * 0.45;
+      p.life = p.maxLife;
+      p.mesh.scale.setScalar(p.baseScale);
+      p.mesh.visible = true;
+    }
+  }
+
+  /**
+   * Restores solo exploration test mode: back door open, main barrier down, lake full,
+   * multiplayer pickups hidden.
+   */
+  public setExplorationMode(): void {
+    this.multiplayerPuzzleMode = false;
+    this.lago.bajo = false;
+    this.lakeCurrentY = LAGO.nivel;
+    this.lakeTargetY = LAGO.nivel;
+    if (this.lakeMesh) this.lakeMesh.position.y = LAGO.nivel;
+
+    this.collision.cerrarPuerta('casa', 'puerta_atras', false);
+    this.collision.activar('barrera', false);
+    this.collision.activar('barrera_relojes', false);
+    this.collision.activar('corazon_mina', false);
+    this.collision.activar('corazon_lago', true);
+    this.collision.activar('corazon_cabana', true);
+
+    this.mainBarrierOffset = -2.8;
+    this.mainBarrierTargetOffset = -2.8;
+    if (this.mainBarrierNode) this.mainBarrierNode.position.y = this.mainBarrierBaseY - 2.8;
+
+    this.clockBarrierOffset = -2.8;
+    this.clockBarrierTargetOffset = -2.8;
+    if (this.clockBarrierNode) this.clockBarrierNode.position.y = this.clockBarrierBaseY - 2.8;
+
+    this.compuertaOffset = 0;
+    this.compuertaTargetOffset = 0;
+    if (this.compuertaHojaNode) this.compuertaHojaNode.position.y = this.compuertaHojaBaseY;
+
+    this.portalActive = false;
+    if (this.portalBeaconMesh) this.portalBeaconMesh.visible = false;
+
+    if (this.keyPickupNode) this.keyPickupNode.visible = false;
+    if (this.walkiePickupNode) this.walkiePickupNode.visible = false;
+    (['plato', 'varilla', 'bobina'] as const).forEach((pid) => {
+      if (this.piecePickupNodes[pid]) this.piecePickupNodes[pid]!.visible = false;
+      if (this.radioPuestaNodes[pid]) this.radioPuestaNodes[pid]!.visible = true;
+    });
+    this.setMineLightBeams([]);
+    this.setToggleableLight(this.radioLightMats, this.radioLightAnchors, true, 2.4);
+    this.setToggleableLight(this.mineLampMats, this.mineLampAnchors, true, 2.8);
+
+    for (const he of this.heartEntries.values()) {
+      he.burned = false;
+      he.burnProgress = 0;
+      he.instance.visible = he.id !== 'corazon_mina';
+      if (he.lampAnchor) he.lampAnchor.enabled = he.id !== 'corazon_mina';
+    }
+  }
+
+  private setToggleableLight(
+    mats: THREE.MeshStandardMaterial[],
+    anchors: LampAnchor[],
+    on: boolean,
+    onEmissive: number,
+  ): void {
+    for (let i = 0; i < mats.length; i++) {
+      mats[i].emissiveIntensity = on ? onEmissive : 0.0;
+    }
+    for (let i = 0; i < anchors.length; i++) {
+      anchors[i].enabled = on;
+    }
+  }
+
+  private setMineLightBeams(tramos: TramoLuz[]): void {
+    const up = new THREE.Vector3();
+    const start = new THREE.Vector3();
+    const end = new THREE.Vector3();
+    const mid = new THREE.Vector3();
+
+    for (let i = 0; i < this.mineBeamSlots.length; i++) {
+      const slot = this.mineBeamSlots[i];
+      const seg = tramos[i];
+      if (!seg) {
+        slot.core.visible = false;
+        slot.halo.visible = false;
+        continue;
+      }
+      start.set(seg.x0, seg.y0, seg.z0);
+      end.set(seg.x1, seg.y1, seg.z1);
+      const len = start.distanceTo(end);
+      if (len < 0.05) {
+        slot.core.visible = false;
+        slot.halo.visible = false;
+        continue;
+      }
+      mid.addVectors(start, end).multiplyScalar(0.5);
+      up.subVectors(end, start).normalize();
+
+      slot.core.position.copy(mid);
+      slot.core.lookAt(end);
+      slot.core.scale.set(0.032, 0.032, len);
+      slot.core.visible = true;
+
+      slot.halo.position.copy(mid);
+      slot.halo.lookAt(end);
+      slot.halo.scale.set(0.11, 0.11, len);
+      slot.halo.visible = true;
+    }
+  }
+
+  /**
+   * Synchronizes all 4 puzzles, key, walkie, hearts, barriers, lake level, and collisions
+   * from the authoritative server PublicPuzzleState.
+   */
+  public applyPuzzleState(state: PublicPuzzleState, snap = false): void {
+    this.multiplayerPuzzleMode = true;
+
+    // 1. Key & walkie pickups
+    if (this.keyPickupNode) {
+      this.keyPickupNode.visible = !state.keyCollected;
+    }
+    if (this.walkiePickupNode) {
+      const showWalkie = state.walkieHolderId === null;
+      this.walkiePickupNode.visible = showWalkie;
+      if (showWalkie) {
+        this.walkiePickupNode.position.set(
+          state.walkiePos.x,
+          state.walkiePos.y + 0.12,
+          state.walkiePos.z,
+        );
+        this.pickupBaseY.set(this.walkiePickupNode, state.walkiePos.y + 0.12);
+      }
+    }
+
+    // 2. Puzzle 1 (Radio tower & antenna pieces)
+    (['plato', 'varilla', 'bobina'] as const).forEach((pid) => {
+      const pState = state.pieces[pid];
+      const groundNode = this.piecePickupNodes[pid];
+      if (groundNode) {
+        const onGround = !pState.placed && pState.holderId === null;
+        groundNode.visible = onGround;
+        if (onGround) {
+          groundNode.position.set(pState.x, pState.y + 0.14, pState.z);
+          this.pickupBaseY.set(groundNode, pState.y + 0.14);
+        }
+      }
+      const puestaNode = this.radioPuestaNodes[pid];
+      if (puestaNode) {
+        puestaNode.visible = pState.placed;
+      }
+    });
+
+    this.radioPalancaTarget = state.radioPowered ? 70 : 0;
+    if (snap) {
+      this.radioPalancaCurrent = this.radioPalancaTarget;
+      if (this.radioPalancaNode && this.radioPalancaArt) {
+        moverArticulacion(this.radioPalancaNode, this.radioPalancaArt, this.radioPalancaCurrent);
+      }
+    }
+    this.setToggleableLight(this.radioLightMats, this.radioLightAnchors, state.radioPowered, 2.5);
+
+    // 3. Puzzle 2 (Valves, dam gate, lake level)
+    const valveErrorHappened = !snap && state.valveErrorNonce > this.lastValveErrorNonce;
+    this.lastValveErrorNonce = state.valveErrorNonce;
+
+    (['valvula_1', 'valvula_2', 'valvula_3'] as const).forEach((vid) => {
+      const entry = this.valveEntries.get(vid);
+      if (!entry) return;
+      const assignedSign = state.valveSigns[vid];
+      (['pez', 'luna', 'hoja'] as const).forEach((s) => {
+        const sNode = entry.signos[s];
+        if (sNode) sNode.visible = s === assignedSign;
+      });
+      const isTurned = state.lakeDrained || state.turnedValves.includes(assignedSign);
+      entry.targetAngle = isTurned ? 180 : 0;
+      if (valveErrorHappened) {
+        // Trigger recoil spin visual
+        entry.currentAngle = Math.max(entry.currentAngle, 160);
+        entry.recoilVelocity = -540;
+      } else if (snap) {
+        entry.currentAngle = entry.targetAngle;
+        entry.recoilVelocity = 0;
+        if (entry.ruedaNode && entry.ruedaArt) {
+          moverArticulacion(entry.ruedaNode, entry.ruedaArt, entry.currentAngle);
+        }
+      }
+    });
+
+    this.lago.bajo = state.lakeDrained;
+    this.lakeTargetY = state.lakeDrained ? LAGO.nivelBajo : LAGO.nivel;
+    this.compuertaTargetOffset = state.lakeDrained ? 1.5 : 0;
+    if (snap) {
+      this.lakeCurrentY = this.lakeTargetY;
+      if (this.lakeMesh) this.lakeMesh.position.y = this.lakeCurrentY;
+      this.compuertaOffset = this.compuertaTargetOffset;
+      if (this.compuertaHojaNode) {
+        this.compuertaHojaNode.position.y = this.compuertaHojaBaseY + this.compuertaOffset;
+      }
+    }
+
+    // 4. Puzzle 3 (Clocks & barrera_relojes)
+    (['reloj_claro', 'reloj_guardabosques', 'reloj_cabana'] as const).forEach((cid) => {
+      const entry = this.clockEntries.get(cid);
+      if (!entry) return;
+      const hands = agujas(state.clocks[cid]);
+      entry.targetHorario = hands.horario;
+      entry.targetMinutero = hands.minutero;
+      if (snap) {
+        entry.currentHorario = hands.horario;
+        entry.currentMinutero = hands.minutero;
+        if (entry.horario) entry.horario.rotation.z = hands.horario;
+        if (entry.minutero) entry.minutero.rotation.z = hands.minutero;
+      }
+    });
+    this.collision.activar('barrera_relojes', !state.clocksSolved);
+    this.clockBarrierTargetOffset = state.clocksSolved ? -2.8 : 0;
+    if (snap) {
+      this.clockBarrierOffset = this.clockBarrierTargetOffset;
+      if (this.clockBarrierNode) {
+        this.clockBarrierNode.position.y = this.clockBarrierBaseY + this.clockBarrierOffset;
+      }
+    }
+
+    // 5. Puzzle 4 (Mine lamp, crystals, light beams, receptor petals)
+    this.setToggleableLight(this.mineLampMats, this.mineLampAnchors, state.mineLampOn, 2.9);
+    for (const c of this.crystalEntries) {
+      const step = state.crystalSteps[c.index] ?? 0;
+      c.targetY = giroCristal(step);
+      if (snap) {
+        c.currentY = c.targetY;
+        if (c.node) c.node.rotation.y = c.currentY;
+      }
+    }
+    this.setMineLightBeams(state.mineLampOn ? state.lightBeams : []);
+    this.minePetalsTargetOffset = state.mineSolved ? -1.1 : 0;
+    if (snap) {
+      this.minePetalsOffset = this.minePetalsTargetOffset;
+      for (const p of this.minePetals) {
+        p.node.position.y = p.baseY + this.minePetalsOffset;
+      }
+    }
+
+    // 6. Hearts, main barrier, and portal activation
+    for (const heartId of CORAZONES as readonly HeartId[]) {
+      const he = this.heartEntries.get(heartId);
+      if (!he) continue;
+      const isBurned = state.burnedHearts.includes(heartId);
+      const justBurned = !snap && isBurned && !he.burned;
+      he.burned = isBurned;
+      he.burnProgress = state.heartBurnProgress[heartId] ?? (isBurned ? 1 : 0);
+
+      const unlocked = heartId !== 'corazon_mina' || state.mineSolved;
+      const visible = unlocked && !isBurned;
+      he.instance.visible = visible;
+      if (he.lampAnchor) he.lampAnchor.enabled = visible;
+      this.collision.activar(heartId, visible);
+
+      if (justBurned) {
+        this.spawnHeartBurnBurst(heartId);
+      }
+    }
+
+    this.collision.activar('barrera', !state.mainBarrierDown);
+    this.mainBarrierTargetOffset = state.mainBarrierDown ? -2.8 : 0;
+    if (snap) {
+      this.mainBarrierOffset = this.mainBarrierTargetOffset;
+      if (this.mainBarrierNode) {
+        this.mainBarrierNode.position.y = this.mainBarrierBaseY + this.mainBarrierOffset;
+      }
+    }
+
+    this.portalActive = state.mainBarrierDown;
+    if (this.portalBeaconMesh) {
+      this.portalBeaconMesh.visible = this.portalActive;
+    }
+    for (const pa of this.portalRuneAnchors) {
+      pa.intensity = this.portalActive ? 14.0 : 5.5;
+    }
+  }
+
+  public updateHeartBurnProgress(progress: Record<HeartId, number>): void {
+    if (!this.multiplayerPuzzleMode) return;
+    for (const heartId of CORAZONES as readonly HeartId[]) {
+      const he = this.heartEntries.get(heartId);
+      if (!he || he.burned) continue;
+      he.burnProgress = progress[heartId] ?? 0;
+    }
+  }
+
+  private updatePuzzleAnimations(dt: number, elapsed: number, reducedMotion: boolean): void {
+    // 1. Main barrier (2.8 m over 4 s -> 0.7 m/s)
+    if (this.mainBarrierNode && Math.abs(this.mainBarrierTargetOffset - this.mainBarrierOffset) > 0.002) {
+      const step = (2.8 / 4.0) * dt;
+      const diff = this.mainBarrierTargetOffset - this.mainBarrierOffset;
+      this.mainBarrierOffset += Math.sign(diff) * Math.min(Math.abs(diff), step);
+      this.mainBarrierNode.position.y = this.mainBarrierBaseY + this.mainBarrierOffset;
+    }
+
+    // 2. Clock barrier (2.8 m over 3.5 s -> 0.8 m/s)
+    if (this.clockBarrierNode && Math.abs(this.clockBarrierTargetOffset - this.clockBarrierOffset) > 0.002) {
+      const step = (2.8 / 3.5) * dt;
+      const diff = this.clockBarrierTargetOffset - this.clockBarrierOffset;
+      this.clockBarrierOffset += Math.sign(diff) * Math.min(Math.abs(diff), step);
+      this.clockBarrierNode.position.y = this.clockBarrierBaseY + this.clockBarrierOffset;
+    }
+
+    // 3. Compuerta gate hoja (+1.5 m over 3.5 s) & lake water level (-0.22 -> -1.3 over 6 s)
+    if (this.compuertaHojaNode && Math.abs(this.compuertaTargetOffset - this.compuertaOffset) > 0.002) {
+      const step = (1.5 / 3.5) * dt;
+      const diff = this.compuertaTargetOffset - this.compuertaOffset;
+      this.compuertaOffset += Math.sign(diff) * Math.min(Math.abs(diff), step);
+      this.compuertaHojaNode.position.y = this.compuertaHojaBaseY + this.compuertaOffset;
+    }
+    if (this.lakeMesh && Math.abs(this.lakeTargetY - this.lakeCurrentY) > 0.002) {
+      const step = (Math.abs(LAGO.nivel - LAGO.nivelBajo) / 6.0) * dt;
+      const diff = this.lakeTargetY - this.lakeCurrentY;
+      this.lakeCurrentY += Math.sign(diff) * Math.min(Math.abs(diff), step);
+      this.lakeMesh.position.y = this.lakeCurrentY;
+    }
+
+    // 4. Radio tower lever (0 -> 70 deg)
+    if (this.radioPalancaNode && this.radioPalancaArt) {
+      const diff = this.radioPalancaTarget - this.radioPalancaCurrent;
+      if (Math.abs(diff) > 0.1) {
+        this.radioPalancaCurrent += diff * Math.min(1, dt * 8);
+        if (Math.abs(this.radioPalancaTarget - this.radioPalancaCurrent) < 0.2) {
+          this.radioPalancaCurrent = this.radioPalancaTarget;
+        }
+        moverArticulacion(this.radioPalancaNode, this.radioPalancaArt, this.radioPalancaCurrent);
+      }
+    }
+
+    // 5. Valves wheel rotation & metallic recoil
+    for (const v of this.valveEntries.values()) {
+      if (!v.ruedaNode || !v.ruedaArt) continue;
+      if (v.recoilVelocity !== 0) {
+        v.currentAngle += v.recoilVelocity * dt;
+        if (v.currentAngle <= 0) {
+          v.currentAngle = 0;
+          v.recoilVelocity = 0;
+        }
+        moverArticulacion(v.ruedaNode, v.ruedaArt, v.currentAngle);
+      } else {
+        const diff = v.targetAngle - v.currentAngle;
+        if (Math.abs(diff) > 0.2) {
+          v.currentAngle += diff * Math.min(1, dt * 7);
+          if (Math.abs(v.targetAngle - v.currentAngle) < 0.5) v.currentAngle = v.targetAngle;
+          moverArticulacion(v.ruedaNode, v.ruedaArt, v.currentAngle);
+        }
+      }
+    }
+
+    // 6. Clocks hands smooth interpolation + pendulum swing
+    for (const c of this.clockEntries.values()) {
+      if (c.horario) {
+        let diff = c.targetHorario - c.currentHorario;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Math.abs(diff) > 0.002) {
+          c.currentHorario += diff * Math.min(1, dt * 12);
+          c.horario.rotation.z = c.currentHorario;
+        }
+      }
+      if (c.minutero) {
+        let diff = c.targetMinutero - c.currentMinutero;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Math.abs(diff) > 0.002) {
+          c.currentMinutero += diff * Math.min(1, dt * 14);
+          c.minutero.rotation.z = c.currentMinutero;
+        }
+      }
+      if (c.pendulo && !reducedMotion) {
+        c.pendulo.rotation.z = Math.sin(elapsed * 2.2) * 0.11;
+      }
+    }
+
+    // 7. Mine crystals rotation & receptor petals (1.1 m over 3 s -> 0.367 m/s)
+    for (const cr of this.crystalEntries) {
+      if (!cr.node) continue;
+      let diff = cr.targetY - cr.currentY;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      if (Math.abs(diff) > 0.002) {
+        cr.currentY += diff * Math.min(1, dt * 10);
+        cr.node.rotation.y = cr.currentY;
+      }
+    }
+    if (this.minePetals.length > 0 && Math.abs(this.minePetalsTargetOffset - this.minePetalsOffset) > 0.002) {
+      const step = (1.1 / 3.0) * dt;
+      const diff = this.minePetalsTargetOffset - this.minePetalsOffset;
+      this.minePetalsOffset += Math.sign(diff) * Math.min(Math.abs(diff), step);
+      for (const p of this.minePetals) {
+        p.node.position.y = p.baseY + this.minePetalsOffset;
+      }
+    }
+
+    // 8. Pickups gentle hover & rotation
+    if (this.multiplayerPuzzleMode && !reducedMotion) {
+      const hover = Math.sin(elapsed * 2.6) * 0.045;
+      const pickups = [
+        this.keyPickupNode,
+        this.walkiePickupNode,
+        this.piecePickupNodes.plato,
+        this.piecePickupNodes.varilla,
+        this.piecePickupNodes.bobina,
+      ];
+      for (let i = 0; i < pickups.length; i++) {
+        const node = pickups[i];
+        if (!node || !node.visible) continue;
+        const baseY = this.pickupBaseY.get(node) ?? node.position.y;
+        node.position.y = baseY + hover;
+        node.rotation.y = elapsed * 1.1 + i * 1.3;
+      }
+    }
+
+    // 9. Portal beacon pulse when active
+    if (this.portalBeaconMesh && this.portalActive && !reducedMotion) {
+      this.portalBeaconMesh.rotation.y = elapsed * 0.85;
+      const mat = this.portalBeaconMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.22 + Math.sin(elapsed * 3.2) * 0.08;
+    }
+
+    // 10. Heart burn jitter, glow ramp & continuous sizzle embers
+    this.burnSizzleEmitAccum += dt;
+    for (const he of this.heartEntries.values()) {
+      if (!he.instance.visible || he.burned) continue;
+      if (he.burnProgress > 0.02) {
+        const p = he.burnProgress;
+        if (!reducedMotion) {
+          const jitter = 0.028 * p;
+          he.instance.position.set(
+            he.basePos.x + Math.sin(elapsed * 52) * jitter,
+            he.basePos.y + Math.cos(elapsed * 44) * jitter * 0.5,
+            he.basePos.z + Math.cos(elapsed * 59) * jitter,
+          );
+        }
+        const scalePulse = 1 + Math.sin(elapsed * 22) * 0.05 * p;
+        he.instance.scale.setScalar(scalePulse);
+        for (const m of he.emissiveMaterials) {
+          m.emissiveIntensity = 1.8 + p * 3.8;
+        }
+        if (this.burnSizzleEmitAccum >= 0.07) {
+          const sp = this.sapEmberPool[this.sapEmberCursor];
+          this.sapEmberCursor = (this.sapEmberCursor + 1) % this.sapEmberPool.length;
+          sp.mesh.position.set(
+            he.center.x + (Math.random() - 0.5) * 0.7,
+            he.center.y + (Math.random() - 0.5) * 0.6,
+            he.center.z + (Math.random() - 0.5) * 0.7,
+          );
+          sp.vel.set((Math.random() - 0.5) * 0.9, 1.3 + Math.random() * 1.6, (Math.random() - 0.5) * 0.9);
+          sp.maxLife = 0.45 + Math.random() * 0.3;
+          sp.life = sp.maxLife;
+          sp.mesh.scale.setScalar(sp.baseScale * (0.65 + p * 0.6));
+          sp.mesh.visible = true;
+        }
+      } else {
+        he.instance.position.copy(he.basePos);
+        he.instance.scale.setScalar(1);
+      }
+    }
+    if (this.burnSizzleEmitAccum >= 0.07) {
+      this.burnSizzleEmitAccum = 0;
+    }
+
+    // 11. Update sap & ember particles
+    for (let i = 0; i < this.sapEmberPool.length; i++) {
+      const p = this.sapEmberPool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= (p.isEmber ? 1.6 : 6.2) * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      const ratio = p.life / p.maxLife;
+      p.mesh.scale.setScalar(Math.max(0.05, p.baseScale * ratio));
+    }
   }
 
   private buildInstancedBlocks(assets: LoadedForestAssets): void {
@@ -1068,9 +2056,58 @@ export class Level2OtherSideScene {
     for (const p of this.vegetation.plantas) {
       addEntry(p.prop, p.x, p.y, p.z, p.yaw, p.escala);
     }
+    // Prepare farol_camino parts & emissive material from propTemplates for InstancedMesh
+    const propInstancedParts = new Map<PropName, ExtractedMeshPart[]>();
+    const farolTemplate = assets.propTemplates.get('farol_camino');
+    let farolLampLocalOffset = new THREE.Vector3(0, 2.75, 0);
+    if (farolTemplate) {
+      const farolStyle = getLampStyle('luz_farol');
+      const farolLampNodes = findAllNodesByOriginalName(farolTemplate, 'luz_farol');
+      for (const ln of farolLampNodes) {
+        ln.traverse((c) => {
+          if (!(c instanceof THREE.Mesh)) return;
+          const mats = Array.isArray(c.material) ? c.material : c.material ? [c.material] : [];
+          for (const m of mats) {
+            if (m instanceof THREE.MeshStandardMaterial) {
+              if (m.emissive.getHex() === 0x000000) m.emissive.setHex(farolStyle.color);
+              m.emissiveIntensity = Math.max(m.emissiveIntensity, farolStyle.emissiveIntensity);
+            }
+          }
+        });
+      }
+      farolTemplate.updateMatrixWorld(true);
+      if (farolLampNodes.length > 0) {
+        const b = new THREE.Box3().setFromObject(farolLampNodes[0]);
+        if (!b.isEmpty()) b.getCenter(farolLampLocalOffset);
+      }
+      propInstancedParts.set('farol_camino', extractTemplateParts(farolTemplate));
+    }
+
+    const farolStyle = getLampStyle('luz_farol');
     for (const obj of OBJETOS) {
       if (INSTANCED_OBJECT_PROPS.has(obj.prop)) {
         addEntry(obj.prop, obj.x, obj.y, obj.z, obj.yaw, 1);
+        if (obj.prop === 'farol_camino') {
+          const c = Math.cos(obj.yaw);
+          const s = Math.sin(obj.yaw);
+          const lx = farolLampLocalOffset.x;
+          const ly = farolLampLocalOffset.y;
+          const lz = farolLampLocalOffset.z;
+          const pos = new THREE.Vector3(
+            obj.x + lx * c + lz * s,
+            obj.y + ly,
+            obj.z - lx * s + lz * c,
+          );
+          this.lampAnchors.push({
+            position: pos,
+            color: farolStyle.color,
+            intensity: farolStyle.intensity,
+            distance: farolStyle.distance,
+            flickerKind: farolStyle.flickerKind,
+            phase: pos.x * 0.73 + pos.z * 0.41,
+            enabled: true,
+          });
+        }
       }
     }
 
@@ -1118,7 +2155,7 @@ export class Level2OtherSideScene {
       };
 
       for (const [prop, items] of blockData.byProp.entries()) {
-        const nearParts = assets.naturalParts.get(prop);
+        const nearParts = assets.naturalParts.get(prop) ?? propInstancedParts.get(prop);
         if (!nearParts || nearParts.length === 0) continue;
 
         const isPlant = PLANT_PROPS.has(prop);
@@ -1388,8 +2425,9 @@ export class Level2OtherSideScene {
       this.nightSkyUniforms.uTime.value = elapsed;
     }
 
-    // 3. Animate doors smoothly
+    // 3. Animate doors & cooperative puzzle mechanisms smoothly
     this.updateDoors(dt);
+    this.updatePuzzleAnimations(dt, elapsed, reducedMotion);
 
     // 4. Distance culling & LOD swaps across 32 m blocks and terrain chunks
     const maxDist = this.getMaxDrawDistance();
@@ -1402,6 +2440,20 @@ export class Level2OtherSideScene {
       const chunk = this.terrainChunks[i];
       const d = distPointToAABB2D(px, pz, chunk.minX, chunk.maxX, chunk.minZ, chunk.maxZ);
       chunk.mesh.visible = d <= terrainMaxDist;
+    }
+
+    // Distance culling for landmarks (mine strictly < 70 m; cabin/cave/ranger/sawmill follow draw distance)
+    const landmarkDist = maxDist + 28;
+    for (let i = 0; i < this.distanceCulledLandmarks.length; i++) {
+      const lm = this.distanceCulledLandmarks[i];
+      const dist = Math.hypot(px - lm.x, pz - lm.z);
+      lm.node.visible = lm.isMine ? dist < MINE_MAX_DRAW_DIST : dist <= landmarkDist;
+    }
+
+    if (!reducedMotion) {
+      for (let i = 0; i < this.ambientSpinNodes.length; i++) {
+        this.ambientSpinNodes[i].rotation.z -= dt * 0.85;
+      }
     }
 
     for (let i = 0; i < this.instancedBlocks.length; i++) {
@@ -1440,6 +2492,7 @@ export class Level2OtherSideScene {
 
       for (let i = 0; i < this.lampAnchors.length; i++) {
         const a = this.lampAnchors[i];
+        if (!a.enabled) continue;
         const dx = a.position.x - px;
         const dy = a.position.y - playerPos.y;
         const dz = a.position.z - pz;
@@ -1505,6 +2558,8 @@ export class Level2OtherSideScene {
     this.pooledLights.length = 0;
     this.doors.length = 0;
     this.hidingSpots.length = 0;
+    this.distanceCulledLandmarks.length = 0;
+    this.ambientSpinNodes.length = 0;
     this.nightSkyDome = null;
     this.nightSkyUniforms = null;
     this.group.clear();

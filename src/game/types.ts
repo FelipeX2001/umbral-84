@@ -116,6 +116,21 @@ export interface MultiplayerHudInfo {
   pingMs: number | null;
   connectionStatus: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
   isHost: boolean;
+  role: 'capturado' | 'rescatador' | null;
+  burnedHearts: number;
+  heartsRequired: number;
+  carriedPieceLabel: string | null;
+  hasWalkie: boolean;
+  hasKey: boolean;
+  nearPhonePost: boolean;
+  canUseChat: boolean;
+  radioPowered: boolean;
+  lakeDrained: boolean;
+  clocksSolved: boolean;
+  mineSolved: boolean;
+  mainBarrierDown: boolean;
+  matchVictory: boolean;
+  activeHeartBurnProgress: number; // 0..1 when any heart is actively burning
 }
 
 export interface GameHudState {

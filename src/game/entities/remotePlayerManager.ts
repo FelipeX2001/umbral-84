@@ -11,7 +11,7 @@ import { RetroSynthAudio } from '../audio/synthAudio';
 import { CatModelId, getCatProfile } from '../characters';
 import { WorldAdapter } from '../levels/worldAdapter';
 import { Postura, QualityLevel } from '../types';
-import { RemotePlayerSnapshot } from '../../shared/protocol';
+import { PieceId, PublicPuzzleState, RemotePlayerSnapshot } from '../../shared/protocol';
 
 const INTERP_DELAY_MS = 120;
 const MAX_BUFFER_SAMPLES = 24;
@@ -64,6 +64,8 @@ interface RemotePlayerActor {
   lastFootstepStride: number;
   connected: boolean;
   lightSlot: number;
+  carriedPieceId: PieceId | null;
+  carriedPieceNode: THREE.Object3D | null;
 }
 
 interface PooledFlashlight {
@@ -285,11 +287,58 @@ export class RemotePlayerManager {
       lastFootstepStride: Math.floor(snap.animPhase / Math.PI),
       connected: snap.connected,
       lightSlot: -1,
+      carriedPieceId: null,
+      carriedPieceNode: null,
     };
 
     setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
     (actor.nameplate.material as THREE.SpriteMaterial).opacity = snap.connected ? 0.94 : 0.55;
     return actor;
+  }
+
+  public syncCarriedPieces(
+    puzzleState: PublicPuzzleState | null,
+    getPieceTemplate: (pieceId: PieceId) => THREE.Group | null,
+  ): void {
+    for (const actor of this.actors.values()) {
+      let desired: PieceId | null = null;
+      if (puzzleState) {
+        for (const pid of ['plato', 'varilla', 'bobina'] as const) {
+          const piece = puzzleState.pieces[pid];
+          if (!piece.placed && piece.holderId === actor.id) {
+            desired = pid;
+            break;
+          }
+        }
+      }
+      if (actor.carriedPieceId === desired) continue;
+
+      if (actor.carriedPieceNode) {
+        actor.carriedPieceNode.parent?.remove(actor.carriedPieceNode);
+        actor.carriedPieceNode = null;
+      }
+      actor.carriedPieceId = desired;
+
+      if (desired) {
+        const tpl = getPieceTemplate(desired);
+        if (tpl) {
+          const clone = tpl.clone(true);
+          clone.scale.setScalar(0.68);
+          clone.position.set(0, 0.22, -0.24);
+          clone.rotation.set(0.25, Math.PI, 0);
+          clone.traverse((c) => {
+            if (c instanceof THREE.Mesh) {
+              c.castShadow = false;
+              c.receiveShadow = true;
+              c.userData.sharedGeometry = true;
+            }
+          });
+          const attachParent = actor.rig.body ?? actor.rig.root;
+          attachParent.add(clone);
+          actor.carriedPieceNode = clone;
+        }
+      }
+    }
   }
 
   private setGhostVisual(actor: RemotePlayerActor, ghost: boolean): void {

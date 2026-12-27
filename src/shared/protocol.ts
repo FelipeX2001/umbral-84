@@ -14,6 +14,7 @@ export const MAX_TOTAL_ROOMS = 100;
 export const CREATE_ROOM_COOLDOWN_MS = 5_000;
 export const SNAPSHOT_HZ = 15;
 export const MAX_CLIENT_PAYLOAD_BYTES = 4096;
+export const MAX_CHAT_LENGTH = 80;
 
 export type DifficultyId = 'normal' | 'hard' | 'nightmare';
 
@@ -31,11 +32,91 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
 };
 
 export type RoomPhase = 'lobby' | 'loading' | 'playing';
+export type PlayerRole = 'capturado' | 'rescatador';
+export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
+export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';
+export type PieceId = 'plato' | 'varilla' | 'bobina';
+export type ClockId = 'reloj_claro' | 'reloj_guardabosques' | 'reloj_cabana';
+export type Signo = 'pez' | 'luna' | 'hoja';
+export interface Hora {
+  hora: number;
+  minuto: 0 | 30;
+}
+export interface TramoLuz {
+  x0: number;
+  y0: number;
+  z0: number;
+  x1: number;
+  y1: number;
+  z1: number;
+}
+
+export interface PublicPieceState {
+  x: number;
+  y: number;
+  z: number;
+  holderId: string | null;
+  placed: boolean;
+}
+
+/**
+ * Public puzzle state synchronized to all players in a room.
+ * NEVER includes secret solutions (ordenValvulas, horaCorrecta, semilla).
+ */
+export interface PublicPuzzleState {
+  difficulty: DifficultyId;
+  heartsRequired: number;
+  burnedHearts: HeartId[];
+  heartBurnProgress: Record<HeartId, number>;
+  keyCollected: boolean;
+  backDoorLocked: boolean;
+  mainBarrierDown: boolean;
+  matchVictory: boolean;
+  walkiePos: { x: number; y: number; z: number };
+  walkieHolderId: string | null;
+  pieces: Record<PieceId, PublicPieceState>;
+  radioPowered: boolean;
+  valveSigns: Record<ValveId, Signo>;
+  turnedValves: Signo[];
+  valveErrorNonce: number;
+  lakeDrained: boolean;
+  clocks: Record<ClockId, Hora>;
+  clocksSolved: boolean;
+  mineLampOn: boolean;
+  crystalSteps: [number, number, number];
+  lightBeams: TramoLuz[];
+  mineSolved: boolean;
+}
+
+/** Sent ONLY to the capturado player, ONLY after radioPowered === true. */
+export interface CapturedSecrets {
+  ordenValvulas: Signo[];
+  horaCorrecta: Record<ClockId, Hora>;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: PlayerRole;
+  text: string;
+  ts: number;
+}
+
+export type PuzzleActionPayload =
+  | { action: 'pickup_key' }
+  | { action: 'pickup_walkie' }
+  | { action: 'pickup_piece'; pieceId: PieceId }
+  | { action: 'place_piece' }
+  | { action: 'pull_radio_lever' }
+  | { action: 'turn_valve'; valveId: ValveId }
+  | { action: 'advance_clock'; clockId: ClockId }
+  | { action: 'rotate_crystal'; crystalIndex: 0 | 1 | 2 }
+  | { action: 'toggle_mine_lamp' };
 
 export type ServerErrorCode =
   | 'ROOM_NOT_FOUND'
   | 'ROOM_FULL'
-  | 'FIFTH_CAT_SOON'
   | 'CAT_TAKEN'
   | 'VERSION_MISMATCH'
   | 'NOT_HOST'
@@ -49,8 +130,13 @@ export type ServerErrorCode =
   | 'RECONNECT_EXPIRED'
   | 'DOOR_BLOCKED'
   | 'DOOR_TOO_FAR'
+  | 'DOOR_LOCKED'
   | 'HIDING_OCCUPIED'
-  | 'HIDING_TOO_FAR';
+  | 'HIDING_TOO_FAR'
+  | 'ACTION_TOO_FAR'
+  | 'ACTION_INVALID'
+  | 'WRONG_ROLE'
+  | 'CHAT_OUT_OF_RANGE';
 
 export interface RoomPlayerInfo {
   id: string;
@@ -61,6 +147,7 @@ export interface RoomPlayerInfo {
   isHost: boolean;
   connected: boolean;
   disconnectedAt: number | null;
+  role?: PlayerRole;
 }
 
 export interface DoorSyncState {
@@ -85,6 +172,8 @@ export interface PlayerStateSample {
   isSprinting: boolean;
   aplastado: number;
   oculto?: boolean;
+  beamOrigin?: [number, number, number];
+  beamDir?: [number, number, number];
 }
 
 export interface RemotePlayerSnapshot extends PlayerStateSample {
@@ -109,8 +198,22 @@ export interface RoomSnapshot {
 export type PlayerSoundKind = 'meow' | 'flashlight';
 
 export type ClientMessage =
-  | { type: 'create_room'; version: number; name: string; catId?: CatModelId; difficulty?: DifficultyId }
-  | { type: 'join_room'; version: number; code: string; name: string; catId?: CatModelId }
+  | {
+      type: 'create_room';
+      version: number;
+      name: string;
+      catId?: CatModelId;
+      difficulty?: DifficultyId;
+      preferredRole?: PlayerRole;
+    }
+  | {
+      type: 'join_room';
+      version: number;
+      code: string;
+      name: string;
+      catId?: CatModelId;
+      preferredRole?: PlayerRole;
+    }
   | { type: 'reconnect_room'; version: number; code: string; reconnectToken: string }
   | { type: 'leave_room' }
   | { type: 'select_cat'; catId: CatModelId }
@@ -118,11 +221,14 @@ export type ClientMessage =
   | { type: 'set_ready'; ready: boolean }
   | { type: 'set_difficulty'; difficulty: DifficultyId }
   | { type: 'start_match' }
+  | { type: 'return_to_lobby' }
   | { type: 'map_loaded' }
   | { type: 'player_state'; seq: number; state: PlayerStateSample }
   | { type: 'toggle_door'; objectId: string; nodeName: string }
   | { type: 'enter_hiding'; spotId: string }
   | { type: 'exit_hiding' }
+  | { type: 'puzzle_action'; payload: PuzzleActionPayload }
+  | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'ping'; t: number };
 
@@ -137,6 +243,9 @@ export type ServerMessage =
       hidingSpots?: Record<string, string>;
       playersState: Record<string, RemotePlayerSnapshot>;
       spawn?: { x: number; y: number; z: number; yaw: number };
+      puzzleState?: PublicPuzzleState;
+      capturedSecrets?: CapturedSecrets | null;
+      chatHistory?: ChatMessage[];
       serverTime: number;
     }
   | { type: 'room_state'; room: RoomSnapshot; serverTime: number }
@@ -145,6 +254,9 @@ export type ServerMessage =
       room: RoomSnapshot;
       spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
       doors: DoorSyncState[];
+      puzzleState?: PublicPuzzleState;
+      capturedSecrets?: CapturedSecrets | null;
+      chatHistory?: ChatMessage[];
       serverTime: number;
     }
   | {
@@ -154,6 +266,9 @@ export type ServerMessage =
       doors: DoorSyncState[];
       hidingSpots?: Record<string, string>;
       playersState: Record<string, RemotePlayerSnapshot>;
+      puzzleState?: PublicPuzzleState;
+      capturedSecrets?: CapturedSecrets | null;
+      chatHistory?: ChatMessage[];
       remainingSec: number;
       serverTime: number;
     }
@@ -162,6 +277,35 @@ export type ServerMessage =
       serverTime: number;
       remainingSec: number;
       players: Record<string, RemotePlayerSnapshot>;
+      heartBurnProgress?: Record<HeartId, number>;
+    }
+  | {
+      type: 'puzzle_state';
+      puzzleState: PublicPuzzleState;
+      actorId?: string;
+      event?: string;
+    }
+  | {
+      type: 'captured_secrets';
+      secrets: CapturedSecrets;
+    }
+  | {
+      type: 'heart_burned';
+      heartId: HeartId;
+      burnedCount: number;
+      heartsRequired: number;
+      mainBarrierDown: boolean;
+    }
+  | {
+      type: 'match_victory';
+      elapsedSec: number;
+      burnedHearts: HeartId[];
+      puzzleState: PublicPuzzleState;
+      serverTime: number;
+    }
+  | {
+      type: 'chat_message';
+      message: ChatMessage;
     }
   | {
       type: 'pos_correction';
@@ -202,6 +346,10 @@ export type ServerMessage =
 const VALID_DIFFICULTIES = new Set<string>(['normal', 'hard', 'nightmare']);
 const VALID_POSTURAS = new Set<string>(['de_pie', 'agachado', 'acostado']);
 const VALID_VIEWS = new Set<string>(['third_person', 'first_person']);
+const VALID_ROLES = new Set<string>(['capturado', 'rescatador']);
+const VALID_PIECES = new Set<string>(['plato', 'varilla', 'bobina']);
+const VALID_VALVES = new Set<string>(['valvula_1', 'valvula_2', 'valvula_3']);
+const VALID_CLOCKS = new Set<string>(['reloj_claro', 'reloj_guardabosques', 'reloj_cabana']);
 
 export function isDifficultyId(value: unknown): value is DifficultyId {
   return typeof value === 'string' && VALID_DIFFICULTIES.has(value);
@@ -215,15 +363,27 @@ export function isCameraViewMode(value: unknown): value is CameraViewMode {
   return typeof value === 'string' && VALID_VIEWS.has(value);
 }
 
+export function isPlayerRole(value: unknown): value is PlayerRole {
+  return typeof value === 'string' && VALID_ROLES.has(value);
+}
+
 export function sanitizePlayerName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Gato';
-  // Strip control characters and collapse whitespace
   const cleaned = raw
     .replace(/[\u0000-\u001F\u007F<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 16);
   return cleaned.length > 0 ? cleaned : 'Gato';
+}
+
+export function sanitizeChatText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_CHAT_LENGTH);
 }
 
 export function normalizeRoomCode(raw: unknown): string | null {
@@ -240,12 +400,51 @@ function isFiniteNum(v: unknown, min: number, max: number): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 }
 
+function parseVec3Tuple(v: unknown, min: number, max: number): [number, number, number] | undefined {
+  if (!Array.isArray(v) || v.length !== 3) return undefined;
+  if (!isFiniteNum(v[0], min, max) || !isFiniteNum(v[1], min, max) || !isFiniteNum(v[2], min, max)) {
+    return undefined;
+  }
+  return [v[0], v[1], v[2]];
+}
+
 function isSafeIdentifier(v: unknown, maxLen = 40): v is string {
   return typeof v === 'string' && v.length >= 1 && v.length <= maxLen && /^[a-zA-Z0-9_-]+$/.test(v);
 }
 
 function isSafeSpotId(v: unknown): v is string {
   return typeof v === 'string' && v.length >= 3 && v.length <= 80 && /^[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/.test(v);
+}
+
+function parsePuzzleActionPayload(raw: unknown): PuzzleActionPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const p = raw as Record<string, unknown>;
+  switch (p.action) {
+    case 'pickup_key':
+      return { action: 'pickup_key' };
+    case 'pickup_walkie':
+      return { action: 'pickup_walkie' };
+    case 'pickup_piece':
+      if (typeof p.pieceId !== 'string' || !VALID_PIECES.has(p.pieceId)) return null;
+      return { action: 'pickup_piece', pieceId: p.pieceId as PieceId };
+    case 'place_piece':
+      return { action: 'place_piece' };
+    case 'pull_radio_lever':
+      return { action: 'pull_radio_lever' };
+    case 'turn_valve':
+      if (typeof p.valveId !== 'string' || !VALID_VALVES.has(p.valveId)) return null;
+      return { action: 'turn_valve', valveId: p.valveId as ValveId };
+    case 'advance_clock':
+      if (typeof p.clockId !== 'string' || !VALID_CLOCKS.has(p.clockId)) return null;
+      return { action: 'advance_clock', clockId: p.clockId as ClockId };
+    case 'rotate_crystal':
+      if (p.crystalIndex !== 0 && p.crystalIndex !== 1 && p.crystalIndex !== 2) return null;
+      return { action: 'rotate_crystal', crystalIndex: p.crystalIndex };
+    case 'toggle_mine_lamp':
+      return { action: 'toggle_mine_lamp' };
+    default:
+      return null;
+  }
 }
 
 export function parseClientMessage(
@@ -277,6 +476,7 @@ export function parseClientMessage(
       const catId = obj.catId !== undefined ? (isCatModelId(obj.catId) ? obj.catId : undefined) : undefined;
       const difficulty =
         obj.difficulty !== undefined && isDifficultyId(obj.difficulty) ? obj.difficulty : undefined;
+      const preferredRole = isPlayerRole(obj.preferredRole) ? obj.preferredRole : undefined;
       return {
         ok: true,
         msg: {
@@ -285,6 +485,7 @@ export function parseClientMessage(
           name: sanitizePlayerName(obj.name),
           catId,
           difficulty,
+          preferredRole,
         },
       };
     }
@@ -298,6 +499,7 @@ export function parseClientMessage(
         return { ok: false, code: 'ROOM_NOT_FOUND', message: 'Código de sala inválido.' };
       }
       const catId = obj.catId !== undefined ? (isCatModelId(obj.catId) ? obj.catId : undefined) : undefined;
+      const preferredRole = isPlayerRole(obj.preferredRole) ? obj.preferredRole : undefined;
       return {
         ok: true,
         msg: {
@@ -306,6 +508,7 @@ export function parseClientMessage(
           code,
           name: sanitizePlayerName(obj.name),
           catId,
+          preferredRole,
         },
       };
     }
@@ -359,6 +562,9 @@ export function parseClientMessage(
     case 'start_match':
       return { ok: true, msg: { type: 'start_match' } };
 
+    case 'return_to_lobby':
+      return { ok: true, msg: { type: 'return_to_lobby' } };
+
     case 'map_loaded':
       return { ok: true, msg: { type: 'map_loaded' } };
 
@@ -384,6 +590,8 @@ export function parseClientMessage(
       ) {
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Campos de estado fuera de rango.' };
       }
+      const beamOrigin = parseVec3Tuple(s.beamOrigin, -5000, 5000);
+      const beamDir = parseVec3Tuple(s.beamDir, -2, 2);
       return {
         ok: true,
         msg: {
@@ -404,6 +612,8 @@ export function parseClientMessage(
             isSprinting: s.isSprinting,
             aplastado: s.aplastado,
             oculto: typeof s.oculto === 'boolean' ? s.oculto : false,
+            ...(beamOrigin ? { beamOrigin } : {}),
+            ...(beamDir ? { beamDir } : {}),
           },
         },
       };
@@ -429,6 +639,22 @@ export function parseClientMessage(
 
     case 'exit_hiding':
       return { ok: true, msg: { type: 'exit_hiding' } };
+
+    case 'puzzle_action': {
+      const payload = parsePuzzleActionPayload(obj.payload);
+      if (!payload) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de puzzle inválida.' };
+      }
+      return { ok: true, msg: { type: 'puzzle_action', payload } };
+    }
+
+    case 'send_chat': {
+      const text = sanitizeChatText(obj.text);
+      if (!text) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Mensaje de chat vacío.' };
+      }
+      return { ok: true, msg: { type: 'send_chat', text } };
+    }
 
     case 'player_sound': {
       if (obj.kind !== 'meow' && obj.kind !== 'flashlight') {
@@ -458,4 +684,8 @@ export function formatClockMMSS(totalSec: number): string {
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatHora(h: Hora): string {
+  return `${String(h.hora).padStart(2, '0')}:${h.minuto === 0 ? '00' : '30'}`;
 }

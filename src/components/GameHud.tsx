@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryCharging,
   ChevronDown,
@@ -6,11 +6,19 @@ import {
   Clock,
   Compass,
   FastForward,
+  Flame,
   Flashlight,
   Gamepad2,
   Heart,
+  KeyRound,
+  LogOut,
+  MessageSquare,
+  Package,
   Pause,
+  Phone,
   Radio,
+  RotateCcw,
+  Send,
   Users,
   Volume2,
   VolumeX,
@@ -18,8 +26,9 @@ import {
   WifiOff,
   Wind,
 } from 'lucide-react';
+import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
-import { formatClockMMSS } from '../shared/protocol';
+import { MAX_CHAT_LENGTH, ChatMessage, formatClockMMSS } from '../shared/protocol';
 
 const POSTURE_LABELS: Record<Postura, string> = {
   de_pie: 'De pie',
@@ -72,6 +81,13 @@ interface GameHudProps {
   onSkipIntro: () => void;
   onAllyDistract: () => void;
   onInteract: () => void;
+  chatMessages?: ChatMessage[];
+  myPlayerId?: string | null;
+  isMultiplayerHost?: boolean;
+  victory?: MultiplayerVictoryInfo | null;
+  onSendChat?: (text: string) => void;
+  onReturnToLobby?: () => void;
+  onLeaveMultiplayerRoom?: () => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -83,8 +99,34 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSkipIntro,
   onAllyDistract,
   onInteract,
+  chatMessages = [],
+  myPlayerId = null,
+  isMultiplayerHost = false,
+  victory = null,
+  onSendChat,
+  onReturnToLobby,
+  onLeaveMultiplayerRoom,
 }) => {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
+  const [chatExpanded, setChatExpanded] = useState(!showTouchControls);
+  const [chatDraft, setChatDraft] = useState('');
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+
+  const canUseChat = Boolean(hud.multiplayer?.canUseChat);
+  const matchVictory = Boolean(hud.multiplayer?.matchVictory || victory);
+
+  useEffect(() => {
+    if (chatExpanded && canUseChat) {
+      chatEndRef.current?.scrollIntoView({ behavior: hud.reducedMotion ? 'auto' : 'smooth' });
+    }
+  }, [chatMessages.length, chatExpanded, canUseChat, hud.reducedMotion]);
+
+  useEffect(() => {
+    if (matchVictory && typeof document !== 'undefined' && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }, [matchVictory]);
 
   // Level 1 Cinematic Intro Overlay
   if (hud.screen === 'cinematic_pool') {
@@ -159,6 +201,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   }
 
   if (hud.screen !== 'playing') return null;
+  if (hud.multiplayer?.role === 'capturado') return null;
 
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
@@ -195,8 +238,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Subtle crosshair center aim dot */}
-      <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+      {/* Subtle crosshair center aim dot + active heart burn progress */}
+      <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
         <div
           className={`w-1.5 h-1.5 rounded-full transition-opacity duration-150 ${
             hud.flashlightFocused
@@ -204,6 +247,27 @@ export const GameHud: React.FC<GameHudProps> = ({
               : 'bg-slate-200/55 opacity-65'
           }`}
         />
+        {hud.multiplayer && hud.multiplayer.activeHeartBurnProgress > 0.02 && (
+          <div className="mt-5 w-44 px-3 py-1.5 rounded-md bg-[#09040a]/90 border border-amber-500/70 shadow-lg">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-amber-200 mb-1">
+              <span className="flex items-center gap-1">
+                <Flame className="w-3.5 h-3.5 text-amber-400" />
+                <span>Quemando corazón</span>
+              </span>
+              <span className="font-mono-tabular">
+                {Math.round(hud.multiplayer.activeHeartBurnProgress * 100)}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-red-500 to-amber-400 origin-left transition-transform duration-75"
+                style={{
+                  transform: `scaleX(${Math.max(0.03, Math.min(1, hud.multiplayer.activeHeartBurnProgress))})`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Slim Top Status Bar (<= 12% mobile height, zero clutter) */}
@@ -344,6 +408,26 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
             </span>
 
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                  ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
+                  : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
+              }`}
+              title="Corazones quemados"
+            >
+              <Flame
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+              />
+              <span>
+                {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+              </span>
+            </span>
+
             <span className="hidden sm:inline-flex items-center gap-1 text-slate-300 whitespace-nowrap">
               <Users className="w-3.5 h-3.5 text-slate-400" />
               <span className="font-mono-tabular">
@@ -424,9 +508,178 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </header>
 
+      {/* Rescuer Objective & Carried Item Strip (Multiplayer only, no minimap, no secrets) */}
+      {hud.multiplayer && !matchVictory && (
+        <div className="fixed top-14 left-3 sm:left-5 z-20 flex flex-col items-start gap-1.5 max-w-[min(420px,88vw)] pointer-events-none">
+          <div className="px-3 py-1.5 rounded-md bg-[#050a14]/86 border border-slate-700/70 text-xs text-slate-200 leading-snug">
+            <span className="text-[10px] uppercase tracking-wider text-sky-400 font-semibold mr-2">
+              Objetivo
+            </span>
+            <span>{hud.objectiveText}</span>
+          </div>
+
+          {(hud.multiplayer.carriedPieceLabel ||
+            hud.multiplayer.hasWalkie ||
+            hud.multiplayer.hasKey) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              {hud.multiplayer.carriedPieceLabel && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-950/90 border border-sky-400/70 text-sky-100">
+                  <Package className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span>Pieza: {hud.multiplayer.carriedPieceLabel}</span>
+                </span>
+              )}
+              {hud.multiplayer.hasWalkie && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-950/90 border border-emerald-400/70 text-emerald-100">
+                  <Radio className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span>Walkie</span>
+                </span>
+              )}
+              {hud.multiplayer.hasKey && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-950/90 border border-amber-400/70 text-amber-100">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Llave de la casa</span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Rescuer Short Text Chat (ONLY visible & usable when holding walkie or < 3 m of a telefono_poste) */}
+      {hud.multiplayer && canUseChat && !matchVictory && (
+        <div
+          data-ui-control="true"
+          className={`pointer-events-auto fixed left-3 sm:left-5 z-20 ${
+            showTouchControls ? 'top-32 w-[min(300px,84vw)]' : 'bottom-24 w-[min(330px,88vw)]'
+          }`}
+        >
+          {!chatExpanded ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof document !== 'undefined' && document.pointerLockElement) {
+                  document.exitPointerLock?.();
+                }
+                setChatExpanded(true);
+              }}
+              className="px-3 py-2 rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-lg transition-colors"
+            >
+              {hud.multiplayer.hasWalkie ? (
+                <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span>
+                {hud.multiplayer.hasWalkie ? 'Chat (Walkie)' : 'Chat (Teléfono)'}
+              </span>
+              {chatMessages.length > 0 && (
+                <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100">
+                  {chatMessages.length}
+                </span>
+              )}
+            </button>
+          ) : (
+            <div className="rounded-lg bg-[#040d0a]/92 border border-emerald-500/50 shadow-xl overflow-hidden flex flex-col">
+              <div className="px-3 py-2 bg-[#061811] border-b border-emerald-500/30 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200 truncate">
+                  {hud.multiplayer.hasWalkie ? (
+                    <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {hud.multiplayer.hasWalkie ? 'Canal Walkie' : 'Teléfono del bosque'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatExpanded(false)}
+                  className="text-[11px] text-emerald-400/80 hover:text-emerald-200 flex items-center gap-0.5 shrink-0"
+                  aria-label="Minimizar chat"
+                >
+                  <MessageSquare className="w-3 h-3" />
+                  <span>Ocultar</span>
+                </button>
+              </div>
+
+              <div className="max-h-36 overflow-y-auto px-3 py-2 space-y-1.5 text-xs">
+                {chatMessages.length === 0 ? (
+                  <p className="text-[11px] text-emerald-500/80">
+                    Habla con el capturado o tu equipo (máx. {MAX_CHAT_LENGTH} car.).
+                  </p>
+                ) : (
+                  chatMessages.slice(-20).map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`leading-snug break-words ${
+                        msg.senderRole === 'capturado'
+                          ? 'text-emerald-200'
+                          : msg.senderId === myPlayerId
+                            ? 'text-sky-200'
+                            : 'text-slate-200'
+                      }`}
+                    >
+                      <span className="font-semibold text-[11px] mr-1.5">
+                        {msg.senderRole === 'capturado' ? '[CAP]' : msg.senderName}:
+                      </span>
+                      <span>{msg.text}</span>
+                    </div>
+                  ))
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleaned = chatDraft.trim().slice(0, MAX_CHAT_LENGTH);
+                  if (!cleaned || !onSendChat) return;
+                  onSendChat(cleaned);
+                  setChatDraft('');
+                }}
+                className="p-2 border-t border-emerald-500/25 bg-[#05140e] flex items-center gap-1.5"
+              >
+                <input
+                  ref={chatInputRef}
+                  type="text"
+                  maxLength={MAX_CHAT_LENGTH}
+                  value={chatDraft}
+                  onFocus={() => {
+                    if (typeof document !== 'undefined' && document.pointerLockElement) {
+                      document.exitPointerLock?.();
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Escape') {
+                      chatInputRef.current?.blur();
+                    }
+                  }}
+                  onChange={(e) => setChatDraft(e.target.value)}
+                  placeholder="Mensaje corto..."
+                  className="flex-1 min-w-0 rounded bg-[#030b08] border border-emerald-500/40 px-2.5 py-1.5 text-xs text-slate-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-400"
+                />
+                <button
+                  type="submit"
+                  disabled={chatDraft.trim().length === 0}
+                  className="h-8 px-2.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold flex items-center justify-center shrink-0 transition-colors"
+                  aria-label="Enviar mensaje"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Exploration Debug Stats Overlay (toggled with P in El Otro Lado only) */}
       {hud.debugStats?.visible && (
-        <div className="fixed top-14 left-3 z-20 px-3 py-2 rounded-md bg-[#050a14]/88 border border-slate-700/70 text-[11px] font-mono-tabular text-slate-200 leading-relaxed pointer-events-none">
+        <div
+          className={`fixed left-3 z-20 px-3 py-2 rounded-md bg-[#050a14]/88 border border-slate-700/70 text-[11px] font-mono-tabular text-slate-200 leading-relaxed pointer-events-none ${
+            hud.multiplayer ? 'top-36' : 'top-14'
+          }`}
+        >
           <div className="text-sky-300 font-semibold">
             FPS {hud.debugStats.fps} · Tri {hud.debugStats.triangles.toLocaleString('es-ES')} · Calls {hud.debugStats.calls}
           </div>
@@ -434,7 +687,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z {hud.debugStats.z.toFixed(2)}
           </div>
           <div className="text-[10px] text-slate-400">
-            1-8 Teletransporte · R Puerta/Escalera · P Ocultar
+            {hud.multiplayer
+              ? 'R Acción/Puerta · P Ocultar'
+              : '1-9 Teletransporte · R Puerta/Escalera · P Ocultar'}
           </div>
         </div>
       )}
@@ -563,7 +818,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-slate-400">
-                        <strong className="text-slate-200">1-8</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
+                        <strong className="text-slate-200">1-9</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
                       </span>
                     </>
                   )}
@@ -592,6 +847,62 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
+      {/* Multiplayer Match Victory Overlay */}
+      {hud.multiplayer && matchVictory && (
+        <div
+          data-ui-control="true"
+          className="pointer-events-auto fixed inset-0 z-40 bg-[#030711]/88 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-emerald-400/60 bg-[#07111f] p-6 text-center space-y-5 shadow-2xl">
+            <div className="text-xs font-semibold tracking-[0.22em] uppercase text-emerald-400">
+              Rescate completado · El Otro Lado
+            </div>
+            <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-50">
+              ¡CRUZARON EL PORTAL!
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Quemaron los corazones de raíz y abrieron la salida antes de que se agotara el tiempo.
+            </p>
+            <div className="grid grid-cols-2 gap-3 text-left">
+              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
+                <div className="text-[11px] text-slate-400">Tiempo empleado</div>
+                <div className="font-mono-tabular text-lg font-bold text-slate-100 mt-0.5">
+                  {formatClockMMSS(victory?.elapsedSec ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
+                <div className="text-[11px] text-slate-400">Corazones quemados</div>
+                <div className="font-mono-tabular text-lg font-bold text-emerald-300 mt-0.5">
+                  {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
+                  {hud.multiplayer.heartsRequired}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              {isMultiplayerHost && onReturnToLobby && (
+                <button
+                  type="button"
+                  onClick={onReturnToLobby}
+                  className="flex-1 py-3 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Volver a la sala</span>
+                </button>
+              )}
+              {onLeaveMultiplayerRoom && (
+                <button
+                  type="button"
+                  onClick={onLeaveMultiplayerRoom}
+                  className="flex-1 py-3 px-4 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Salir al menú</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

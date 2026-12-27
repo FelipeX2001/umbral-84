@@ -1,30 +1,54 @@
 import crypto from 'crypto';
 import { CAT_ROSTER, CatModelId } from '../game/characters';
 import {
+  CORAZONES,
   crearColisiones,
+  EstadoLago,
   generarVegetacion,
   INICIO,
+  LLAVE,
   MAPA,
   OBJETOS,
+  PORTAL,
   puntoDe,
   Vegetacion,
+  WALKIE,
 } from '../game/assets/forest3d/forestLayout';
+import {
+  adelantar,
+  CORAZONES_NECESARIOS,
+  crearPartida,
+  girarValvula,
+  mismaHora,
+  Partida,
+  revisarPuzzles,
+  trazarLuz,
+} from '../game/assets/forest3d/forestPuzzles';
 import { getPropBuffer, PropName } from '../game/assets/forest3d/forestProps';
 import { PROP_INFO } from '../game/assets/forest3d/forestPropInfo';
 import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/worldCollision';
 import {
+  CapturedSecrets,
+  ChatMessage,
   ClientMessage,
+  ClockId,
   CREATE_ROOM_COOLDOWN_MS,
   DIFFICULTY_PRESETS,
   DifficultyId,
   DoorSyncState,
   EMPTY_ROOM_TTL_MS,
+  HeartId,
   LOADING_TIMEOUT_MS,
   MAX_ROOM_PLAYERS,
   MAX_TOTAL_ROOMS,
   MIN_MATCH_PLAYERS,
+  PieceId,
+  PlayerRole,
   PlayerStateSample,
   PROTOCOL_VERSION,
+  PublicPieceState,
+  PublicPuzzleState,
+  PuzzleActionPayload,
   RECONNECT_GRACE_MS,
   RemotePlayerSnapshot,
   ROOM_CODE_ALPHABET,
@@ -35,6 +59,7 @@ import {
   ServerErrorCode,
   ServerMessage,
   SNAPSHOT_HZ,
+  ValveId,
 } from '../shared/protocol';
 
 const PLAYER_COLLISION_RADIUS = 0.36;
@@ -42,6 +67,25 @@ const MAX_HORIZONTAL_SPEED = 9.8; // Generous headroom over ~6.1 m/s sprint to t
 const MAX_VERTICAL_DELTA = 3.2;
 const DOOR_INTERACT_RADIUS = 3.4;
 const DOOR_BLOCK_MARGIN = 0.42;
+const ACTION_MAX_HORIZ_DIST = 2.2;
+const ACTION_MAX_VERT_DIST = 1.5;
+const HIDING_MAX_HORIZ_DIST = 2.6;
+const PHONE_CHAT_RADIUS = 3.0;
+const HEART_BURN_MAX_DIST = 9.0;
+const HEART_BURN_DURATION_SEC = 2.0;
+const HEART_SEVE_STOP_MARGIN = 0.9;
+const HEART_AIM_COS_THRESHOLD = Math.cos((19 * Math.PI) / 180);
+const PORTAL_EXTRACT_RADIUS = 4.0;
+const MAX_CHAT_HISTORY = 60;
+const CHAT_COOLDOWN_MS = 350;
+
+const PIECE_IDS: readonly PieceId[] = ['plato', 'varilla', 'bobina'];
+const CLOCK_IDS: readonly ClockId[] = ['reloj_claro', 'reloj_guardabosques', 'reloj_cabana'];
+const CRYSTAL_IDS = ['cristal_1', 'cristal_2', 'cristal_3'] as const;
+
+function allowDevRoleOverride(): boolean {
+  return process.env.NODE_ENV !== 'production';
+}
 
 export interface ConnectionSink {
   id: string;
@@ -80,11 +124,19 @@ interface LadderLink {
   top: { x: number; y: number; z: number };
 }
 
+interface Vec3Point {
+  x: number;
+  y: number;
+  z: number;
+}
+
 interface ServerPlayer {
   id: string;
   reconnectToken: string;
   name: string;
   catId: CatModelId;
+  preferredRole?: PlayerRole;
+  role?: PlayerRole;
   ready: boolean;
   loaded: boolean;
   joinedAt: number;
@@ -93,6 +145,7 @@ interface ServerPlayer {
   sink: ConnectionSink | null;
   lastSeq: number;
   lastStateServerMs: number;
+  lastChatMs: number;
   hidingSpotId: string | null;
   state: PlayerStateSample;
 }
@@ -110,9 +163,14 @@ interface Room {
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
+  lago: EstadoLago;
   collision: WorldCollision;
   doors: Map<string, DoorRecord>;
   hidingOccupancy: Map<string, string>; // spotId -> playerId
+  partida: Partida | null;
+  puzzle: PublicPuzzleState | null;
+  heartBurnSec: Record<HeartId, number>;
+  chatHistory: ChatMessage[];
 }
 
 function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw: number }): PlayerStateSample {
@@ -134,9 +192,115 @@ function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw:
   };
 }
 
+function createInitialPuzzleState(difficulty: DifficultyId, partida: Partida): PublicPuzzleState {
+  const pieces: Record<PieceId, PublicPieceState> = {
+    plato: {
+      x: partida.piezas.plato.x,
+      y: partida.piezas.plato.y,
+      z: partida.piezas.plato.z,
+      holderId: null,
+      placed: false,
+    },
+    varilla: {
+      x: partida.piezas.varilla.x,
+      y: partida.piezas.varilla.y,
+      z: partida.piezas.varilla.z,
+      holderId: null,
+      placed: false,
+    },
+    bobina: {
+      x: partida.piezas.bobina.x,
+      y: partida.piezas.bobina.y,
+      z: partida.piezas.bobina.z,
+      holderId: null,
+      placed: false,
+    },
+  };
+
+  return {
+    difficulty,
+    heartsRequired: CORAZONES_NECESARIOS[difficulty],
+    burnedHearts: [],
+    heartBurnProgress: {
+      corazon_lago: 0,
+      corazon_cabana: 0,
+      corazon_mina: 0,
+    },
+    keyCollected: false,
+    backDoorLocked: true,
+    mainBarrierDown: false,
+    matchVictory: false,
+    walkiePos: { x: WALKIE.x, y: WALKIE.y, z: WALKIE.z },
+    walkieHolderId: null,
+    pieces,
+    radioPowered: false,
+    valveSigns: {
+      valvula_1: partida.signos.valvula_1,
+      valvula_2: partida.signos.valvula_2,
+      valvula_3: partida.signos.valvula_3,
+    },
+    turnedValves: [],
+    valveErrorNonce: 0,
+    lakeDrained: false,
+    clocks: {
+      reloj_claro: { ...partida.horaDetenida.reloj_claro },
+      reloj_guardabosques: { ...partida.horaDetenida.reloj_guardabosques },
+      reloj_cabana: { ...partida.horaDetenida.reloj_cabana },
+    },
+    clocksSolved: false,
+    mineLampOn: false,
+    crystalSteps: [
+      partida.girosIniciales[0],
+      partida.girosIniciales[1],
+      partida.girosIniciales[2],
+    ],
+    lightBeams: [],
+    mineSolved: false,
+  };
+}
+
+function clonePublicPuzzleState(p: PublicPuzzleState): PublicPuzzleState {
+  return {
+    difficulty: p.difficulty,
+    heartsRequired: p.heartsRequired,
+    burnedHearts: [...p.burnedHearts],
+    heartBurnProgress: { ...p.heartBurnProgress },
+    keyCollected: p.keyCollected,
+    backDoorLocked: p.backDoorLocked,
+    mainBarrierDown: p.mainBarrierDown,
+    matchVictory: p.matchVictory,
+    walkiePos: { ...p.walkiePos },
+    walkieHolderId: p.walkieHolderId,
+    pieces: {
+      plato: { ...p.pieces.plato },
+      varilla: { ...p.pieces.varilla },
+      bobina: { ...p.pieces.bobina },
+    },
+    radioPowered: p.radioPowered,
+    valveSigns: { ...p.valveSigns },
+    turnedValves: [...p.turnedValves],
+    valveErrorNonce: p.valveErrorNonce,
+    lakeDrained: p.lakeDrained,
+    clocks: {
+      reloj_claro: { ...p.clocks.reloj_claro },
+      reloj_guardabosques: { ...p.clocks.reloj_guardabosques },
+      reloj_cabana: { ...p.clocks.reloj_cabana },
+    },
+    clocksSolved: p.clocksSolved,
+    mineLampOn: p.mineLampOn,
+    crystalSteps: [p.crystalSteps[0], p.crystalSteps[1], p.crystalSteps[2]],
+    lightBeams: p.lightBeams.map((t) => ({ ...t })),
+    mineSolved: p.mineSolved,
+  };
+}
+
+function isFurnitureDoorNode(nodeName: string): boolean {
+  return nodeName === 'puerta_ropero' || nodeName === 'puerta_armario' || nodeName === 'puerta_gabinete';
+}
+
 /**
  * Extracts local node translations directly from a GLB binary's JSON chunk without Three.js.
- * Used on the server to locate furniture door hinges (puerta_ropero, puerta_armario) dynamically.
+ * Used on the server to locate furniture door hinges dynamically.
  */
 async function readGlbNodeLocalPositions(prop: PropName): Promise<Map<string, [number, number, number]>> {
   const result = new Map<string, [number, number, number]>();
@@ -194,9 +358,10 @@ function buildDoorRecordsFromLayout(
     const info = PROP_INFO[obj.prop];
     if (!info || !info.articulaciones) continue;
     for (const art of info.articulaciones) {
-      const isFurniture = art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario';
+      const isFurniture = isFurnitureDoorNode(art.nodo);
       if (!art.bloqueo && !isFurniture) continue;
       const key = `${obj.id}:${art.nodo}`;
+      const startsClosed = key === 'casa:puerta_atras';
       if (art.bloqueo) {
         const b = art.bloqueo;
         const corners = [
@@ -226,7 +391,7 @@ function buildDoorRecordsFromLayout(
           objectId: obj.id,
           nodeName: art.nodo,
           isFurniture: false,
-          closed: false,
+          closed: startsClosed,
           centerX: (minX + maxX) * 0.5,
           centerY: (minY + maxY) * 0.5,
           centerZ: (minZ + maxZ) * 0.5,
@@ -238,7 +403,6 @@ function buildDoorRecordsFromLayout(
           maxZ,
         });
       } else {
-        // Furniture door without bloqueo: resolve world hinge position from cached GLB JSON header
         const propNodes = glbNodePosCache.get(obj.prop);
         const localPos = propNodes?.get(art.nodo) ?? [0, 0, 0];
         const worldPos = localAMundo(obj, localPos[0], localPos[1], localPos[2]);
@@ -326,12 +490,52 @@ function extractLadderLinksFromLayout(): LadderLink[] {
   return links;
 }
 
+function extractPhonePosts(): Vec3Point[] {
+  return OBJETOS.filter((o) => o.prop === 'telefono_poste').map((o) => ({
+    x: o.x,
+    y: o.y,
+    z: o.z,
+  }));
+}
+
+function extractHeartCenters(): Record<HeartId, Vec3Point> {
+  const centers: Partial<Record<HeartId, Vec3Point>> = {};
+  for (const id of CORAZONES as readonly HeartId[]) {
+    const obj = OBJETOS.find((o) => o.id === id);
+    if (obj) {
+      centers[id] = { x: obj.x, y: obj.y + 0.95, z: obj.z };
+    }
+  }
+  return centers as Record<HeartId, Vec3Point>;
+}
+
+function getObjectAnchorPoints(objectId: string, collision?: WorldCollision): Vec3Point[] {
+  const obj = OBJETOS.find((o) => o.id === objectId);
+  if (!obj) return [];
+  const points: Vec3Point[] = [];
+  const info = PROP_INFO[obj.prop];
+  if (info?.puntos) {
+    for (const ptName of Object.keys(info.puntos)) {
+      if (ptName.startsWith('usar_') || ptName.startsWith('colocar_')) {
+        points.push(puntoDe(objectId, ptName));
+      }
+    }
+  }
+  const baseY = collision ? collision.pisoEn(obj.x, obj.z, obj.y) : obj.y;
+  // Wall-mounted objects (like reloj_pared) use the floor below them as vertical anchor
+  const anchorY = Math.abs(obj.y - baseY) > 1.0 ? baseY : obj.y;
+  points.push({ x: obj.x, y: anchorY, z: obj.z });
+  return points;
+}
+
 export class RoomManager {
   private readonly rooms = new Map<string, Room>();
   private readonly connectionToMembership = new Map<string, { roomCode: string; playerId: string }>();
   private readonly lastRoomCreateByConn = new Map<string, number>();
   private readonly sharedVegetation: Vegetacion;
   private readonly ladderLinks: LadderLink[];
+  private readonly phonePosts: Vec3Point[];
+  private readonly heartCenters: Record<HeartId, Vec3Point>;
   private readonly glbNodePosCache = new Map<PropName, Map<string, [number, number, number]>>();
   private hidingSpots: Map<string, HidingSpotRecord>;
   public readonly ready: Promise<void>;
@@ -339,8 +543,14 @@ export class RoomManager {
   private lastTickMs = Date.now();
 
   constructor() {
+    const missingPuzzles = revisarPuzzles();
+    if (missingPuzzles.length > 0) {
+      console.warn('[Umbral 84] revisarPuzzles() detectó objetos faltantes:', missingPuzzles.join(', '));
+    }
     this.sharedVegetation = generarVegetacion();
     this.ladderLinks = extractLadderLinksFromLayout();
+    this.phonePosts = extractPhonePosts();
+    this.heartCenters = extractHeartCenters();
     const doorTemplate = buildDoorRecordsFromLayout(this.glbNodePosCache);
     this.hidingSpots = extractHidingSpotsFromLayout(doorTemplate);
     this.ready = this.preloadFurnitureDoorGeometry();
@@ -352,7 +562,7 @@ export class RoomManager {
       const info = PROP_INFO[obj.prop];
       if (!info?.articulaciones) continue;
       for (const art of info.articulaciones) {
-        if (art.nodo === 'puerta_ropero' || art.nodo === 'puerta_armario') {
+        if (isFurnitureDoorNode(art.nodo)) {
           furnitureProps.add(obj.prop);
         }
       }
@@ -399,19 +609,23 @@ export class RoomManager {
     }
   }
 
-  private createRoomCollision(): WorldCollision {
-    const col = crearColisiones(this.sharedVegetation);
-    // Match Level2OtherSide exploration mode: all doors start open and portal barrier is lowered
+  private createRoomCollision(lago: EstadoLago): WorldCollision {
+    const col = crearColisiones(this.sharedVegetation, lago);
+    // Keep casa:puerta_atras closed & locked; open all other pass-through doors.
+    // Keep barrera and barrera_relojes active, and corazon_mina inactive until mine puzzle solved.
     for (const obj of OBJETOS) {
       const info = PROP_INFO[obj.prop];
       if (!info) continue;
       for (const art of info.articulaciones) {
         if (art.bloqueo) {
-          col.cerrarPuerta(obj.id, art.nodo, false);
+          const isLockedBackDoor = obj.id === 'casa' && art.nodo === 'puerta_atras';
+          col.cerrarPuerta(obj.id, art.nodo, isLockedBackDoor);
         }
       }
     }
-    col.activar('barrera', false);
+    col.activar('barrera', true);
+    col.activar('barrera_relojes', true);
+    col.activar('corazon_mina', false);
     return col;
   }
 
@@ -435,7 +649,6 @@ export class RoomManager {
 
     const isAcceptable = (x: number, z: number): { x: number; y: number; z: number } | null => {
       const y = collision.pisoEn(x, z, baseY + 0.35);
-      // Stay on the same floor plane as INICIO (avoid popping onto pool deck above basin)
       if (Math.abs(y - baseY) > 0.45) return null;
       if (!collision.cabe(x, z, y, PLAYER_COLLISION_RADIUS + 0.08, alto)) return null;
       for (const existing of results) {
@@ -444,13 +657,11 @@ export class RoomManager {
       return { x, y, z };
     };
 
-    // First slot tries INICIO itself
     const first = isAcceptable(INICIO.x, INICIO.z);
     if (first) {
       results.push({ ...first, yaw: INICIO.yaw });
     }
 
-    // Expanding rings around INICIO (no hardcoded coordinates; adapts automatically to any INICIO)
     const radii = [1.45, 2.2, 3.0, 3.8, 4.6];
     for (const radius of radii) {
       if (results.length >= count) break;
@@ -466,7 +677,6 @@ export class RoomManager {
       }
     }
 
-    // Safe fallback if space is somehow tighter than expected
     while (results.length < count) {
       const idx = results.length;
       const offsetX = ((idx % 3) - 1) * 0.95;
@@ -501,6 +711,19 @@ export class RoomManager {
     return null;
   }
 
+  private getSecretsForPlayer(room: Room, player: ServerPlayer): CapturedSecrets | undefined {
+    if (player.role !== 'capturado') return undefined;
+    if (!room.partida || !room.puzzle || !room.puzzle.radioPowered) return undefined;
+    return {
+      ordenValvulas: [...room.partida.ordenValvulas],
+      horaCorrecta: {
+        reloj_claro: { ...room.partida.horaCorrecta.reloj_claro },
+        reloj_guardabosques: { ...room.partida.horaCorrecta.reloj_guardabosques },
+        reloj_cabana: { ...room.partida.horaCorrecta.reloj_cabana },
+      },
+    };
+  }
+
   private serializeDoors(room: Room): DoorSyncState[] {
     const list: DoorSyncState[] = [];
     for (const d of room.doors.values()) {
@@ -525,6 +748,8 @@ export class RoomManager {
   private serializePlayersState(room: Room): Record<string, RemotePlayerSnapshot> {
     const map: Record<string, RemotePlayerSnapshot> = {};
     for (const p of room.players.values()) {
+      // Captured player does NOT exist inside the forest world
+      if (p.role === 'capturado') continue;
       map[p.id] = {
         ...p.state,
         id: p.id,
@@ -549,6 +774,7 @@ export class RoomManager {
         isHost: p.id === room.hostId,
         connected: p.connected,
         disconnectedAt: p.disconnectedAt,
+        ...(p.role ? { role: p.role } : {}),
       }));
 
     const loadingRemainingSec =
@@ -589,6 +815,16 @@ export class RoomManager {
     });
   }
 
+  private broadcastPuzzleState(room: Room, actorId?: string, event?: string): void {
+    if (!room.puzzle) return;
+    this.broadcastToRoom(room, {
+      type: 'puzzle_state',
+      puzzleState: clonePublicPuzzleState(room.puzzle),
+      ...(actorId ? { actorId } : {}),
+      ...(event ? { event } : {}),
+    });
+  }
+
   private ensureValidHost(room: Room): void {
     const current = room.players.get(room.hostId);
     if (current && current.connected) return;
@@ -620,6 +856,31 @@ export class RoomManager {
     }
   }
 
+  private dropPlayerCarriedItems(room: Room, player: ServerPlayer): boolean {
+    if (!room.puzzle) return false;
+    let changed = false;
+    for (const pid of PIECE_IDS) {
+      const piece = room.puzzle.pieces[pid];
+      if (piece.holderId === player.id && !piece.placed) {
+        piece.holderId = null;
+        piece.x = player.state.x;
+        piece.y = player.state.y;
+        piece.z = player.state.z;
+        changed = true;
+      }
+    }
+    if (room.puzzle.walkieHolderId === player.id) {
+      room.puzzle.walkieHolderId = null;
+      room.puzzle.walkiePos = {
+        x: player.state.x,
+        y: player.state.y,
+        z: player.state.z,
+      };
+      changed = true;
+    }
+    return changed;
+  }
+
   private detachConnectionIfInRoom(sink: ConnectionSink): void {
     const membership = this.connectionToMembership.get(sink.id);
     if (!membership) return;
@@ -634,6 +895,7 @@ export class RoomManager {
     if (!player) return;
 
     this.releasePlayerHidingSpot(room, player, true);
+    const droppedItems = this.dropPlayerCarriedItems(room, player);
     if (player.sink) {
       this.connectionToMembership.delete(player.sink.id);
     }
@@ -650,6 +912,9 @@ export class RoomManager {
     }
     this.updateEmptyMarker(room, now);
     this.broadcastRoomState(room);
+    if (droppedItems) {
+      this.broadcastPuzzleState(room, playerId, 'item_dropped');
+    }
     if (room.phase === 'loading') {
       this.maybeTransitionLoadingToPlaying(room, now);
     }
@@ -698,7 +963,8 @@ export class RoomManager {
 
       const code = this.generateUniqueRoomCode();
       const difficulty: DifficultyId = msg.difficulty ?? 'normal';
-      const collision = this.createRoomCollision();
+      const lago: EstadoLago = { bajo: false };
+      const collision = this.createRoomCollision(lago);
       const doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
       const spawns = this.findFreeSpawns(collision, 1);
 
@@ -711,6 +977,7 @@ export class RoomManager {
         reconnectToken,
         name: msg.name,
         catId,
+        preferredRole: allowDevRoleOverride() ? msg.preferredRole : undefined,
         ready: false,
         loaded: false,
         joinedAt: now,
@@ -719,6 +986,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
+        lastChatMs: 0,
         hidingSpotId: null,
         state: createInitialPlayerState(spawns[0]),
       };
@@ -736,9 +1004,14 @@ export class RoomManager {
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
+        lago,
         collision,
         doors,
         hidingOccupancy: new Map(),
+        partida: null,
+        puzzle: null,
+        heartBurnSec: { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 },
+        chatHistory: [],
       };
 
       this.rooms.set(code, room);
@@ -780,14 +1053,9 @@ export class RoomManager {
         return;
       }
 
-      if (room.players.size >= CAT_ROSTER.length) {
-        this.sendError(sink, 'FIFTH_CAT_SOON', 'Pronto habrá un quinto gato.');
-        return;
-      }
-
       const catId = this.pickAvailableCat(room, msg.catId);
       if (!catId) {
-        this.sendError(sink, 'FIFTH_CAT_SOON', 'Pronto habrá un quinto gato.');
+        this.sendError(sink, 'ROOM_FULL', 'La sala está llena (máximo 5 jugadores).');
         return;
       }
 
@@ -803,6 +1071,8 @@ export class RoomManager {
         reconnectToken,
         name: msg.name,
         catId,
+        preferredRole: allowDevRoleOverride() ? msg.preferredRole : undefined,
+        role: room.phase === 'lobby' ? undefined : 'rescatador',
         ready: false,
         loaded: false,
         joinedAt: now,
@@ -811,6 +1081,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
+        lastChatMs: 0,
         hidingSpotId: null,
         state: createInitialPlayerState(spawn),
       };
@@ -825,11 +1096,13 @@ export class RoomManager {
         version: PROTOCOL_VERSION,
         playerId,
         reconnectToken,
-        room: this.serializeRoom(room),
+        room: this.serializeRoom(room, now),
         doors: this.serializeDoors(room),
         hidingSpots: this.serializeHidingSpots(room),
         playersState: this.serializePlayersState(room),
         spawn,
+        ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+        ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
         serverTime: now,
       });
 
@@ -873,11 +1146,14 @@ export class RoomManager {
       found.connected = true;
       found.disconnectedAt = null;
       found.lastStateServerMs = now;
+      found.lastSeq = 0;
       if (room.phase === 'loading') {
         found.loaded = false;
       }
       room.emptySince = null;
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId: found.id });
+
+      const secrets = this.getSecretsForPlayer(room, found);
 
       sink.send({
         type: 'room_joined',
@@ -888,12 +1164,19 @@ export class RoomManager {
         doors: this.serializeDoors(room),
         hidingSpots: this.serializeHidingSpots(room),
         playersState: this.serializePlayersState(room),
-        spawn: {
-          x: found.state.x,
-          y: found.state.y,
-          z: found.state.z,
-          yaw: found.state.yaw,
-        },
+        ...(found.role !== 'capturado'
+          ? {
+              spawn: {
+                x: found.state.x,
+                y: found.state.y,
+                z: found.state.z,
+                yaw: found.state.yaw,
+              },
+            }
+          : {}),
+        ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+        ...(secrets ? { capturedSecrets: secrets } : {}),
+        ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
         serverTime: now,
       });
 
@@ -901,7 +1184,6 @@ export class RoomManager {
       return;
     }
 
-    // All remaining messages require an active room membership derived from the socket
     const membership = this.connectionToMembership.get(sink.id);
     if (!membership) {
       this.sendError(sink, 'ROOM_NOT_FOUND', 'No estás dentro de una sala.');
@@ -985,6 +1267,17 @@ export class RoomManager {
         return;
       }
 
+      case 'return_to_lobby': {
+        if (room.hostId !== player.id) {
+          this.sendError(sink, 'NOT_HOST', 'Solo el anfitrión puede volver a la sala.');
+          return;
+        }
+        if (room.phase !== 'playing') return;
+        this.resetRoomToLobby(room);
+        this.broadcastRoomState(room);
+        return;
+      }
+
       case 'map_loaded': {
         if (room.phase === 'loading') {
           if (!player.loaded) {
@@ -995,7 +1288,6 @@ export class RoomManager {
           return;
         }
         if (room.phase === 'playing') {
-          // Late loader or page-reload reconnector: send FRESH current doors, players, and clock
           const wasLoaded = player.loaded;
           player.loaded = true;
           player.lastStateServerMs = now;
@@ -1005,6 +1297,7 @@ export class RoomManager {
           }
           const currentSpawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
           for (const p of room.players.values()) {
+            if (p.role === 'capturado') continue;
             currentSpawns[p.id] = {
               x: p.state.x,
               y: p.state.y,
@@ -1012,6 +1305,7 @@ export class RoomManager {
               yaw: p.state.yaw,
             };
           }
+          const secrets = this.getSecretsForPlayer(room, player);
           player.sink?.send({
             type: 'match_started',
             room: this.serializeRoom(room, now),
@@ -1019,6 +1313,9 @@ export class RoomManager {
             doors: this.serializeDoors(room),
             hidingSpots: this.serializeHidingSpots(room),
             playersState: this.serializePlayersState(room),
+            ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+            ...(secrets ? { capturedSecrets: secrets } : {}),
+            ...(room.chatHistory.length > 0 ? { chatHistory: [...room.chatHistory] } : {}),
             remainingSec: Math.ceil(room.remainingSec),
             serverTime: now,
           });
@@ -1027,7 +1324,7 @@ export class RoomManager {
       }
 
       case 'player_state': {
-        if (room.phase !== 'playing' || !player.loaded) return;
+        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
         if (msg.seq < player.lastSeq) return;
         player.lastSeq = msg.seq;
         this.applyPlayerStateUpdate(room, player, msg.state, now);
@@ -1035,25 +1332,37 @@ export class RoomManager {
       }
 
       case 'toggle_door': {
-        if (room.phase !== 'playing' || !player.loaded) return;
+        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
         this.handleToggleDoor(room, player, msg.objectId, msg.nodeName);
         return;
       }
 
       case 'enter_hiding': {
-        if (room.phase !== 'playing' || !player.loaded) return;
+        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
         this.handleEnterHiding(room, player, msg.spotId);
         return;
       }
 
       case 'exit_hiding': {
-        if (room.phase !== 'playing' || !player.loaded) return;
+        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
         this.releasePlayerHidingSpot(room, player, true);
         return;
       }
 
-      case 'player_sound': {
+      case 'puzzle_action': {
         if (room.phase !== 'playing' || !player.loaded) return;
+        this.handlePuzzleAction(room, player, msg.payload);
+        return;
+      }
+
+      case 'send_chat': {
+        if (room.phase !== 'playing' || !player.loaded) return;
+        this.handleSendChat(room, player, msg.text, now);
+        return;
+      }
+
+      case 'player_sound': {
+        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
         this.broadcastToRoom(
           room,
           {
@@ -1074,6 +1383,43 @@ export class RoomManager {
     }
   }
 
+  private pickCapturadoPlayerId(orderedConnected: ServerPlayer[]): string {
+    if (allowDevRoleOverride()) {
+      const wantingCaptured = orderedConnected.filter((p) => p.preferredRole === 'capturado');
+      if (wantingCaptured.length > 0) {
+        return wantingCaptured[crypto.randomInt(0, wantingCaptured.length)].id;
+      }
+      const flexible = orderedConnected.filter((p) => p.preferredRole !== 'rescatador');
+      if (flexible.length > 0) {
+        return flexible[crypto.randomInt(0, flexible.length)].id;
+      }
+    }
+    return orderedConnected[crypto.randomInt(0, orderedConnected.length)].id;
+  }
+
+  private resetRoomToLobby(room: Room): void {
+    room.phase = 'lobby';
+    room.matchStartedAt = null;
+    room.loadingStartedAt = null;
+    room.loadingDeadlineMs = null;
+    room.lastLoadingSecBroadcast = -1;
+    room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+    room.hidingOccupancy.clear();
+    room.lago = { bajo: false };
+    room.collision = this.createRoomCollision(room.lago);
+    room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
+    room.partida = null;
+    room.puzzle = null;
+    room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
+    room.chatHistory = [];
+    for (const p of room.players.values()) {
+      p.ready = false;
+      p.loaded = false;
+      p.role = undefined;
+      p.hidingSpotId = null;
+    }
+  }
+
   private beginLoadingPhase(room: Room, now: number): void {
     room.phase = 'loading';
     room.matchStartedAt = null;
@@ -1082,36 +1428,61 @@ export class RoomManager {
     room.lastLoadingSecBroadcast = Math.ceil(LOADING_TIMEOUT_MS / 1000);
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
 
-    // Reset all doors and hiding spots to open/free before players load in
+    // Fresh per-room world state (lake, collisions, doors, puzzles, chat)
+    room.lago = { bajo: false };
+    room.collision = this.createRoomCollision(room.lago);
+    room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.hidingOccupancy.clear();
-    for (const door of room.doors.values()) {
-      door.closed = false;
-      if (!door.isFurniture) {
-        room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
-      }
-    }
+    room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
+    room.chatHistory = [];
+
+    // Random match seed & puzzle layout (NEVER logged or sent to rescuers)
+    const semilla = crypto.randomInt(1, 0x7fffffff);
+    room.partida = crearPartida(semilla);
+    room.puzzle = createInitialPuzzleState(room.difficulty, room.partida);
 
     const orderedPlayers = Array.from(room.players.values()).sort((a, b) => a.joinedAt - b.joinedAt);
-    const spawnList = this.findFreeSpawns(room.collision, orderedPlayers.length);
-    const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    const connectedPlayers = orderedPlayers.filter((p) => p.connected);
+    const capturadoId = this.pickCapturadoPlayerId(
+      connectedPlayers.length > 0 ? connectedPlayers : orderedPlayers,
+    );
 
-    orderedPlayers.forEach((p, idx) => {
-      const sp = spawnList[idx] ?? spawnList[0];
-      p.state = createInitialPlayerState(sp);
+    const rescuers: ServerPlayer[] = [];
+    for (const p of orderedPlayers) {
+      p.role = p.id === capturadoId ? 'capturado' : 'rescatador';
       p.hidingSpotId = null;
       p.lastStateServerMs = now;
       p.lastSeq = 0;
       p.loaded = false;
+      if (p.role === 'rescatador') {
+        rescuers.push(p);
+      }
+    }
+
+    const spawnList = this.findFreeSpawns(room.collision, Math.max(1, rescuers.length));
+    const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    rescuers.forEach((p, idx) => {
+      const sp = spawnList[idx] ?? spawnList[0];
+      p.state = createInitialPlayerState(sp);
       spawns[p.id] = sp;
     });
 
-    this.broadcastToRoom(room, {
-      type: 'match_loading',
-      room: this.serializeRoom(room, now),
-      spawns,
-      doors: this.serializeDoors(room),
-      serverTime: now,
-    });
+    const serializedRoom = this.serializeRoom(room, now);
+    const serializedDoors = this.serializeDoors(room);
+    const publicPuzzle = clonePublicPuzzleState(room.puzzle);
+
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.sink) continue;
+      p.sink.send({
+        type: 'match_loading',
+        room: serializedRoom,
+        spawns,
+        doors: serializedDoors,
+        puzzleState: publicPuzzle,
+        chatHistory: [],
+        serverTime: now,
+      });
+    }
   }
 
   private maybeTransitionLoadingToPlaying(room: Room, now: number): void {
@@ -1136,6 +1507,7 @@ export class RoomManager {
     for (const p of room.players.values()) {
       p.lastStateServerMs = now;
       p.lastSeq = 0;
+      if (p.role === 'capturado') continue;
       spawns[p.id] = {
         x: p.state.x,
         y: p.state.y,
@@ -1148,12 +1520,12 @@ export class RoomManager {
     const serializedDoors = this.serializeDoors(room);
     const serializedHiding = this.serializeHidingSpots(room);
     const serializedPlayers = this.serializePlayersState(room);
+    const publicPuzzle = room.puzzle ? clonePublicPuzzleState(room.puzzle) : undefined;
 
-    // Players who already finished loading enter immediately; slow loaders will receive
-    // fresh doors & playersState when their map_loaded arrives.
     for (const p of room.players.values()) {
       if (!p.connected || !p.sink) continue;
       if (p.loaded) {
+        const secrets = this.getSecretsForPlayer(room, p);
         p.sink.send({
           type: 'match_started',
           room: serializedRoom,
@@ -1161,6 +1533,9 @@ export class RoomManager {
           doors: serializedDoors,
           hidingSpots: serializedHiding,
           playersState: serializedPlayers,
+          ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
+          ...(secrets ? { capturedSecrets: secrets } : {}),
+          chatHistory: [...room.chatHistory],
           remainingSec: Math.ceil(room.remainingSec),
           serverTime: now,
         });
@@ -1196,7 +1571,6 @@ export class RoomManager {
     next: PlayerStateSample,
     now: number,
   ): void {
-    // Clamp server-measured dt so returning from background tabs never produces speed bursts
     const rawDt = (now - player.lastStateServerMs) / 1000;
     const clampedDt = Math.max(0.05, Math.min(0.4, rawDt));
 
@@ -1223,18 +1597,32 @@ export class RoomManager {
       return;
     }
 
-    // Skip tight collision slide while player is actively gliding into or inside a hiding spot
+    // While hidden, accept position ONLY if horizontally < 2.6 m from the hiding spot
     if (player.hidingSpotId !== null) {
+      const spot = this.hidingSpots.get(player.hidingSpotId);
+      if (spot) {
+        const spotHoriz = Math.hypot(next.x - spot.x, next.z - spot.z);
+        const spotVert = Math.abs(next.y - spot.y);
+        if (spotHoriz >= HIDING_MAX_HORIZ_DIST || spotVert > 1.8) {
+          player.lastStateServerMs = now;
+          player.sink?.send({
+            type: 'pos_correction',
+            x: prev.x,
+            y: prev.y,
+            z: prev.z,
+            reason: 'hiding_bounds',
+          });
+          return;
+        }
+      }
       player.state = next;
       player.lastStateServerMs = now;
       return;
     }
 
-    // Validate posture/space loosely against authoritative collision (only reject hard penetration into closed doors/walls)
     const alto = POSTURAS[next.postura].alto;
     const fitsAtNext = room.collision.cabe(next.x, next.z, next.y, PLAYER_COLLISION_RADIUS * 0.65, alto * 0.85);
     if (!fitsAtNext && horizDist > 0.25 && !isLadderJump) {
-      // Slide softly via server collision instead of rubber-banding unnecessarily
       const moved = room.collision.mover(
         prev.x,
         prev.z,
@@ -1268,7 +1656,7 @@ export class RoomManager {
   }
 
   private isPlayerBlockingDoor(door: DoorRecord, p: ServerPlayer): boolean {
-    if (!p.connected) return false;
+    if (!p.connected || p.role === 'capturado') return false;
     const sx = p.state.x;
     const sy = p.state.y;
     const sz = p.state.z;
@@ -1280,6 +1668,17 @@ export class RoomManager {
       sy + 1.4 >= door.minY &&
       sy <= door.maxY
     );
+  }
+
+  private isWithinReach(player: ServerPlayer, targets: Vec3Point[]): boolean {
+    for (const t of targets) {
+      const horiz = Math.hypot(player.state.x - t.x, player.state.z - t.z);
+      const vert = Math.abs(player.state.y - t.y);
+      if (horiz <= ACTION_MAX_HORIZ_DIST && vert <= ACTION_MAX_VERT_DIST) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private handleToggleDoor(
@@ -1301,6 +1700,35 @@ export class RoomManager {
       if (actor.sink) {
         this.sendError(actor.sink, 'DOOR_TOO_FAR', 'Acércate más para usar la puerta.');
       }
+      return;
+    }
+
+    // Back door lock check
+    if (key === 'casa:puerta_atras' && room.puzzle?.backDoorLocked) {
+      if (!room.puzzle.keyCollected) {
+        if (actor.sink) {
+          this.sendError(
+            actor.sink,
+            'DOOR_LOCKED',
+            'La puerta trasera está con llave. Busca la llave en la casa.',
+          );
+        }
+        return;
+      }
+      room.puzzle.backDoorLocked = false;
+      door.closed = false;
+      room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
+      this.broadcastToRoom(room, {
+        type: 'door_updated',
+        door: {
+          key: door.key,
+          objectId: door.objectId,
+          nodeName: door.nodeName,
+          closed: false,
+        },
+        actorId: actor.id,
+      });
+      this.broadcastPuzzleState(room, actor.id, 'back_door_unlocked');
       return;
     }
 
@@ -1333,6 +1761,246 @@ export class RoomManager {
     });
   }
 
+  private handlePuzzleAction(room: Room, actor: ServerPlayer, payload: PuzzleActionPayload): void {
+    const puzzle = room.puzzle;
+    const partida = room.partida;
+    if (!puzzle || !partida || puzzle.matchVictory) return;
+
+    // Capturado-only action: mine lamp
+    if (payload.action === 'toggle_mine_lamp') {
+      if (actor.role !== 'capturado') {
+        if (actor.sink) this.sendError(actor.sink, 'WRONG_ROLE', 'Solo el capturado controla la lámpara de la mina.');
+        return;
+      }
+      if (!puzzle.radioPowered) {
+        if (actor.sink) this.sendError(actor.sink, 'ACTION_INVALID', 'Sin señal. Primero deben encender la torre de radio.');
+        return;
+      }
+      if (!puzzle.mineLampOn) {
+        puzzle.mineLampOn = true;
+        this.recomputeMineLight(room);
+        this.broadcastPuzzleState(room, actor.id, 'mine_lamp_on');
+      }
+      return;
+    }
+
+    // All other puzzle actions require rescuer role
+    if (actor.role !== 'rescatador') {
+      if (actor.sink) this.sendError(actor.sink, 'WRONG_ROLE', 'Solo los rescatadores pueden interactuar con el bosque.');
+      return;
+    }
+
+    switch (payload.action) {
+      case 'pickup_key': {
+        if (puzzle.keyCollected) return;
+        if (!this.isWithinReach(actor, [LLAVE])) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más para recoger la llave.');
+          return;
+        }
+        puzzle.keyCollected = true;
+        this.broadcastPuzzleState(room, actor.id, 'key_collected');
+        return;
+      }
+
+      case 'pickup_walkie': {
+        if (puzzle.walkieHolderId !== null) return;
+        if (!this.isWithinReach(actor, [puzzle.walkiePos])) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más para recoger el walkie.');
+          return;
+        }
+        puzzle.walkieHolderId = actor.id;
+        this.broadcastPuzzleState(room, actor.id, 'walkie_collected');
+        return;
+      }
+
+      case 'pickup_piece': {
+        const piece = puzzle.pieces[payload.pieceId];
+        if (!piece || piece.placed || piece.holderId !== null) return;
+        // Each rescuer can carry at most 1 antenna piece at a time
+        const alreadyHolding = PIECE_IDS.some((id) => puzzle.pieces[id].holderId === actor.id);
+        if (alreadyHolding) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_INVALID', 'Ya llevas una pieza de antena.');
+          return;
+        }
+        if (!this.isWithinReach(actor, [piece])) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más para recoger la pieza.');
+          return;
+        }
+        piece.holderId = actor.id;
+        this.broadcastPuzzleState(room, actor.id, `piece_picked:${payload.pieceId}`);
+        return;
+      }
+
+      case 'place_piece': {
+        const heldId = PIECE_IDS.find((id) => puzzle.pieces[id].holderId === actor.id && !puzzle.pieces[id].placed);
+        if (!heldId) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_INVALID', 'No llevas ninguna pieza de antena.');
+          return;
+        }
+        const anchors = getObjectAnchorPoints('torre_radio', room.collision);
+        if (!this.isWithinReach(actor, anchors)) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate a la torre de radio para colocar la pieza.');
+          return;
+        }
+        const piece = puzzle.pieces[heldId];
+        piece.holderId = null;
+        piece.placed = true;
+        this.broadcastPuzzleState(room, actor.id, `piece_placed:${heldId}`);
+        return;
+      }
+
+      case 'pull_radio_lever': {
+        if (puzzle.radioPowered) return;
+        const allPlaced = PIECE_IDS.every((id) => puzzle.pieces[id].placed);
+        if (!allPlaced) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_INVALID', 'Faltan piezas en la torre de radio.');
+          return;
+        }
+        const anchors = getObjectAnchorPoints('torre_radio', room.collision);
+        if (!this.isWithinReach(actor, anchors)) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate a la palanca de la torre de radio.');
+          return;
+        }
+        puzzle.radioPowered = true;
+        this.broadcastPuzzleState(room, actor.id, 'radio_powered');
+        // Send secret solutions ONLY to the capturado player
+        for (const p of room.players.values()) {
+          if (p.role === 'capturado' && p.connected && p.sink) {
+            const secrets = this.getSecretsForPlayer(room, p);
+            if (secrets) {
+              p.sink.send({ type: 'captured_secrets', secrets });
+            }
+          }
+        }
+        return;
+      }
+
+      case 'turn_valve': {
+        if (puzzle.lakeDrained) return;
+        const valveId: ValveId = payload.valveId;
+        const anchors = getObjectAnchorPoints(valveId, room.collision);
+        if (!this.isWithinReach(actor, anchors)) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más a la válvula.');
+          return;
+        }
+        const signo = partida.signos[valveId];
+        const res = girarValvula(partida, puzzle.turnedValves, signo);
+        if (res.error) {
+          puzzle.turnedValves = [];
+          puzzle.valveErrorNonce += 1;
+          this.broadcastPuzzleState(room, actor.id, 'valve_error');
+          return;
+        }
+        puzzle.turnedValves = res.giradas;
+        if (res.abierto) {
+          puzzle.lakeDrained = true;
+          room.lago.bajo = true;
+          this.broadcastPuzzleState(room, actor.id, 'lake_drained');
+        } else {
+          this.broadcastPuzzleState(room, actor.id, `valve_turned:${valveId}`);
+        }
+        return;
+      }
+
+      case 'advance_clock': {
+        if (puzzle.clocksSolved) return;
+        const clockId: ClockId = payload.clockId;
+        const anchors = getObjectAnchorPoints(clockId, room.collision);
+        if (!this.isWithinReach(actor, anchors)) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más al reloj.');
+          return;
+        }
+        puzzle.clocks[clockId] = adelantar(puzzle.clocks[clockId]);
+        const allMatch = CLOCK_IDS.every((id) => mismaHora(puzzle.clocks[id], partida.horaCorrecta[id]));
+        if (allMatch) {
+          puzzle.clocksSolved = true;
+          room.collision.activar('barrera_relojes', false);
+          this.broadcastPuzzleState(room, actor.id, 'clocks_solved');
+        } else {
+          this.broadcastPuzzleState(room, actor.id, `clock_tick:${clockId}`);
+        }
+        return;
+      }
+
+      case 'rotate_crystal': {
+        if (puzzle.mineSolved) return;
+        const idx = payload.crystalIndex;
+        const crystalId = CRYSTAL_IDS[idx];
+        const anchors = getObjectAnchorPoints(crystalId, room.collision);
+        if (!this.isWithinReach(actor, anchors)) {
+          if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más al cristal.');
+          return;
+        }
+        puzzle.crystalSteps[idx] = (puzzle.crystalSteps[idx] + 1) % 8;
+        if (puzzle.mineLampOn) {
+          const solvedNow = this.recomputeMineLight(room);
+          this.broadcastPuzzleState(room, actor.id, solvedNow ? 'mine_solved' : `crystal_rotated:${idx}`);
+        } else {
+          this.broadcastPuzzleState(room, actor.id, `crystal_rotated:${idx}`);
+        }
+        return;
+      }
+    }
+  }
+
+  private recomputeMineLight(room: Room): boolean {
+    if (!room.puzzle) return false;
+    if (!room.puzzle.mineLampOn) {
+      room.puzzle.lightBeams = [];
+      return false;
+    }
+    const res = trazarLuz(room.collision, room.puzzle.crystalSteps);
+    room.puzzle.lightBeams = res.tramos;
+    if (res.resuelto && !room.puzzle.mineSolved) {
+      room.puzzle.mineSolved = true;
+      room.collision.activar('corazon_mina', true);
+      return true;
+    }
+    return false;
+  }
+
+  private isNearAnyPhonePost(player: ServerPlayer): boolean {
+    for (const phone of this.phonePosts) {
+      const horiz = Math.hypot(player.state.x - phone.x, player.state.z - phone.z);
+      const vert = Math.abs(player.state.y - phone.y);
+      if (horiz < PHONE_CHAT_RADIUS && vert <= 2.2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private handleSendChat(room: Room, actor: ServerPlayer, text: string, now: number): void {
+    if (now - actor.lastChatMs < CHAT_COOLDOWN_MS) return;
+    if (actor.role === 'rescatador') {
+      const hasWalkie = room.puzzle?.walkieHolderId === actor.id;
+      if (!hasWalkie && !this.isNearAnyPhonePost(actor)) {
+        if (actor.sink) {
+          this.sendError(
+            actor.sink,
+            'CHAT_OUT_OF_RANGE',
+            'Acércate a un poste telefónico o recoge el walkie para comunicarte.',
+          );
+        }
+        return;
+      }
+    }
+    actor.lastChatMs = now;
+    const message: ChatMessage = {
+      id: `m_${crypto.randomBytes(5).toString('hex')}`,
+      senderId: actor.id,
+      senderName: actor.name,
+      senderRole: actor.role ?? 'rescatador',
+      text,
+      ts: now,
+    };
+    room.chatHistory.push(message);
+    if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+      room.chatHistory.splice(0, room.chatHistory.length - MAX_CHAT_HISTORY);
+    }
+    this.broadcastToRoom(room, { type: 'chat_message', message });
+  }
+
   private handleEnterHiding(room: Room, actor: ServerPlayer, spotId: string): void {
     const spot = this.hidingSpots.get(spotId);
     if (!spot) return;
@@ -1346,7 +2014,6 @@ export class RoomManager {
         }
         return;
       }
-      // Stale occupant cleared automatically
       room.hidingOccupancy.delete(spotId);
     }
 
@@ -1375,7 +2042,6 @@ export class RoomManager {
       occupiedBy: actor.id,
     });
 
-    // If hiding inside a wardrobe with an associated furniture door, close it automatically
     if (spot.wardrobeDoorKey) {
       const door = room.doors.get(spot.wardrobeDoorKey);
       if (door && !door.closed) {
@@ -1440,19 +2106,172 @@ export class RoomManager {
 
     const now = Date.now();
     this.releasePlayerHidingSpot(room, player, true);
+    const droppedItems = this.dropPlayerCarriedItems(room, player);
     player.connected = false;
     player.disconnectedAt = now;
     player.sink = null;
-    // Stop remote ghost movement immediately
     player.state.moveMag = 0;
     player.state.isSprinting = false;
     player.state.oculto = false;
+    player.state.flashlightFocused = false;
 
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
     this.broadcastRoomState(room);
+    if (droppedItems) {
+      this.broadcastPuzzleState(room, player.id, 'item_dropped');
+    }
     if (room.phase === 'loading') {
       this.maybeTransitionLoadingToPlaying(room, now);
+    }
+  }
+
+  private isPlayerBurningHeart(room: Room, player: ServerPlayer, heartCenter: Vec3Point): boolean {
+    if (!player.connected || !player.loaded || player.role !== 'rescatador') return false;
+    const s = player.state;
+    if (!s.flashlightOn || !s.flashlightFocused || s.oculto) return false;
+
+    let ox: number;
+    let oy: number;
+    let oz: number;
+    if (s.beamOrigin) {
+      // Clamp spoofed beam origin near player's authoritative position
+      const drift = Math.hypot(s.beamOrigin[0] - s.x, s.beamOrigin[1] - (s.y + 0.9), s.beamOrigin[2] - s.z);
+      if (drift <= 1.8) {
+        ox = s.beamOrigin[0];
+        oy = s.beamOrigin[1];
+        oz = s.beamOrigin[2];
+      } else {
+        ox = s.x;
+        oy = s.y + POSTURAS[s.postura].alto * 0.78;
+        oz = s.z;
+      }
+    } else {
+      ox = s.x;
+      oy = s.y + POSTURAS[s.postura].alto * 0.78;
+      oz = s.z;
+    }
+
+    let dx: number;
+    let dy: number;
+    let dz: number;
+    if (s.beamDir) {
+      const len = Math.hypot(s.beamDir[0], s.beamDir[1], s.beamDir[2]);
+      if (len > 0.001) {
+        dx = s.beamDir[0] / len;
+        dy = s.beamDir[1] / len;
+        dz = s.beamDir[2] / len;
+      } else {
+        return false;
+      }
+    } else {
+      const cosP = Math.cos(s.pitch);
+      dx = Math.sin(s.yaw) * cosP;
+      dy = Math.sin(s.pitch);
+      dz = Math.cos(s.yaw) * cosP;
+    }
+
+    const tx = heartCenter.x - ox;
+    const ty = heartCenter.y - oy;
+    const tz = heartCenter.z - oz;
+    const dist = Math.hypot(tx, ty, tz);
+    if (dist < 0.15 || dist >= HEART_BURN_MAX_DIST) return false;
+
+    const nx = tx / dist;
+    const ny = ty / dist;
+    const nz = tz / dist;
+    const dot = dx * nx + dy * ny + dz * nz;
+    if (dot < HEART_AIM_COS_THRESHOLD) return false;
+
+    // Line-of-sight check stopping 0.9 m before the heart center so the heart's own collision cylinder isn't hit
+    const stopDist = Math.max(0.05, dist - HEART_SEVE_STOP_MARGIN);
+    const endX = ox + nx * stopDist;
+    const endY = oy + ny * stopDist;
+    const endZ = oz + nz * stopDist;
+    return room.collision.seVe(ox, oy, oz, endX, endY, endZ);
+  }
+
+  private updateHeartsAndPortal(room: Room, dtSec: number, now: number): void {
+    const puzzle = room.puzzle;
+    if (!puzzle || puzzle.matchVictory) return;
+
+    const heartIds = CORAZONES as readonly HeartId[];
+    for (const heartId of heartIds) {
+      if (puzzle.burnedHearts.includes(heartId)) {
+        puzzle.heartBurnProgress[heartId] = 1;
+        continue;
+      }
+      if (heartId === 'corazon_mina' && !puzzle.mineSolved) {
+        room.heartBurnSec[heartId] = 0;
+        puzzle.heartBurnProgress[heartId] = 0;
+        continue;
+      }
+      const center = this.heartCenters[heartId];
+      if (!center) continue;
+
+      let beingBurned = false;
+      for (const p of room.players.values()) {
+        if (this.isPlayerBurningHeart(room, p, center)) {
+          beingBurned = true;
+          break;
+        }
+      }
+
+      if (beingBurned) {
+        room.heartBurnSec[heartId] = Math.min(HEART_BURN_DURATION_SEC, room.heartBurnSec[heartId] + dtSec);
+      } else {
+        room.heartBurnSec[heartId] = 0;
+      }
+
+      puzzle.heartBurnProgress[heartId] = Math.min(1, room.heartBurnSec[heartId] / HEART_BURN_DURATION_SEC);
+
+      if (room.heartBurnSec[heartId] >= HEART_BURN_DURATION_SEC) {
+        puzzle.burnedHearts.push(heartId);
+        puzzle.heartBurnProgress[heartId] = 1;
+        room.collision.activar(heartId, false);
+
+        if (!puzzle.mainBarrierDown && puzzle.burnedHearts.length >= puzzle.heartsRequired) {
+          puzzle.mainBarrierDown = true;
+          room.collision.activar('barrera', false);
+        }
+
+        this.broadcastToRoom(room, {
+          type: 'heart_burned',
+          heartId,
+          burnedCount: puzzle.burnedHearts.length,
+          heartsRequired: puzzle.heartsRequired,
+          mainBarrierDown: puzzle.mainBarrierDown,
+        });
+        this.broadcastPuzzleState(room, undefined, `heart_burned:${heartId}`);
+      }
+    }
+
+    // Check portal victory when main barrier is lowered
+    if (puzzle.mainBarrierDown && !puzzle.matchVictory) {
+      const connectedRescuers = Array.from(room.players.values()).filter(
+        (p) => p.connected && p.loaded && p.role === 'rescatador',
+      );
+      if (
+        connectedRescuers.length > 0 &&
+        connectedRescuers.every(
+          (p) =>
+            Math.hypot(p.state.x - PORTAL.x, p.state.z - PORTAL.z) < PORTAL_EXTRACT_RADIUS &&
+            Math.abs(p.state.y - PORTAL.y) <= 2.5,
+        )
+      ) {
+        puzzle.matchVictory = true;
+        const totalDuration = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+        const elapsedSec = Math.max(0, Math.round(totalDuration - room.remainingSec));
+        const snap = clonePublicPuzzleState(puzzle);
+        this.broadcastToRoom(room, {
+          type: 'match_victory',
+          elapsedSec,
+          burnedHearts: [...puzzle.burnedHearts],
+          puzzleState: snap,
+          serverTime: now,
+        });
+        this.broadcastPuzzleState(room, undefined, 'match_victory');
+      }
     }
   }
 
@@ -1500,36 +2319,21 @@ export class RoomManager {
         continue;
       }
 
-      // 4. Advance match clock and broadcast 15 Hz world snapshot (without doors)
+      // 4. Playing phase: hearts, portal, match clock, and 15 Hz world snapshot
       if (room.phase === 'playing') {
-        room.remainingSec = Math.max(0, room.remainingSec - dtSec);
+        if (!room.puzzle?.matchVictory) {
+          room.remainingSec = Math.max(0, room.remainingSec - dtSec);
+          this.updateHeartsAndPortal(room, dtSec, now);
 
-        if (room.remainingSec <= 0) {
-          // Time up -> return room to lobby
-          room.phase = 'lobby';
-          room.matchStartedAt = null;
-          room.loadingStartedAt = null;
-          room.loadingDeadlineMs = null;
-          room.lastLoadingSecBroadcast = -1;
-          room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
-          room.hidingOccupancy.clear();
-          for (const p of room.players.values()) {
-            p.ready = false;
-            p.loaded = false;
-            p.hidingSpotId = null;
+          if (room.remainingSec <= 0 && !room.puzzle?.matchVictory) {
+            this.resetRoomToLobby(room);
+            this.broadcastToRoom(room, {
+              type: 'time_up',
+              room: this.serializeRoom(room, now),
+              serverTime: now,
+            });
+            continue;
           }
-          for (const d of room.doors.values()) {
-            d.closed = false;
-            if (!d.isFurniture) {
-              room.collision.cerrarPuerta(d.objectId, d.nodeName, false);
-            }
-          }
-          this.broadcastToRoom(room, {
-            type: 'time_up',
-            room: this.serializeRoom(room, now),
-            serverTime: now,
-          });
-          continue;
         }
 
         const snapshot: ServerMessage = {
@@ -1537,6 +2341,7 @@ export class RoomManager {
           serverTime: now,
           remainingSec: Math.ceil(room.remainingSec),
           players: this.serializePlayersState(room),
+          ...(room.puzzle ? { heartBurnProgress: { ...room.puzzle.heartBurnProgress } } : {}),
         };
         for (const p of room.players.values()) {
           if (p.connected && p.loaded && p.sink) {
@@ -1549,5 +2354,11 @@ export class RoomManager {
 
   public getRoomCount(): number {
     return this.rooms.size;
+  }
+
+  /** Test helper: inspect whether a room's lake is drained without leaking secrets. */
+  public getRoomLakeDrained(roomCode: string): boolean | null {
+    const room = this.rooms.get(roomCode);
+    return room ? room.lago.bajo : null;
   }
 }

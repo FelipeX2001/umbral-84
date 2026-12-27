@@ -138,6 +138,100 @@ export class CinematicPlayer<TCtx> {
     };
   }
 
+  /**
+   * Advances or seeks the cinematic to an authoritative external timestamp (e.g. server clock).
+   * When seeking directly into the middle of an intro (late join / reconnect), runs Shot 0's
+   * onEnter for cast initialization, enters the target shot, and skips stale cues older than 0.35 s.
+   */
+  public updateAtTime(
+    targetElapsed: number,
+    dt: number,
+    ctx: TCtx,
+    getDanger: () => number,
+    getFade: () => number,
+  ): CinematicPlaybackState {
+    const clampedElapsed = Math.max(0, Math.min(this.totalDuration, targetElapsed));
+    const isInitialSeek = this.activeShotIndex === -1 && clampedElapsed > 0.35;
+    this.elapsed = clampedElapsed;
+
+    let accum = 0;
+    let targetIndex = this.shots.length - 1;
+    let localTime = 0;
+    for (let i = 0; i < this.shots.length; i++) {
+      const s = this.shots[i];
+      if (this.elapsed < accum + s.duration || i === this.shots.length - 1) {
+        targetIndex = i;
+        localTime = Math.min(s.duration, Math.max(0, this.elapsed - accum));
+        break;
+      }
+      accum += s.duration;
+    }
+
+    if (isInitialSeek) {
+      // Ensure shot 0 initializes the cast & level state, then enter target shot directly
+      if (!this.enteredShots.has(0)) {
+        this.enteredShots.add(0);
+        this.shots[0].onEnter?.(ctx);
+      }
+      for (let i = 0; i < targetIndex; i++) {
+        this.enteredShots.add(i);
+        this.markCuesFiredUpTo(i, this.shots[i].duration);
+      }
+      if (!this.enteredShots.has(targetIndex)) {
+        this.enteredShots.add(targetIndex);
+        this.shots[targetIndex].onEnter?.(ctx);
+      }
+      // Skip stale cues that already passed before we joined
+      this.markCuesFiredUpTo(targetIndex, Math.max(0, localTime - 0.35));
+      this.activeShotIndex = targetIndex;
+    } else if (targetIndex > this.activeShotIndex) {
+      for (let i = Math.max(0, this.activeShotIndex + 1); i <= targetIndex; i++) {
+        if (!this.enteredShots.has(i)) {
+          this.enteredShots.add(i);
+          this.shots[i].onEnter?.(ctx);
+        }
+        if (i < targetIndex) {
+          this.fireCuesUpTo(i, this.shots[i].duration, ctx);
+        }
+      }
+      this.activeShotIndex = targetIndex;
+    }
+
+    const activeShot = this.shots[targetIndex];
+    this.fireCuesUpTo(targetIndex, localTime, ctx);
+    activeShot.onUpdate(ctx, localTime, Math.max(0, dt), this.elapsed);
+
+    let subtitle: SubtitleCue | null = null;
+    if (activeShot.subtitles) {
+      for (const win of activeShot.subtitles) {
+        if (localTime >= win.start && localTime <= win.end) {
+          subtitle = win.get(ctx);
+          break;
+        }
+      }
+    }
+
+    return {
+      progress: this.totalDuration > 0 ? Math.min(1, this.elapsed / this.totalDuration) : 1,
+      phaseLabel: activeShot.phaseLabel,
+      subtitle,
+      dangerLevel: getDanger(),
+      fadeAlpha: getFade(),
+      finished: this.elapsed >= this.totalDuration,
+      activeShotId: activeShot.id,
+    };
+  }
+
+  private markCuesFiredUpTo(shotIndex: number, localTime: number): void {
+    const cues = this.shots[shotIndex].cues;
+    if (!cues) return;
+    for (let c = 0; c < cues.length; c++) {
+      if (localTime >= cues[c].at) {
+        this.firedCues.add(`${shotIndex}:${c}`);
+      }
+    }
+  }
+
   private fireCuesUpTo(shotIndex: number, localTime: number, ctx: TCtx): void {
     const cues = this.shots[shotIndex].cues;
     if (!cues) return;

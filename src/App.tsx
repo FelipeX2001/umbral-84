@@ -303,7 +303,13 @@ export default function App() {
           <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
             <div className="w-full max-w-xs space-y-3">
               <h2 className="font-display text-3xl font-bold tracking-tight text-slate-50">
-                EL OTRO LADO
+                {hud.mapLoadingLabel.includes('piscina') ||
+                hud.mapLoadingLabel.includes('casa') ||
+                hud.mapLoadingLabel.includes('criatura') ||
+                hud.mapLoadingLabel.includes('animaciones') ||
+                hud.mapLoadingLabel.includes('Escena')
+                  ? 'LA PISCINA · 1984'
+                  : 'EL OTRO LADO'}
               </h2>
               <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
                 <div
@@ -455,7 +461,9 @@ export default function App() {
           }}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
-          isMultiplayer={Boolean(mpState.room && mpState.room.phase === 'playing')}
+          isMultiplayer={Boolean(
+            mpState.room && (mpState.room.phase === 'playing' || mpState.room.phase === 'intro'),
+          )}
           multiplayerRoomCode={mpState.room?.code ?? null}
           savedMultiplayerCode={mpState.savedSessionCode}
           onResumeMultiplayerSession={() => {
@@ -468,7 +476,8 @@ export default function App() {
       {/* Multiplayer Room, Loading Wait Screen & Invite Lobby */}
       {loadState.status === 'ready' &&
         (mpLobbyOpen || mpState.room?.phase === 'loading') &&
-        mpState.room?.phase !== 'playing' && (
+        mpState.room?.phase !== 'playing' &&
+        mpState.room?.phase !== 'intro' && (
           <MultiplayerLobby
             client={mpClient}
             mpState={mpState}

@@ -6,6 +6,7 @@ import {
   DifficultyId,
   DoorSyncState,
   HeartId,
+  IntroSyncState,
   isPlayerRole,
   normalizeRoomCode,
   PlayerRole,
@@ -109,6 +110,15 @@ export interface MultiplayerEventHandlers {
     puzzleState?: PublicPuzzleState;
     serverTime: number;
   }) => void;
+  onMatchIntro?: (payload: {
+    room: RoomSnapshot;
+    intro: IntroSyncState;
+    spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+    doors: DoorSyncState[];
+    playersState: Record<string, RemotePlayerSnapshot>;
+    puzzleState?: PublicPuzzleState;
+    serverTime: number;
+  }) => void;
   onMatchStarted?: (payload: {
     room: RoomSnapshot;
     spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
@@ -117,6 +127,15 @@ export interface MultiplayerEventHandlers {
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
     remainingSec: number;
+    serverTime: number;
+  }) => void;
+  onRejoinedIntro?: (payload: {
+    room: RoomSnapshot;
+    intro: IntroSyncState;
+    spawn?: { x: number; y: number; z: number; yaw: number };
+    doors: DoorSyncState[];
+    playersState: Record<string, RemotePlayerSnapshot>;
+    puzzleState?: PublicPuzzleState;
     serverTime: number;
   }) => void;
   onRejoinedMatch?: (payload: {
@@ -562,6 +581,18 @@ export class MultiplayerClient {
               serverTime: msg.serverTime,
             });
           }
+        } else if (msg.room.phase === 'intro' && msg.room.intro) {
+          for (const ev of this.eventListeners) {
+            ev.onRejoinedIntro?.({
+              room: msg.room,
+              intro: msg.room.intro,
+              spawn: msg.spawn,
+              doors: msg.doors,
+              playersState: msg.playersState,
+              puzzleState: msg.puzzleState,
+              serverTime: msg.serverTime,
+            });
+          }
         } else if (msg.room.phase === 'playing') {
           for (const ev of this.eventListeners) {
             ev.onRejoinedMatch?.({
@@ -579,9 +610,9 @@ export class MultiplayerClient {
       }
 
       case 'room_state': {
-        const wasPlaying = this.room?.phase === 'playing';
+        const wasInSession = this.room?.phase === 'playing' || this.room?.phase === 'intro';
         this.room = msg.room;
-        if (msg.room.phase === 'lobby' && wasPlaying) {
+        if (msg.room.phase === 'lobby' && wasInSession) {
           this.puzzleState = null;
           this.capturedSecrets = null;
           this.chatMessages = [];
@@ -608,6 +639,38 @@ export class MultiplayerClient {
             room: msg.room,
             spawns: msg.spawns,
             doors: msg.doors,
+            puzzleState: msg.puzzleState,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'match_intro': {
+        this.room = msg.room;
+        if (msg.puzzleState) this.puzzleState = msg.puzzleState;
+        this.victory = null;
+        this.errorCode = null;
+        this.errorMessage = null;
+        this.noticeMessage = null;
+        this.stateSeq = 0;
+        this.serverClockOffsetMs = msg.serverTime - Date.now();
+        const intro: IntroSyncState = msg.room.intro ?? {
+          startedAt: msg.introStartedAt,
+          durationSec: msg.durationSec,
+          capturedPlayerId: msg.capturedPlayerId,
+          cast: msg.cast,
+          skipVoterIds: [],
+          skipEligibleCount: msg.room.players.filter((p) => p.connected && p.loaded).length,
+        };
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onMatchIntro?.({
+            room: msg.room,
+            intro,
+            spawns: msg.spawns,
+            doors: msg.doors,
+            playersState: msg.playersState,
             puzzleState: msg.puzzleState,
             serverTime: msg.serverTime,
           });
@@ -951,10 +1014,24 @@ export class MultiplayerClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
       return;
     }
-    if (this.room.phase !== 'loading' && this.room.phase !== 'playing') {
+    if (
+      this.room.phase !== 'loading' &&
+      this.room.phase !== 'intro' &&
+      this.room.phase !== 'playing'
+    ) {
       return;
     }
     this.sendRaw({ type: 'map_loaded' });
+  }
+
+  public voteSkipIntro(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
+      return;
+    }
+    if (this.room.phase !== 'intro') {
+      return;
+    }
+    this.sendRaw({ type: 'vote_skip_intro' });
   }
 
   public sendPlayerState(state: PlayerStateSample): void {

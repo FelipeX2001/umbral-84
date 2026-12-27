@@ -132,6 +132,11 @@ export interface MultiplayerHudInfo {
   matchVictory: boolean;
   capturadoSignalLost: boolean;
   activeHeartBurnProgress: number; // 0..1 when any heart is actively burning
+  isIntro: boolean;
+  introSkipVotes: number;
+  introSkipEligible: number;
+  hasVotedSkipIntro: boolean;
+  capturedIntroBootSec: number | null;
 }
 
 export interface GameHudState {

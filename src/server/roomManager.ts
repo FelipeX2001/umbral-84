@@ -38,10 +38,13 @@ import {
   DoorSyncState,
   EMPTY_ROOM_TTL_MS,
   HeartId,
+  IntroCastEntry,
+  IntroSyncState,
   LOADING_TIMEOUT_MS,
   MAX_ROOM_PLAYERS,
   MAX_TOTAL_ROOMS,
   MIN_MATCH_PLAYERS,
+  MP_INTRO_DURATION_SEC,
   PieceId,
   PlayerRole,
   PlayerStateSample,
@@ -168,6 +171,11 @@ interface Room {
   loadingStartedAt: number | null;
   loadingDeadlineMs: number | null;
   lastLoadingSecBroadcast: number;
+  introStartedAt: number | null;
+  introDurationSec: number;
+  introCapturedPlayerId: string | null;
+  introCast: IntroCastEntry[];
+  introSkipVotes: Set<string>;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
@@ -549,8 +557,13 @@ export class RoomManager {
   public readonly ready: Promise<void>;
   private snapshotTimer: ReturnType<typeof setInterval> | null = null;
   private lastTickMs = Date.now();
+  private readonly introDurationSec: number;
 
-  constructor() {
+  constructor(options?: { introDurationSec?: number }) {
+    this.introDurationSec =
+      options?.introDurationSec !== undefined && options.introDurationSec > 0
+        ? options.introDurationSec
+        : MP_INTRO_DURATION_SEC;
     const missingPuzzles = revisarPuzzles();
     if (missingPuzzles.length > 0) {
       console.warn('[Umbral 84] revisarPuzzles() detectó objetos faltantes:', missingPuzzles.join(', '));
@@ -770,6 +783,26 @@ export class RoomManager {
     return map;
   }
 
+  private getIntroEligibleVoters(room: Room): ServerPlayer[] {
+    return Array.from(room.players.values()).filter((p) => p.connected && p.loaded);
+  }
+
+  private serializeIntroState(room: Room): IntroSyncState | undefined {
+    if (room.phase !== 'intro' || room.introStartedAt === null || !room.introCapturedPlayerId) {
+      return undefined;
+    }
+    const eligible = this.getIntroEligibleVoters(room);
+    const skipVoterIds = eligible.filter((p) => room.introSkipVotes.has(p.id)).map((p) => p.id);
+    return {
+      startedAt: room.introStartedAt,
+      durationSec: room.introDurationSec,
+      capturedPlayerId: room.introCapturedPlayerId,
+      cast: room.introCast.map((entry) => ({ ...entry })),
+      skipVoterIds,
+      skipEligibleCount: eligible.length,
+    };
+  }
+
   private serializeRoom(room: Room, now = Date.now()): RoomSnapshot {
     const players: RoomPlayerInfo[] = Array.from(room.players.values())
       .sort((a, b) => a.joinedAt - b.joinedAt)
@@ -796,6 +829,8 @@ export class RoomManager {
       capturadoSignalLost = !capturado || !capturado.connected;
     }
 
+    const intro = this.serializeIntroState(room);
+
     return {
       code: room.code,
       phase: room.phase,
@@ -805,6 +840,7 @@ export class RoomManager {
       remainingSec: Math.max(0, Math.ceil(room.remainingSec)),
       loadingRemainingSec,
       ...(capturadoSignalLost ? { capturadoSignalLost: true } : {}),
+      ...(intro ? { intro } : {}),
       players,
     };
   }
@@ -1022,7 +1058,7 @@ export class RoomManager {
     if (player.sink) {
       this.connectionToMembership.delete(player.sink.id);
     }
-    if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading')) {
+    if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'intro')) {
       room.replacedCapturados.set(player.reconnectToken, {
         name: player.name,
         catId: player.catId,
@@ -1030,6 +1066,7 @@ export class RoomManager {
       });
     }
     room.players.delete(playerId);
+    room.introSkipVotes.delete(playerId);
 
     if (room.players.size === 0) {
       room.emptySince = now;
@@ -1040,6 +1077,22 @@ export class RoomManager {
       this.ensureValidHost(room);
     }
     this.updateEmptyMarker(room, now);
+
+    if (room.phase === 'intro') {
+      // Do NOT replace a capturado mid-intro; replacement happens when the intro finishes.
+      // However, if fewer than 2 players remain (or a capturado remains with 0 rescuers), return to lobby immediately.
+      const remainingPlayers = Array.from(room.players.values());
+      const hasCapturado = remainingPlayers.some((p) => p.role === 'capturado');
+      const rescuerCount = remainingPlayers.filter((p) => p.role === 'rescatador').length;
+      if (remainingPlayers.length < MIN_MATCH_PLAYERS || (hasCapturado && rescuerCount === 0)) {
+        this.endMatchInsufficientPlayers(room, now);
+        return;
+      }
+      if (!this.maybeSkipIntroByVotes(room, now)) {
+        this.broadcastRoomState(room);
+      }
+      return;
+    }
 
     let replaced = false;
     if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading')) {
@@ -1054,7 +1107,7 @@ export class RoomManager {
       this.broadcastPuzzleState(room, playerId, 'item_dropped');
     }
     if (room.phase === 'loading') {
-      this.maybeTransitionLoadingToPlaying(room, now);
+      this.maybeTransitionLoadingToIntro(room, now);
     }
   }
 
@@ -1141,6 +1194,11 @@ export class RoomManager {
         loadingStartedAt: null,
         loadingDeadlineMs: null,
         lastLoadingSecBroadcast: -1,
+        introStartedAt: null,
+        introDurationSec: this.introDurationSec,
+        introCapturedPlayerId: null,
+        introCast: [],
+        introSkipVotes: new Set(),
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
@@ -1280,7 +1338,7 @@ export class RoomManager {
         const replacedRecord = room.replacedCapturados.get(msg.reconnectToken);
         if (
           replacedRecord &&
-          (room.phase === 'playing' || room.phase === 'loading') &&
+          (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'intro') &&
           room.players.size < MAX_ROOM_PLAYERS
         ) {
           const catId = this.pickAvailableCat(room, replacedRecord.catId);
@@ -1475,9 +1533,19 @@ export class RoomManager {
           this.sendError(sink, 'NOT_HOST', 'Solo el anfitrión puede volver a la sala.');
           return;
         }
-        if (room.phase !== 'playing') return;
+        if (room.phase !== 'playing' && room.phase !== 'intro') return;
         this.resetRoomToLobby(room);
         this.broadcastRoomState(room);
+        return;
+      }
+
+      case 'vote_skip_intro': {
+        if (room.phase !== 'intro') return;
+        player.loaded = true;
+        room.introSkipVotes.add(player.id);
+        if (!this.maybeSkipIntroByVotes(room, now)) {
+          this.broadcastRoomState(room);
+        }
         return;
       }
 
@@ -1487,7 +1555,42 @@ export class RoomManager {
             player.loaded = true;
             this.broadcastRoomState(room);
           }
-          this.maybeTransitionLoadingToPlaying(room, now);
+          this.maybeTransitionLoadingToIntro(room, now);
+          return;
+        }
+        if (room.phase === 'intro') {
+          const wasLoaded = player.loaded;
+          player.loaded = true;
+          player.lastStateServerMs = now;
+          player.lastSeq = 0;
+          if (!wasLoaded) {
+            this.broadcastRoomState(room);
+          }
+          if (room.introStartedAt !== null && room.introCapturedPlayerId) {
+            const currentSpawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+            for (const p of room.players.values()) {
+              if (p.role === 'capturado') continue;
+              currentSpawns[p.id] = {
+                x: p.state.x,
+                y: p.state.y,
+                z: p.state.z,
+                yaw: p.state.yaw,
+              };
+            }
+            player.sink?.send({
+              type: 'match_intro',
+              room: this.serializeRoom(room, now),
+              introStartedAt: room.introStartedAt,
+              durationSec: room.introDurationSec,
+              capturedPlayerId: room.introCapturedPlayerId,
+              cast: room.introCast.map((entry) => ({ ...entry })),
+              spawns: currentSpawns,
+              doors: this.serializeDoors(room),
+              playersState: this.serializePlayersState(room),
+              ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+              serverTime: now,
+            });
+          }
           return;
         }
         if (room.phase === 'playing') {
@@ -1613,6 +1716,11 @@ export class RoomManager {
     room.loadingStartedAt = null;
     room.loadingDeadlineMs = null;
     room.lastLoadingSecBroadcast = -1;
+    room.introStartedAt = null;
+    room.introDurationSec = this.introDurationSec;
+    room.introCapturedPlayerId = null;
+    room.introCast = [];
+    room.introSkipVotes.clear();
     room.insufficientPlayersSince = null;
     room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
@@ -1638,6 +1746,11 @@ export class RoomManager {
     room.loadingStartedAt = now;
     room.loadingDeadlineMs = now + LOADING_TIMEOUT_MS;
     room.lastLoadingSecBroadcast = Math.ceil(LOADING_TIMEOUT_MS / 1000);
+    room.introStartedAt = null;
+    room.introDurationSec = this.introDurationSec;
+    room.introCapturedPlayerId = null;
+    room.introCast = [];
+    room.introSkipVotes.clear();
     room.insufficientPlayersSince = null;
     room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
@@ -1699,7 +1812,7 @@ export class RoomManager {
     }
   }
 
-  private maybeTransitionLoadingToPlaying(room: Room, now: number): void {
+  private maybeTransitionLoadingToIntro(room: Room, now: number): void {
     if (room.phase !== 'loading') return;
     const connected = Array.from(room.players.values()).filter((p) => p.connected);
     if (connected.length < MIN_MATCH_PLAYERS) return;
@@ -1707,18 +1820,17 @@ export class RoomManager {
     const hasConnectedRes = connected.some((p) => p.role === 'rescatador');
     if (!hasConnectedCap || !hasConnectedRes) return;
     if (connected.every((p) => p.loaded)) {
-      this.transitionLoadingToPlaying(room, now);
+      this.transitionLoadingToIntro(room, now);
     }
   }
 
-  private transitionLoadingToPlaying(room: Room, now: number): void {
+  private transitionLoadingToIntro(room: Room, now: number): void {
     if (room.phase !== 'loading') return;
 
-    // Never start without a connected capturado AND at least one connected rescuer
+    // Never start intro without a connected capturado AND at least one connected rescuer
     let connected = Array.from(room.players.values()).filter((p) => p.connected);
     let hasConnectedCap = connected.some((p) => p.role === 'capturado');
     if (!hasConnectedCap) {
-      // Remove any disconnected capturado (saving token so they return as rescuer)
       for (const [pid, p] of room.players.entries()) {
         if (p.role === 'capturado' && !p.connected) {
           room.replacedCapturados.set(p.reconnectToken, {
@@ -1741,13 +1853,132 @@ export class RoomManager {
       return;
     }
 
-    room.phase = 'playing';
-    room.matchStartedAt = now;
+    const orderedPlayers = Array.from(room.players.values()).sort((a, b) => a.joinedAt - b.joinedAt);
+    const capturado = orderedPlayers.find((p) => p.role === 'capturado');
+    if (!capturado) {
+      this.endMatchInsufficientPlayers(room, now);
+      return;
+    }
+
+    room.phase = 'intro';
+    room.matchStartedAt = null;
     room.loadingStartedAt = null;
     room.loadingDeadlineMs = null;
     room.lastLoadingSecBroadcast = -1;
     room.insufficientPlayersSince = null;
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+    room.introStartedAt = now;
+    room.introDurationSec = this.introDurationSec;
+    room.introCapturedPlayerId = capturado.id;
+    room.introSkipVotes.clear();
+    room.introCast = orderedPlayers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      catId: p.catId,
+      isCaptured: p.id === capturado.id,
+    }));
+
+    const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    for (const p of room.players.values()) {
+      p.lastStateServerMs = now;
+      p.lastSeq = 0;
+      if (p.role === 'capturado') continue;
+      spawns[p.id] = {
+        x: p.state.x,
+        y: p.state.y,
+        z: p.state.z,
+        yaw: p.state.yaw,
+      };
+    }
+
+    const serializedRoom = this.serializeRoom(room, now);
+    const serializedDoors = this.serializeDoors(room);
+    const serializedPlayers = this.serializePlayersState(room);
+    const publicPuzzle = room.puzzle ? clonePublicPuzzleState(room.puzzle) : undefined;
+    const castCopy = room.introCast.map((entry) => ({ ...entry }));
+
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.sink) continue;
+      if (p.loaded) {
+        p.sink.send({
+          type: 'match_intro',
+          room: serializedRoom,
+          introStartedAt: room.introStartedAt,
+          durationSec: room.introDurationSec,
+          capturedPlayerId: room.introCapturedPlayerId,
+          cast: castCopy,
+          spawns,
+          doors: serializedDoors,
+          playersState: serializedPlayers,
+          ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
+          serverTime: now,
+        });
+      } else {
+        p.sink.send({
+          type: 'room_state',
+          room: serializedRoom,
+          serverTime: now,
+        });
+      }
+    }
+  }
+
+  private maybeSkipIntroByVotes(room: Room, now: number): boolean {
+    if (room.phase !== 'intro') return false;
+    const eligible = this.getIntroEligibleVoters(room);
+    if (eligible.length === 0) return false;
+    if (eligible.every((p) => room.introSkipVotes.has(p.id))) {
+      this.transitionIntroToPlaying(room, now);
+      return true;
+    }
+    return false;
+  }
+
+  private transitionIntroToPlaying(room: Room, now: number): void {
+    if (room.phase !== 'intro') return;
+
+    // If the capturado left during the intro, pick a replacement NOW (never mid-intro).
+    const allPlayers = Array.from(room.players.values());
+    let existingCapturado = allPlayers.find((p) => p.role === 'capturado');
+    if (!existingCapturado) {
+      const connectedRescuers = allPlayers.filter((p) => p.connected && p.role === 'rescatador');
+      const loadedRescuers = connectedRescuers.filter((p) => p.loaded);
+      const candidates =
+        loadedRescuers.length > 0
+          ? loadedRescuers
+          : connectedRescuers.length > 0
+            ? connectedRescuers
+            : allPlayers.filter((p) => p.role === 'rescatador');
+      // Only promote if at least 1 other rescuer will remain after promotion
+      const totalRescuers = allPlayers.filter((p) => p.role === 'rescatador').length;
+      if (candidates.length > 0 && totalRescuers >= 2) {
+        const chosen = candidates[crypto.randomInt(0, candidates.length)];
+        this.releasePlayerHidingSpot(room, chosen, true);
+        chosen.state.oculto = false;
+        chosen.state.flashlightFocused = false;
+        this.dropPlayerCarriedItems(room, chosen);
+        chosen.role = 'capturado';
+        existingCapturado = chosen;
+      }
+    }
+
+    const finalPlayers = Array.from(room.players.values());
+    const hasCapturado = finalPlayers.some((p) => p.role === 'capturado');
+    const hasRescuer = finalPlayers.some((p) => p.role === 'rescatador');
+    if (!hasCapturado || !hasRescuer || finalPlayers.length < MIN_MATCH_PLAYERS) {
+      this.endMatchInsufficientPlayers(room, now);
+      return;
+    }
+
+    room.phase = 'playing';
+    room.matchStartedAt = now;
+    room.introStartedAt = null;
+    room.introCapturedPlayerId = null;
+    room.introCast = [];
+    room.introSkipVotes.clear();
+    room.insufficientPlayersSince = null;
+    room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
+    this.updateInsufficientPlayersMarker(room, now);
 
     const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
     for (const p of room.players.values()) {
@@ -2376,12 +2607,18 @@ export class RoomManager {
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
     this.updateInsufficientPlayersMarker(room, now);
+    if (room.phase === 'intro') {
+      if (!this.maybeSkipIntroByVotes(room, now)) {
+        this.broadcastRoomState(room);
+      }
+      return;
+    }
     this.broadcastRoomState(room);
     if (droppedItems) {
       this.broadcastPuzzleState(room, player.id, 'item_dropped');
     }
     if (room.phase === 'loading') {
-      this.maybeTransitionLoadingToPlaying(room, now);
+      this.maybeTransitionLoadingToIntro(room, now);
     }
   }
 
@@ -2541,22 +2778,24 @@ export class RoomManager {
     for (const [code, room] of this.rooms.entries()) {
       let roomChanged = false;
 
-      // 1. Expire players disconnected for >= 60 seconds
+      // 1. Expire players disconnected for >= 60 seconds (never expire mid-intro; rule applies after intro)
       let capturadoExpired = false;
-      for (const [pid, p] of room.players.entries()) {
-        if (!p.connected && p.disconnectedAt !== null && now - p.disconnectedAt >= RECONNECT_GRACE_MS) {
-          if (p.role === 'capturado' && (room.phase === 'playing' || room.phase === 'loading')) {
-            room.replacedCapturados.set(p.reconnectToken, {
-              name: p.name,
-              catId: p.catId,
-              replacedAt: now,
-            });
-            capturadoExpired = true;
-          }
-          room.players.delete(pid);
-          roomChanged = true;
-          if (room.hostId === pid) {
-            this.ensureValidHost(room);
+      if (room.phase !== 'intro') {
+        for (const [pid, p] of room.players.entries()) {
+          if (!p.connected && p.disconnectedAt !== null && now - p.disconnectedAt >= RECONNECT_GRACE_MS) {
+            if (p.role === 'capturado' && (room.phase === 'playing' || room.phase === 'loading')) {
+              room.replacedCapturados.set(p.reconnectToken, {
+                name: p.name,
+                catId: p.catId,
+                replacedAt: now,
+              });
+              capturadoExpired = true;
+            }
+            room.players.delete(pid);
+            roomChanged = true;
+            if (room.hostId === pid) {
+              this.ensureValidHost(room);
+            }
           }
         }
       }
@@ -2594,13 +2833,24 @@ export class RoomManager {
       // 3. Loading phase timeout (max 60 s) & 1 Hz countdown broadcast
       if (room.phase === 'loading') {
         if (room.loadingDeadlineMs !== null && now >= room.loadingDeadlineMs) {
-          this.transitionLoadingToPlaying(room, now);
+          this.transitionLoadingToIntro(room, now);
         } else if (room.loadingDeadlineMs !== null) {
           const secLeft = Math.max(0, Math.ceil((room.loadingDeadlineMs - now) / 1000));
           if (secLeft !== room.lastLoadingSecBroadcast) {
             room.lastLoadingSecBroadcast = secLeft;
             this.broadcastRoomState(room);
           }
+        }
+        continue;
+      }
+
+      // 3b. Intro phase: clock, puzzles, movement and doors are paused until intro completes or all skip
+      if (room.phase === 'intro') {
+        if (
+          room.introStartedAt !== null &&
+          now >= room.introStartedAt + room.introDurationSec * 1000
+        ) {
+          this.transitionIntroToPlaying(room, now);
         }
         continue;
       }

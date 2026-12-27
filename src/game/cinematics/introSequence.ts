@@ -18,6 +18,7 @@ export type IntroSceneMode = 'pool' | 'pool_day' | 'underwater' | 'underwater_da
 export interface IntroCastConfig {
   catIds: CatModelId[];
   capturedCatId: CatModelId;
+  customNames?: Partial<Record<CatModelId, string>>;
 }
 
 export interface IntroCinematicContext {
@@ -245,7 +246,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
       duration: 9.0,
       onEnter: (ctx) => {
         const castCfg = ctx.getIntroCastConfig();
-        ctx.level1.setIntroCast(castCfg.catIds, castCfg.capturedCatId);
+        ctx.level1.setIntroCast(castCfg.catIds, castCfg.capturedCatId, castCfg.customNames);
         ctx.level1.reset();
         ctx.setSceneMode('pool_day');
         ctx.level1.setCastVisible(true);
@@ -901,7 +902,10 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
             const { companions } = getCast(ctx);
             return {
               speaker: companions[0]?.name ?? ctx.getAllyName(),
-              text: 'No lo vamos a dejar solo.',
+              text:
+                companions.length === 1
+                  ? 'No te voy a dejar ahí.'
+                  : 'No lo vamos a dejar solo.',
               tone: 'ally',
             };
           },
@@ -1453,4 +1457,12 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
       },
     },
   ];
+}
+
+/**
+ * Reuses Shots 1–5 (31 s daytime summer pool) for multiplayer intros,
+ * driven by the room's real cats, player names, and server-assigned capturado.
+ */
+export function createMultiplayerPoolIntroShots(): CinematicShot<IntroCinematicContext>[] {
+  return createIntroShots().slice(0, 5);
 }

@@ -10,6 +10,9 @@ export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const RECONNECT_GRACE_MS = 60_000;
 export const EMPTY_ROOM_TTL_MS = 120_000;
 export const LOADING_TIMEOUT_MS = 60_000;
+export const MP_INTRO_POOL_DURATION_SEC = 31;
+export const MP_INTRO_WAKE_DURATION_SEC = 8;
+export const MP_INTRO_DURATION_SEC = MP_INTRO_POOL_DURATION_SEC + MP_INTRO_WAKE_DURATION_SEC;
 export const MAX_TOTAL_ROOMS = 100;
 export const CREATE_ROOM_COOLDOWN_MS = 5_000;
 export const SNAPSHOT_HZ = 15;
@@ -31,7 +34,7 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
   nightmare: { id: 'nightmare', label: 'Pesadilla', minutes: 15, durationSec: 15 * 60 },
 };
 
-export type RoomPhase = 'lobby' | 'loading' | 'playing';
+export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'playing';
 export type PlayerRole = 'capturado' | 'rescatador';
 export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
 export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';
@@ -184,6 +187,22 @@ export interface RemotePlayerSnapshot extends PlayerStateSample {
   ts: number;
 }
 
+export interface IntroCastEntry {
+  id: string;
+  name: string;
+  catId: CatModelId;
+  isCaptured: boolean;
+}
+
+export interface IntroSyncState {
+  startedAt: number;
+  durationSec: number;
+  capturedPlayerId: string;
+  cast: IntroCastEntry[];
+  skipVoterIds: string[];
+  skipEligibleCount: number;
+}
+
 export interface RoomSnapshot {
   code: string;
   phase: RoomPhase;
@@ -193,6 +212,7 @@ export interface RoomSnapshot {
   remainingSec: number;
   loadingRemainingSec: number;
   capturadoSignalLost?: boolean;
+  intro?: IntroSyncState;
   players: RoomPlayerInfo[];
 }
 
@@ -224,6 +244,7 @@ export type ClientMessage =
   | { type: 'start_match' }
   | { type: 'return_to_lobby' }
   | { type: 'map_loaded' }
+  | { type: 'vote_skip_intro' }
   | { type: 'player_state'; seq: number; state: PlayerStateSample }
   | { type: 'toggle_door'; objectId: string; nodeName: string }
   | { type: 'enter_hiding'; spotId: string }
@@ -258,6 +279,19 @@ export type ServerMessage =
       puzzleState?: PublicPuzzleState;
       capturedSecrets?: CapturedSecrets | null;
       chatHistory?: ChatMessage[];
+      serverTime: number;
+    }
+  | {
+      type: 'match_intro';
+      room: RoomSnapshot;
+      introStartedAt: number;
+      durationSec: number;
+      capturedPlayerId: string;
+      cast: IntroCastEntry[];
+      spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+      doors: DoorSyncState[];
+      playersState: Record<string, RemotePlayerSnapshot>;
+      puzzleState?: PublicPuzzleState;
       serverTime: number;
     }
   | {
@@ -583,6 +617,9 @@ export function parseClientMessage(
 
     case 'map_loaded':
       return { ok: true, msg: { type: 'map_loaded' } };
+
+    case 'vote_skip_intro':
+      return { ok: true, msg: { type: 'vote_skip_intro' } };
 
     case 'player_state': {
       if (!isFiniteNum(obj.seq, 0, 1e12) || !obj.state || typeof obj.state !== 'object') {

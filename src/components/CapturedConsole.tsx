@@ -92,7 +92,7 @@ const SignoGlyph: React.FC<{ signo: Signo; className?: string }> = ({
   );
 };
 
-const CrtStaticCanvas: React.FC<{ reducedMotion: boolean }> = ({ reducedMotion }) => {
+export const CrtStaticCanvas: React.FC<{ reducedMotion: boolean }> = ({ reducedMotion }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {

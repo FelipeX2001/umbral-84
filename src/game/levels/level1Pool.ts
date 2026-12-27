@@ -211,6 +211,7 @@ export class Level1PoolScene {
   private readonly tileWallMat: THREE.MeshStandardMaterial;
   private readonly poolFloorMat: THREE.MeshStandardMaterial;
   private readonly poolFloorMesh: THREE.Mesh;
+  private readonly abyssBoxGroup = new THREE.Group();
   private readonly abyssStainMesh: THREE.Mesh;
   private readonly abyssStainMat: THREE.MeshBasicMaterial;
   private readonly radioLedMat: THREE.MeshStandardMaterial;
@@ -219,6 +220,9 @@ export class Level1PoolScene {
   private readonly forestEnvGroup = new THREE.Group();
   private forestAssetsLoaded = false;
   private forestAssetsPromise: Promise<void> | null = null;
+  private introLoadProgress = 0;
+  private introLoadLabel = 'Cargando entorno...';
+  private readonly introLoadListeners = new Set<(progress: number, label: string) => void>();
   private windUniformRef: { value: number } | null = null;
   private readonly ownTextures: THREE.Texture[] = [];
 
@@ -350,6 +354,33 @@ export class Level1PoolScene {
     wallE.rotation.y = -Math.PI / 2;
     wallE.position.set(5, -1.15, 0);
     this.group.add(this.poolFloorMesh, wallN, wallS, wallW, wallE);
+
+    // Unlit pure-black abyss box beneath the pool floor (10 x 16 m, y = -2.4 to y = -7.0)
+    // Shown strictly when the pool floor is hidden so the sky color never leaks through the water
+    const abyssMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+    const shaftH = 4.64; // y = -2.36 down to -7.0 (slight top overlap prevents any seam with walls)
+    const shaftCenterY = -4.68;
+    const abyssBottom = new THREE.Mesh(new THREE.PlaneGeometry(10.08, 16.08), abyssMat);
+    abyssBottom.rotation.x = -Math.PI / 2;
+    abyssBottom.position.set(0, -7.0, 0);
+    const abyssN = new THREE.Mesh(new THREE.PlaneGeometry(10.08, shaftH), abyssMat);
+    abyssN.position.set(0, shaftCenterY, -8.02);
+    const abyssS = new THREE.Mesh(new THREE.PlaneGeometry(10.08, shaftH), abyssMat);
+    abyssS.rotation.y = Math.PI;
+    abyssS.position.set(0, shaftCenterY, 8.02);
+    const abyssW = new THREE.Mesh(new THREE.PlaneGeometry(16.08, shaftH), abyssMat);
+    abyssW.rotation.y = Math.PI / 2;
+    abyssW.position.set(-5.02, shaftCenterY, 0);
+    const abyssE = new THREE.Mesh(new THREE.PlaneGeometry(16.08, shaftH), abyssMat);
+    abyssE.rotation.y = -Math.PI / 2;
+    abyssE.position.set(5.02, shaftCenterY, 0);
+    this.abyssBoxGroup.add(abyssBottom, abyssN, abyssS, abyssW, abyssE);
+    this.abyssBoxGroup.visible = false;
+    this.group.add(this.abyssBoxGroup);
 
     // Spreading black abyss stain/hole sitting just above pool floor (used in daytime intro Shots 2-5)
     const abyssTex = createAbyssStainTexture();
@@ -688,22 +719,54 @@ export class Level1PoolScene {
     this.radioLedMat.emissiveIntensity = intensity;
   }
 
-  /**
-   * Loads casa_ruina at (0, 0, -23) (no rotation) and InstancedMesh forest trees
-   * (pino_alto, pino_joven, roble_viejo) from the forest3d bundles.
-   * Safe to call multiple times (idempotent promise).
-   */
-  public loadIntroAssets(quality: QualityLevel, maxAnisotropy = 4): Promise<void> {
-    if (this.forestAssetsLoaded) return Promise.resolve();
-    if (this.forestAssetsPromise) return this.forestAssetsPromise;
+  public isIntroAssetsLoaded(): boolean {
+    return this.forestAssetsLoaded;
+  }
 
+  private emitIntroLoadProgress(progress: number, label: string): void {
+    this.introLoadProgress = THREE.MathUtils.clamp(progress, 0, 1);
+    this.introLoadLabel = label;
+    for (const cb of this.introLoadListeners) {
+      cb(this.introLoadProgress, this.introLoadLabel);
+    }
+  }
+
+  /**
+   * Loads casa_ruina at (0, 0, -23) (no rotation), InstancedMesh forest trees
+   * (pino_alto, pino_joven, roble_viejo), and the animated demonio GLB.
+   * Safe to call multiple times (idempotent promise with shared progress listeners).
+   */
+  public loadIntroAssets(
+    quality: QualityLevel,
+    maxAnisotropy = 4,
+    onProgress?: (progress: number, label: string) => void,
+  ): Promise<void> {
+    if (this.forestAssetsLoaded) {
+      onProgress?.(1, 'Escena lista');
+      return Promise.resolve();
+    }
+    if (onProgress) {
+      this.introLoadListeners.add(onProgress);
+      onProgress(Math.max(0.05, this.introLoadProgress), this.introLoadLabel);
+    }
+    if (this.forestAssetsPromise) {
+      return this.forestAssetsPromise.finally(() => {
+        if (onProgress) this.introLoadListeners.delete(onProgress);
+      });
+    }
+
+    this.emitIntroLoadProgress(0.08, 'Cargando casa, árboles y criatura...');
     this.forestAssetsPromise = this.doLoadIntroAssets(quality, maxAnisotropy)
       .then(() => {
         this.forestAssetsLoaded = true;
+        this.emitIntroLoadProgress(1, 'Escena lista');
       })
       .catch((err) => {
         this.forestAssetsPromise = null;
-        console.warn('[Level1PoolScene] Error cargando casa_ruina/árboles:', err);
+        console.warn('[Level1PoolScene] Error cargando casa_ruina/árboles/demonio:', err);
+      })
+      .finally(() => {
+        this.introLoadListeners.clear();
       });
     return this.forestAssetsPromise;
   }
@@ -717,6 +780,7 @@ export class Level1PoolScene {
       import('../assets/forest3d/forestProps'),
     ]);
     this.windUniformRef = VIENTO.tiempo;
+    this.emitIntroLoadProgress(0.22, 'Descargando modelos de la piscina...');
 
     const foliageHooked = new Set<THREE.Material>();
     const configureMaterials = (root: THREE.Object3D): void => {
@@ -742,18 +806,34 @@ export class Level1PoolScene {
     };
 
     // 1. Load abandoned house (casa_ruina), forest nature pack, and intro demon GLB in parallel
+    let doneCount = 0;
+    const bumpBuf = (label: string) => {
+      doneCount += 1;
+      this.emitIntroLoadProgress(0.22 + (doneCount / 3) * 0.36, label);
+    };
     const [houseBuf, natBuf, demonBuf] = await Promise.all([
-      getPropBuffer('casa_ruina'),
-      getNaturalezaBuffer(),
-      getMonsterBuffer('demonio'),
+      getPropBuffer('casa_ruina').then((b) => {
+        bumpBuf('Descomprimiendo casa...');
+        return b;
+      }),
+      getNaturalezaBuffer().then((b) => {
+        bumpBuf('Descomprimiendo bosque...');
+        return b;
+      }),
+      getMonsterBuffer('demonio').then((b) => {
+        bumpBuf('Descomprimiendo criatura...');
+        return b;
+      }),
     ]);
 
+    this.emitIntroLoadProgress(0.62, 'Construyendo entorno 3D...');
     const [houseGltf, natGltf, demonGltf] = await Promise.all([
       loader.parseAsync(houseBuf, ''),
       loader.parseAsync(natBuf, ''),
       loader.parseAsync(demonBuf, ''),
     ]);
 
+    this.emitIntroLoadProgress(0.84, 'Preparando animaciones...');
     if (demonGltf?.scene) {
       this.setupIntroDemon(demonGltf.scene, demonGltf.animations, aniso);
     }
@@ -947,7 +1027,11 @@ export class Level1PoolScene {
    * Configures the intro cast for 2 to 5 cats and identifies which cat is captured.
    * Reuses rigs by catId so switching characters or replaying the intro never leaks memory.
    */
-  public setIntroCast(catIds: CatModelId[], capturedCatId: CatModelId): IntroCatActor[] {
+  public setIntroCast(
+    catIds: CatModelId[],
+    capturedCatId: CatModelId,
+    customNames?: Partial<Record<CatModelId, string>>,
+  ): IntroCatActor[] {
     const unique: CatModelId[] = [];
     const seen = new Set<CatModelId>();
     for (const id of catIds) {
@@ -992,7 +1076,7 @@ export class Level1PoolScene {
         this.introActorsGroup.add(container);
         actor = {
           catId: id,
-          name: getCatProfile(id).name,
+          name: customNames?.[id] ?? getCatProfile(id).name,
           isCaptured: id === capturedCatId,
           container,
           rig,
@@ -1000,7 +1084,7 @@ export class Level1PoolScene {
         this.castByCatId.set(id, actor);
       }
       actor.isCaptured = id === capturedCatId;
-      actor.name = getCatProfile(id).name;
+      actor.name = customNames?.[id] ?? getCatProfile(id).name;
       actor.container.visible = true;
       actor.rig.contactShadow.visible = false;
       setCharacterRigCastShadow(actor.rig, this.daylightActive);
@@ -1406,6 +1490,7 @@ export class Level1PoolScene {
 
   public setPoolFloorVisible(visible: boolean): void {
     this.poolFloorMesh.visible = visible;
+    this.abyssBoxGroup.visible = !visible;
   }
 
   public setWaterOpacity(opacity: number): void {

@@ -1881,6 +1881,128 @@ export class RetroSynthAudio {
     noise.start(now, 0, dur);
   }
 
+  public playCellDrip(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const filter = this.ctx.createBiquadFilter();
+    osc.type = 'sine';
+    const baseFreq = 920 + Math.random() * 260;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.55, now + 0.055);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.85, now + 0.14);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.Q.setValueAtTime(2.6, now);
+
+    gain.gain.setValueAtTime(0.0008, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    // Subtle concrete cell echo
+    const echo = this.ctx.createOscillator();
+    const echoGain = this.ctx.createGain();
+    echo.type = 'sine';
+    echo.frequency.setValueAtTime(baseFreq * 1.25, now + 0.16);
+    echo.frequency.exponentialRampToValueAtTime(baseFreq * 0.9, now + 0.34);
+    echoGain.gain.setValueAtTime(0.0005, now + 0.16);
+    echoGain.gain.linearRampToValueAtTime(0.045, now + 0.175);
+    echoGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.36);
+    echo.connect(echoGain);
+    echoGain.connect(this.sfxGain);
+    echo.start(now + 0.16);
+    echo.stop(now + 0.38);
+  }
+
+  public playCellBreath(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Slow, tense inhale + exhale in a quiet dark cell
+    const phases = [
+      { start: 0, dur: 0.58, freqStart: 420, freqEnd: 620, peak: 0.085 },
+      { start: 0.72, dur: 0.75, freqStart: 560, freqEnd: 310, peak: 0.095 },
+    ];
+    for (const ph of phases) {
+      const t0 = now + ph.start;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(ph.freqStart, t0);
+      bp.frequency.linearRampToValueAtTime(ph.freqEnd, t0 + ph.dur);
+      bp.Q.setValueAtTime(3.2, t0);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0005, t0);
+      g.gain.linearRampToValueAtTime(ph.peak, t0 + ph.dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0005, t0 + ph.dur);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(t0, Math.random() * 0.5, ph.dur + 0.03);
+    }
+  }
+
+  public playCrtBootStatic(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Heavy CRT degauss thump
+    const thump = this.ctx.createOscillator();
+    const thumpGain = this.ctx.createGain();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(115, now);
+    thump.frequency.exponentialRampToValueAtTime(36, now + 0.32);
+    thumpGain.gain.setValueAtTime(0.001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.28, now + 0.018);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    thump.connect(thumpGain);
+    thumpGain.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + 0.4);
+
+    // High-voltage flyback tube whine settling down
+    const whine = this.ctx.createOscillator();
+    const whineGain = this.ctx.createGain();
+    whine.type = 'sine';
+    whine.frequency.setValueAtTime(4800, now + 0.03);
+    whine.frequency.exponentialRampToValueAtTime(3100, now + 1.1);
+    whineGain.gain.setValueAtTime(0.0005, now + 0.03);
+    whineGain.gain.linearRampToValueAtTime(0.032, now + 0.14);
+    whineGain.gain.exponentialRampToValueAtTime(0.0005, now + 1.2);
+    whine.connect(whineGain);
+    whineGain.connect(this.sfxGain);
+    whine.start(now + 0.03);
+    whine.stop(now + 1.25);
+
+    // Filtered green-phosphor static burst
+    const staticSrc = this.ctx.createBufferSource();
+    staticSrc.buffer = this.noiseBuffer;
+    const sf = this.ctx.createBiquadFilter();
+    sf.type = 'bandpass';
+    sf.frequency.setValueAtTime(1850, now);
+    sf.Q.setValueAtTime(1.1, now);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(0.18, now + 0.04);
+    sg.gain.exponentialRampToValueAtTime(0.025, now + 0.65);
+    sg.gain.exponentialRampToValueAtTime(0.0008, now + 1.45);
+    staticSrc.connect(sf);
+    sf.connect(sg);
+    sg.connect(this.sfxGain);
+    staticSrc.start(now, 0, 1.5);
+  }
+
   private scheduleRadioStep(time: number, step: number, distorted: boolean): void {
     if (!this.ctx || !this.musicGain) return;
     const idx = step % this.radioLeadNotes.length;

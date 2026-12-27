@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryCharging,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -26,6 +27,7 @@ import {
   WifiOff,
   Wind,
 } from 'lucide-react';
+import { CrtStaticCanvas } from './CapturedConsole';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
 import { MAX_CHAT_LENGTH, ChatMessage, formatClockMMSS } from '../shared/protocol';
@@ -128,28 +130,102 @@ export const GameHud: React.FC<GameHudProps> = ({
     }
   }, [matchVictory]);
 
-  // Level 1 Cinematic Intro Overlay
+  // Level 1 & Multiplayer Cinematic Intro Overlay
   if (hud.screen === 'cinematic_pool') {
+    const mpIntro = hud.multiplayer?.isIntro ? hud.multiplayer : null;
+    const bootSec = mpIntro?.capturedIntroBootSec ?? null;
+    const isCapturedBoot = bootSec !== null;
+    const crtPowered = bootSec !== null && bootSec >= 2.2;
+    const CRT_BOOT_MESSAGE = 'SUJETO 05 EN CELDA. INSTALACIÓN MERIDIANO.';
+    const typedChars =
+      bootSec !== null && bootSec >= 2.75
+        ? Math.min(CRT_BOOT_MESSAGE.length, Math.floor((bootSec - 2.75) * 11.5))
+        : 0;
+    const crtStaticOpacity =
+      bootSec !== null && bootSec >= 2.2
+        ? Math.max(0.16, 0.68 - Math.max(0, bootSec - 2.2) * 0.34)
+        : 0;
+    const crtFlashOpacity =
+      bootSec !== null && bootSec >= 2.2 && bootSec < 2.65
+        ? Math.max(0, 1 - (bootSec - 2.2) / 0.45)
+        : 0;
+    const cursorOn = bootSec !== null && Math.floor(bootSec * 2.4) % 2 === 0;
+
     return (
       <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between">
+        {/* Captured player's 8 s dark cell -> CRT power-on boot screen (behind letterbox bars) */}
+        {isCapturedBoot && (
+          <div className="fixed inset-0 z-0 bg-black flex items-center justify-center p-5 sm:p-8 pointer-events-none">
+            {crtPowered && (
+              <div className="relative w-full max-w-2xl aspect-[16/10] sm:aspect-[16/9] rounded-xl border-2 border-emerald-800/70 bg-[#030b06] shadow-[0_0_55px_rgba(16,185,129,0.18)] overflow-hidden flex flex-col items-center justify-center px-6 sm:px-10">
+                {/* Green phosphor snow settling after power-on */}
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{ opacity: crtStaticOpacity }}
+                >
+                  <CrtStaticCanvas reducedMotion={hud.reducedMotion} />
+                </div>
+
+                {/* CRT power-on horizontal beam flash */}
+                {crtFlashOpacity > 0.01 && (
+                  <div
+                    className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-2 bg-emerald-200 blur-[2px] pointer-events-none"
+                    style={{ opacity: crtFlashOpacity }}
+                  />
+                )}
+
+                {/* Scanlines */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none opacity-45"
+                  style={{
+                    backgroundImage:
+                      'repeating-linear-gradient(180deg, rgba(0,0,0,0.4) 0px, rgba(0,0,0,0.4) 2px, transparent 2px, transparent 4px)',
+                  }}
+                />
+
+                {/* Terminal boot output */}
+                <div className="relative z-10 w-full max-w-xl text-left font-mono">
+                  {bootSec !== null && bootSec >= 2.5 && (
+                    <p className="text-[11px] sm:text-xs tracking-[0.22em] text-emerald-500/80 mb-4 uppercase">
+                      MERIDIANO-OS v1.4 // TERMINAL CELDA 05
+                    </p>
+                  )}
+                  <p className="text-base sm:text-xl md:text-2xl font-semibold tracking-[0.12em] text-emerald-300 leading-relaxed drop-shadow-[0_0_10px_rgba(52,211,153,0.55)] min-h-[3.5rem]">
+                    <span>{CRT_BOOT_MESSAGE.slice(0, typedChars)}</span>
+                    {bootSec !== null && bootSec >= 2.55 && (
+                      <span
+                        className={`inline-block w-2.5 h-5 sm:h-6 align-middle ml-1 bg-emerald-300 ${
+                          cursorOn ? 'opacity-95' : 'opacity-0'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Top letterbox bar */}
         <div
           data-ui-control="true"
-          className="pointer-events-auto bg-[#03060d]/92 border-b border-slate-800/70 px-4 sm:px-6 py-3 flex items-center justify-between gap-4"
+          className="relative z-10 pointer-events-auto bg-[#03060d]/92 border-b border-slate-800/70 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2.5 sm:gap-4"
         >
-          <div className="flex items-center gap-3 text-xs sm:text-sm text-slate-300 truncate">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm text-slate-300 min-w-0">
             <span className="font-display text-base sm:text-lg tracking-wider text-slate-100 whitespace-nowrap">
               UMBRAL 84
             </span>
-            <span aria-hidden="true" className="text-slate-600">·</span>
-            <span className="text-slate-400 truncate">{hud.cinematicPhaseLabel}</span>
+            <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
+            <span className="text-slate-400 truncate hidden sm:inline">{hud.cinematicPhaseLabel}</span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleMute}
-              className="w-10 h-10 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors"
+              className="w-11 h-11 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 active:bg-slate-700 flex items-center justify-center transition-colors"
               aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
             >
               {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -157,16 +233,36 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               onClick={onSkipIntro}
-              className="h-10 px-3.5 rounded-lg bg-slate-900/90 border border-slate-600/80 text-slate-100 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              aria-pressed={mpIntro ? mpIntro.hasVotedSkipIntro : undefined}
+              className={`min-h-[44px] px-4 py-2 rounded-lg border text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 touch-manipulation ${
+                mpIntro?.hasVotedSkipIntro
+                  ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-200'
+                  : 'bg-slate-900/95 border-slate-600/85 text-slate-100 hover:bg-slate-800 active:bg-slate-700'
+              }`}
             >
-              <span>Saltar intro</span>
-              <FastForward className="w-3.5 h-3.5" />
+              {mpIntro ? (
+                <>
+                  <span>
+                    Saltar ({mpIntro.introSkipVotes} de {Math.max(1, mpIntro.introSkipEligible)})
+                  </span>
+                  {mpIntro.hasVotedSkipIntro ? (
+                    <Check className="w-4 h-4 text-emerald-300" />
+                  ) : (
+                    <FastForward className="w-3.5 h-3.5" />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span>Saltar intro</span>
+                  <FastForward className="w-3.5 h-3.5" />
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Bottom letterbox bar + Subtitles */}
-        <div className="bg-[#03060d]/92 border-t border-slate-800/70 px-4 sm:px-8 py-4 flex flex-col items-center gap-3">
+        {/* Bottom letterbox bar + Subtitles (strictly separated from top Skip control) */}
+        <div className="relative z-10 bg-[#03060d]/92 border-t border-slate-800/70 px-4 sm:px-8 py-4 flex flex-col items-center gap-3">
           {hud.subtitle ? (
             <div className="max-w-2xl text-center">
               <p

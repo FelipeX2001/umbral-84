@@ -1,6 +1,7 @@
 // Modelos 3D guardados como texto. No editar los archivos de datos.
 import { demonio } from './demonio';
 import { fantasma } from './fantasma';
+import { gato_atigrado } from './gato_atigrado';
 import { gato_blanco } from './gato_blanco';
 import { gato_crema } from './gato_crema';
 import { gato_gris } from './gato_gris';
@@ -10,6 +11,7 @@ import { lobo } from './lobo';
 const MODEL_DATA = {
   demonio,
   fantasma,
+  gato_atigrado,
   gato_blanco,
   gato_crema,
   gato_gris,

@@ -131,11 +131,42 @@ function createAbyssStainTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createSoftCloudTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 128);
+
+  const puffs: [number, number, number, number][] = [
+    [76, 74, 46, 0.55],
+    [116, 56, 56, 0.72],
+    [164, 62, 50, 0.65],
+    [198, 78, 36, 0.48],
+    [54, 82, 32, 0.42],
+    [136, 76, 54, 0.58],
+  ];
+  for (const [cx, cy, r, alpha] of puffs) {
+    const grad = ctx.createRadialGradient(cx, cy - r * 0.12, r * 0.08, cx, cy, r);
+    grad.addColorStop(0.0, `rgba(255, 253, 248, ${alpha})`);
+    grad.addColorStop(0.55, `rgba(240, 248, 255, ${alpha * 0.55})`);
+    grad.addColorStop(1.0, 'rgba(218, 236, 252, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function isForestTreeSpotBlocked(x: number, z: number): boolean {
   // Pool + concrete deck footprint
   if (Math.abs(x) < 14.5 && Math.abs(z) < 16.0) return true;
-  // casa_ruina at (0, 0, -23), GLB footprint ~ 14.02 x 14.43 + generous branch margin
-  if (Math.abs(x) < 11.5 && z > -34.5 && z < -12.5) return true;
+  // casa_piscina at (0, 0, -23), GLB footprint ~ 14.02 x 14.43 + generous branch margin (front yard kept open)
+  if (Math.abs(x) < 11.8 && z > -34.5 && z < -12.0) return true;
   // South camera corridor (character select & intro wide shots)
   if (Math.abs(x) < 10.5 && z > 11.0 && z < 23.0) return true;
   // East/West intro camera orbit clearance
@@ -190,7 +221,7 @@ export class Level1PoolScene {
   public readonly radioProp = new THREE.Group();
 
   public readonly waterSurfaceY = -0.22;
-  public readonly ladderWorldPos = new THREE.Vector3(4.95, 0, 2.8);
+  public readonly ladderWorldPos = new THREE.Vector3(-4.95, 0, -4.6);
 
   private readonly library: CharacterLibrary;
   private readonly contactShadowTex: THREE.Texture;
@@ -215,9 +246,13 @@ export class Level1PoolScene {
   private readonly abyssStainMesh: THREE.Mesh;
   private readonly abyssStainMat: THREE.MeshBasicMaterial;
   private readonly radioLedMat: THREE.MeshStandardMaterial;
+  private readonly dayCloudsGroup = new THREE.Group();
 
-  // Real forest trees (InstancedMesh) & abandoned house behind pool
+  // Real forest trees (InstancedMesh) & pool house (casa_piscina) behind pool
   private readonly forestEnvGroup = new THREE.Group();
+  private readonly houseWarmLightMats: THREE.MeshStandardMaterial[] = [];
+  private readonly houseTvLightMats: THREE.MeshStandardMaterial[] = [];
+  private readonly houseWindowMats: THREE.MeshStandardMaterial[] = [];
   private forestAssetsLoaded = false;
   private forestAssetsPromise: Promise<void> | null = null;
   private introLoadProgress = 0;
@@ -238,11 +273,13 @@ export class Level1PoolScene {
   private daylightActive = false;
 
   private readonly _colorTealNight = new THREE.Color(0x0b4c6b);
-  private readonly _colorTurquoiseDay = new THREE.Color(0x28c7d4);
+  private readonly _colorTurquoiseDay = new THREE.Color(0x09b8d4);
+  private readonly _colorTurquoiseEmissive = new THREE.Color(0x045d72);
   private readonly _colorAbyss = new THREE.Color(0x02040a);
   private readonly _colorWhite = new THREE.Color(0xffffff);
   private readonly _colorVoid = new THREE.Color(0x000000);
   private readonly _colorWallDark = new THREE.Color(0x162231);
+  private readonly _colorWindowNightEmissive = new THREE.Color(0xffc878);
 
   // Animated intro demon (loaded via GLTFLoader + SkeletonUtils.clone + AnimationMixer)
   private demonModel: THREE.Object3D | null = null;
@@ -344,15 +381,19 @@ export class Level1PoolScene {
     this.poolFloorMesh.receiveShadow = true;
     const wallN = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), this.tileWallMat);
     wallN.position.set(0, -1.15, -8);
+    wallN.receiveShadow = true;
     const wallS = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), this.tileWallMat);
     wallS.rotation.y = Math.PI;
     wallS.position.set(0, -1.15, 8);
+    wallS.receiveShadow = true;
     const wallW = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.5), this.tileWallMat);
     wallW.rotation.y = Math.PI / 2;
     wallW.position.set(-5, -1.15, 0);
+    wallW.receiveShadow = true;
     const wallE = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.5), this.tileWallMat);
     wallE.rotation.y = -Math.PI / 2;
     wallE.position.set(5, -1.15, 0);
+    wallE.receiveShadow = true;
     this.group.add(this.poolFloorMesh, wallN, wallS, wallW, wallE);
 
     // Unlit pure-black abyss box beneath the pool floor (10 x 16 m, y = -2.4 to y = -7.0)
@@ -402,7 +443,7 @@ export class Level1PoolScene {
     this.group.add(this.abyssStainMesh);
 
     // Animated PBR water surface (DoubleSide so it is visible from below in the underwater shot)
-    this.waterGeo = new THREE.PlaneGeometry(10, 16, 28, 36);
+    this.waterGeo = new THREE.PlaneGeometry(10, 16, 32, 42);
     this.waterGeo.rotateX(-Math.PI / 2);
     this.waterBasePositions = new Float32Array(this.waterGeo.attributes.position.array);
     this.waterMat = new THREE.MeshStandardMaterial({
@@ -411,6 +452,7 @@ export class Level1PoolScene {
       metalness: 0.25,
       transparent: true,
       opacity: 0.82,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.waterUniforms = enhancePoolWaterMaterial(this.waterMat);
@@ -432,23 +474,27 @@ export class Level1PoolScene {
     const dBase = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.35, 1.1), chromeMat);
     dBase.position.y = 0.175;
     dBase.castShadow = true;
+    dBase.receiveShadow = true;
     const dPlank = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.09, 2.8), boardMat);
     dPlank.position.set(0, 0.42, 0.9);
     dPlank.castShadow = true;
     dPlank.receiveShadow = true;
     const dRailL = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), chromeMat);
     dRailL.position.set(-0.34, 0.72, -0.2);
+    dRailL.castShadow = true;
     const dRailR = dRailL.clone();
     dRailR.position.x = 0.34;
     divingGroup.add(dBase, dPlank, dRailL, dRailR);
     this.group.add(divingGroup);
 
-    // Chrome ladder on east edge (x = 4.95, z = 2.8)
+    // Chrome ladder on west-north edge (x = -4.95, z = -4.6) — clear of all intro cameras
     const ladder = new THREE.Group();
     ladder.position.copy(this.ladderWorldPos);
+    ladder.rotation.y = Math.PI;
     for (let s = -1; s <= 1; s += 2) {
       const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.2, 8), chromeMat);
       rail.position.set(0.12, -0.2, s * 0.28);
+      rail.castShadow = true;
       ladder.add(rail);
     }
     for (let r = 0; r < 4; r++) {
@@ -458,13 +504,13 @@ export class Level1PoolScene {
     }
     this.group.add(ladder);
 
-    // 4 Flickering 1980s pool lamp poles (ordered far north -> near south)
+    // 4 Flickering 1980s pool lamp poles pushed to outer deck corners so no intro shot is blocked
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.72 });
     const poleCoords: [number, number][] = [
-      [-6.8, -6.5],
-      [6.8, -6.5],
-      [-6.8, 6.5],
-      [6.8, 6.5],
+      [-8.4, -8.8],
+      [8.4, -8.8],
+      [-8.6, 9.4],
+      [8.6, 9.4],
     ];
     poleCoords.forEach(([px, pz]) => {
       const poleGroup = new THREE.Group();
@@ -517,8 +563,13 @@ export class Level1PoolScene {
     shackGroup.add(shackBody, shackRoof, emergFixture, this.emergencyLight);
     this.group.add(shackGroup);
 
-    // Container for forest trees (InstancedMesh) + abandoned house behind pool (loaded async via loadIntroAssets)
+    // Container for forest trees (InstancedMesh) + pool house behind pool (loaded async via loadIntroAssets)
     this.group.add(this.forestEnvGroup);
+
+    // Soft summer sky clouds (shown only during daytime intro, high above house & treeline)
+    this.buildDayClouds();
+    this.dayCloudsGroup.visible = false;
+    this.group.add(this.dayCloudsGroup);
 
     // Daytime summer props (flotadores, toallas, pelota de playa, radio pequeña)
     const { beachBall, radioLedMat } = this.buildSummerProps();
@@ -547,8 +598,8 @@ export class Level1PoolScene {
     const initialCast = buildSinglePlayerIntroCast(initialCatId);
     this.setIntroCast(initialCast.catIds, initialCast.capturedCatId);
 
-    // Animated dark-dimension demon container (populated asynchronously by loadIntroAssets)
-    this.demonRoot.visible = true;
+    // Animated dark-dimension demon container (strictly hidden until Shot 3)
+    this.demonRoot.visible = false;
     this.group.add(this.demonRoot);
 
     // Rising dimensional ash / mist particles (clamped screen size + near-camera fade)
@@ -600,6 +651,8 @@ export class Level1PoolScene {
     for (let i = 0; i < 4; i++) {
       const band = new THREE.Mesh(stripeGeo, whiteBandMat);
       band.rotation.y = (i * Math.PI) / 2;
+      band.castShadow = true;
+      band.receiveShadow = true;
       this.rideFloatie.add(band);
     }
     this.rideFloatie.add(rideMain);
@@ -701,6 +754,70 @@ export class Level1PoolScene {
     this.summerPropsGroup.add(this.radioProp);
 
     return { beachBall, radioLedMat };
+  }
+
+  private buildDayClouds(): void {
+    const cloudTex = createSoftCloudTexture();
+    this.ownTextures.push(cloudTex);
+    const cloudMat = new THREE.MeshBasicMaterial({
+      map: cloudTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
+      fog: true,
+      side: THREE.DoubleSide,
+    });
+
+    // High, soft summer clouds arcing across the sky well above casa_piscina & treeline
+    const specs: { angle: number; dist: number; y: number; w: number; h: number }[] = [
+      { angle: -Math.PI * 0.50, dist: 82, y: 27, w: 30, h: 14 },
+      { angle: -Math.PI * 0.66, dist: 76, y: 24, w: 26, h: 12 },
+      { angle: -Math.PI * 0.34, dist: 78, y: 25, w: 28, h: 13 },
+      { angle: -Math.PI * 0.82, dist: 74, y: 23, w: 24, h: 11 },
+      { angle: -Math.PI * 0.18, dist: 74, y: 24, w: 25, h: 12 },
+      { angle: -Math.PI * 0.58, dist: 94, y: 34, w: 34, h: 15 },
+      { angle: -Math.PI * 0.42, dist: 92, y: 32, w: 32, h: 14 },
+      { angle: -Math.PI * 0.96, dist: 80, y: 25, w: 26, h: 12 },
+      { angle: -Math.PI * 0.04, dist: 80, y: 26, w: 26, h: 12 },
+      { angle: Math.PI * 0.16, dist: 82, y: 27, w: 24, h: 11 },
+      { angle: Math.PI * 0.84, dist: 82, y: 26, w: 24, h: 11 },
+      { angle: Math.PI * 0.42, dist: 86, y: 29, w: 28, h: 13 },
+      { angle: Math.PI * 0.60, dist: 86, y: 28, w: 28, h: 13 },
+    ];
+    for (const s of specs) {
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(s.w, s.h), cloudMat);
+      plane.position.set(Math.cos(s.angle) * s.dist, s.y, Math.sin(s.angle) * s.dist - 6);
+      plane.lookAt(0, s.y - 4, -6);
+      this.dayCloudsGroup.add(plane);
+    }
+  }
+
+  private applyHouseLightingState(): void {
+    if (this.daylightActive) {
+      for (const m of this.houseWarmLightMats) {
+        m.emissiveIntensity = 0;
+      }
+      for (const m of this.houseTvLightMats) {
+        m.emissiveIntensity = 0;
+      }
+      for (const m of this.houseWindowMats) {
+        m.emissive.setHex(0x000000);
+        m.emissiveIntensity = 0;
+      }
+    } else {
+      // Soft warm interior glow & softly lit windows for night title cover & character selector
+      for (const m of this.houseWarmLightMats) {
+        m.emissiveIntensity = 0.72;
+      }
+      for (const m of this.houseTvLightMats) {
+        m.emissiveIntensity = 0.22;
+      }
+      for (const m of this.houseWindowMats) {
+        m.emissive.copy(this._colorWindowNightEmissive);
+        m.emissiveIntensity = 0.45;
+      }
+    }
   }
 
   public resetSummerProps(): void {
@@ -805,14 +922,14 @@ export class Level1PoolScene {
       });
     };
 
-    // 1. Load abandoned house (casa_ruina), forest nature pack, and intro demon GLB in parallel
+    // 1. Load pool house (casa_piscina), forest nature pack, and intro demon GLB in parallel
     let doneCount = 0;
     const bumpBuf = (label: string) => {
       doneCount += 1;
       this.emitIntroLoadProgress(0.22 + (doneCount / 3) * 0.36, label);
     };
     const [houseBuf, natBuf, demonBuf] = await Promise.all([
-      getPropBuffer('casa_ruina').then((b) => {
+      getPropBuffer('casa_piscina').then((b) => {
         bumpBuf('Descomprimiendo casa...');
         return b;
       }),
@@ -842,16 +959,35 @@ export class Level1PoolScene {
       configureMaterials(houseGltf.scene);
       houseGltf.scene.position.set(0, 0, -23);
       houseGltf.scene.rotation.set(0, 0, 0);
+      const seenHouseMats = new Set<THREE.Material>();
       houseGltf.scene.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
+        if (!(child instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
+        let isGlass = false;
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial && !seenHouseMats.has(mat)) {
+            seenHouseMats.add(mat);
+            const matName = (mat.name || '').toLowerCase();
+            if (matName === 'luz_sala' || matName === 'luz_cocina' || matName === 'luz_cuartos') {
+              this.houseWarmLightMats.push(mat);
+            } else if (matName === 'luz_tele') {
+              this.houseTvLightMats.push(mat);
+            } else if (matName === 'vidrio') {
+              this.houseWindowMats.push(mat);
+              isGlass = true;
+            }
+          } else if ((mat.name || '').toLowerCase() === 'vidrio') {
+            isGlass = true;
+          }
         }
+        child.castShadow = !isGlass;
+        child.receiveShadow = true;
       });
+      this.applyHouseLightingState();
       this.forestEnvGroup.add(houseGltf.scene);
     }
 
-    // 2. Build InstancedMesh forest perimeter using pino_alto, pino_joven & roble_viejo
+    // 2. Build InstancedMesh forest perimeter (3 rings including distant skyline) using pino_alto, pino_joven & roble_viejo
     if (natGltf?.scene) {
       configureMaterials(natGltf.scene);
       natGltf.scene.updateMatrixWorld(true);
@@ -875,16 +1011,17 @@ export class Level1PoolScene {
         roble_viejo: [],
       };
 
-      // Deterministic natural grove around pool and behind/flanking casa_ruina
+      // Deterministic natural grove around pool, flanking & behind casa_piscina (plus outer distant treeline)
       let seed = 198407;
       const rand = () => {
         seed = (seed * 1664525 + 1013904223) >>> 0;
         return seed / 4294967296;
       };
 
-      const rings: { count: number; minR: number; maxR: number }[] = [
-        { count: 34, minR: 18.0, maxR: 25.0 },
-        { count: 36, minR: 26.0, maxR: 38.0 },
+      const rings: { count: number; minR: number; maxR: number; scaleMul: number }[] = [
+        { count: 32, minR: 18.5, maxR: 25.0, scaleMul: 1.0 },
+        { count: 38, minR: 26.0, maxR: 38.0, scaleMul: 1.08 },
+        { count: 56, minR: 39.5, maxR: 58.0, scaleMul: 1.26 },
       ];
       for (const ring of rings) {
         for (let i = 0; i < ring.count; i++) {
@@ -897,9 +1034,9 @@ export class Level1PoolScene {
           const r = rand();
           const kind: 'pino_alto' | 'pino_joven' | 'roble_viejo' =
             r < 0.44 ? 'pino_alto' : r < 0.76 ? 'pino_joven' : 'roble_viejo';
-          const scale =
+          const baseScale =
             kind === 'roble_viejo' ? 0.88 + rand() * 0.24 : 0.86 + rand() * 0.30;
-          buckets[kind].push({ x, z, s: scale, rotY: rand() * Math.PI * 2 });
+          buckets[kind].push({ x, z, s: baseScale * ring.scaleMul, rotY: rand() * Math.PI * 2 });
         }
       }
 
@@ -968,8 +1105,10 @@ export class Level1PoolScene {
       this.waterUniforms.uDaylight.value = 1.0;
       this.wallCausticUniforms.uDaylight.value = 1.0;
       this.floorCausticUniforms.uDaylight.value = 1.0;
-      this.waterMat.roughness = 0.11;
-      this.waterMat.metalness = 0.12;
+      this.waterMat.roughness = 0.1;
+      this.waterMat.metalness = 0.08;
+      this.waterMat.emissive.copy(this._colorTurquoiseEmissive);
+      this.waterMat.emissiveIntensity = 0.24;
 
       // Turn off night poles, underwater pool lamp & emergency red lamp in daylight
       this.setAllLamps(0, 0.04);
@@ -977,6 +1116,7 @@ export class Level1PoolScene {
       this.setEmergencyLight(0, 0.04);
 
       this.summerPropsGroup.visible = true;
+      this.dayCloudsGroup.visible = true;
     } else {
       this.lawnMat.color.setHex(0x0b141e);
       this.lawnMat.roughness = 0.94;
@@ -1000,9 +1140,14 @@ export class Level1PoolScene {
       this.floorCausticUniforms.uDaylight.value = 0.0;
       this.waterMat.roughness = 0.14;
       this.waterMat.metalness = 0.25;
+      this.waterMat.emissive.setHex(0x000000);
+      this.waterMat.emissiveIntensity = 0;
 
       this.summerPropsGroup.visible = false;
+      this.dayCloudsGroup.visible = false;
     }
+
+    this.applyHouseLightingState();
 
     for (const actor of this.introCast) {
       setCharacterRigCastShadow(actor.rig, activo);
@@ -1354,11 +1499,17 @@ export class Level1PoolScene {
 
   public setCastVisible(visible: boolean): void {
     this.introActorsGroup.visible = visible;
+    if (!visible) {
+      this.demonRoot.visible = false;
+    }
+  }
+
+  public setDemonVisible(visible: boolean): void {
     this.demonRoot.visible = visible;
   }
 
   public getTreadWaterY(rig: CharacterRig = this.protagonist): number {
-    return this.waterSurfaceY - rig.height * 0.52;
+    return this.waterSurfaceY - rig.height * 0.54;
   }
 
   private syncWaterLightingUniforms(): void {
@@ -1410,10 +1561,14 @@ export class Level1PoolScene {
     const t = THREE.MathUtils.clamp(amount, 0, 1);
     this.waterDarkness = t;
     const baseColor = this.daylightActive ? this._colorTurquoiseDay : this._colorTealNight;
-    const baseOpacity = this.daylightActive ? 0.48 : 0.82;
-    const darkOpacity = this.daylightActive ? 0.68 : 0.9;
+    const baseOpacity = this.daylightActive ? 0.62 : 0.82;
+    const darkOpacity = this.daylightActive ? 0.78 : 0.9;
     this.waterMat.color.copy(baseColor).lerp(this._colorAbyss, t);
     this.waterMat.opacity = THREE.MathUtils.lerp(baseOpacity, darkOpacity, t);
+    if (this.daylightActive) {
+      this.waterMat.emissive.copy(this._colorTurquoiseEmissive).lerp(this._colorVoid, t);
+      this.waterMat.emissiveIntensity = THREE.MathUtils.lerp(0.24, 0.0, t);
+    }
 
     // Pool floor turns into a pure black abyss so the submerged demon never visibly clips tiles
     this.poolFloorMat.color.copy(this._colorWhite).lerp(this._colorVoid, t);
@@ -1459,15 +1614,23 @@ export class Level1PoolScene {
     if (this.windUniformRef) {
       this.windUniformRef.value = elapsed;
     }
+    if (this.daylightActive) {
+      this.dayCloudsGroup.rotation.y = Math.sin(elapsed * 0.015) * 0.08;
+    }
 
     const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
-    const amp = Math.max(0.08, churn);
+    const amp = Math.max(this.daylightActive ? 0.22 : 0.08, churn) * (this.daylightActive ? 1.42 : 1.0);
+    const speed = Math.min(2.2, Math.max(0.75, churn));
     for (let i = 0; i < pos.count; i++) {
       const bx = this.waterBasePositions[i * 3];
       const bz = this.waterBasePositions[i * 3 + 2];
-      const wave =
-        Math.sin(bx * 1.4 + elapsed * 2.2 * Math.min(2.2, amp)) * 0.048 * amp +
-        Math.cos(bz * 1.1 - elapsed * 1.7 * Math.min(2.2, amp)) * 0.04 * amp;
+      let wave =
+        Math.sin(bx * 1.45 + elapsed * 2.35 * speed) * 0.048 * amp +
+        Math.cos(bz * 1.15 - elapsed * 1.85 * speed) * 0.042 * amp;
+      if (this.daylightActive) {
+        const dCenter = Math.hypot(bx - 0.3, bz - 0.35);
+        wave += Math.sin(dCenter * 2.8 - elapsed * 3.4) * 0.022 * Math.min(1.5, amp) / (1 + dCenter * 0.25);
+      }
       pos.setY(i, wave);
     }
     pos.needsUpdate = true;
@@ -1547,8 +1710,8 @@ export class Level1PoolScene {
       resetCharacterRigPose(actor.rig);
     }
 
-    // Reset animated demon cleanly to bajo_agua, strictly below water, glow off
-    this.demonRoot.visible = true;
+    // Reset animated demon cleanly to bajo_agua, hidden until Shot 3, glow off
+    this.demonRoot.visible = false;
     if (this.demonMixer) {
       this.demonMixer.stopAllAction();
       this.demonCurrentClip = null;

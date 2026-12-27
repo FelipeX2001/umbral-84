@@ -250,6 +250,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.level1.reset();
         ctx.setSceneMode('pool_day');
         ctx.level1.setCastVisible(true);
+        ctx.level1.setDemonVisible(false);
         ctx.level1.setPoolFloorVisible(true);
         ctx.level1.setWaterDarkness(0);
         ctx.level1.setAbyssStain(0, 0);
@@ -350,7 +351,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         if (t < 3.4) {
           captured.container.rotation.order = 'YXZ';
           captured.container.rotation.set(Math.PI * 0.45, Math.PI + Math.cos(t * 0.75) * 0.2, 0);
-          captured.container.position.set(capX, waterY - 0.14 + Math.sin(globalTime * 3.8) * 0.03, capZ);
+          captured.container.position.set(capX, waterY - 0.19 + Math.sin(globalTime * 3.8) * 0.03, capZ);
           animateHorizontalSwim(captured.rig, globalTime, 4.6);
         } else {
           const up = easeOutCubic(Math.min(1, (t - 3.4) / 0.85));
@@ -362,7 +363,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           );
           captured.container.position.set(
             capX,
-            THREE.MathUtils.lerp(waterY - 0.14, ctx.level1.getTreadWaterY(captured.rig), up) +
+            THREE.MathUtils.lerp(waterY - 0.19, ctx.level1.getTreadWaterY(captured.rig), up) +
               Math.sin(globalTime * 3.8) * 0.035,
             capZ,
           );
@@ -402,12 +403,12 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
             diver.container.rotation.set(THREE.MathUtils.lerp(-0.25, Math.PI * 0.52, u), 0.18, 0);
             animateJumpPose(diver.rig, u);
           } else if (t < 6.4) {
-            // Surface & swim playfully toward east-center
+            // Surface & swim playfully toward east-center (half-submerged)
             const u = easeInOutCubic((t - 2.58) / 3.82);
             const dx = THREE.MathUtils.lerp(0.7, 2.1, u);
             const dz = THREE.MathUtils.lerp(-3.65, -1.1, u);
             const yaw = Math.atan2(2.1 - 0.7, -1.1 - -3.65);
-            diver.container.position.set(dx, waterY - 0.14 + Math.sin(globalTime * 4.2) * 0.03, dz);
+            diver.container.position.set(dx, waterY - 0.19 + Math.sin(globalTime * 4.2) * 0.03, dz);
             diver.container.rotation.set(Math.PI * 0.45, yaw, 0);
             animateHorizontalSwim(diver.rig, globalTime + 1.2, 5.2);
           } else {
@@ -415,7 +416,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
             const up = easeOutCubic(Math.min(1, (t - 6.4) / 0.7));
             diver.container.position.set(
               2.1,
-              THREE.MathUtils.lerp(waterY - 0.14, ctx.level1.getTreadWaterY(diver.rig), up) +
+              THREE.MathUtils.lerp(waterY - 0.19, ctx.level1.getTreadWaterY(diver.rig), up) +
                 Math.sin(globalTime * 3.6) * 0.035,
               -1.1,
             );
@@ -456,7 +457,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           const nextAngle = angle + (i === 2 ? 0.1 : -0.1);
           const yaw = Math.atan2(Math.cos(nextAngle) - Math.cos(angle), Math.sin(nextAngle) - Math.sin(angle));
           extra.container.rotation.order = 'YXZ';
-          extra.container.position.set(ex, waterY - 0.14 + Math.sin(globalTime * 4 + i) * 0.03, ez);
+          extra.container.position.set(ex, waterY - 0.19 + Math.sin(globalTime * 4 + i) * 0.03, ez);
           extra.container.rotation.set(Math.PI * 0.45, yaw, 0);
           animateHorizontalSwim(extra.rig, globalTime + i * 1.4, 4.9);
         }
@@ -477,18 +478,18 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         );
         ctx.level1.spareFloatie.rotation.y = globalTime * 0.15;
 
-        // Sunny wide establishing sweep showing pool, diving board, casa_ruina & forest
-        const orbit = THREE.MathUtils.lerp(0.56, 0.92, easeInOutCubic(p));
-        const rad = THREE.MathUtils.lerp(12.2, 9.2, easeInOutCubic(p));
+        // Sunny wide establishing sweep showing pool, diving board, casa_piscina & forest
+        // Path stays strictly inside corner lamp poles & clear of ladder/trees in 16:9 and 9:16
+        const camP = easeInOutCubic(p);
         ctx.camera.position.set(
-          Math.sin(orbit) * rad,
-          THREE.MathUtils.lerp(4.4, 2.75, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(9.2, 6.4, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(3.8, 5.8, camP),
+          THREE.MathUtils.lerp(4.0, 2.85, camP),
+          THREE.MathUtils.lerp(10.2, 6.3, camP),
         );
         ctx.camera.lookAt(
-          THREE.MathUtils.lerp(-0.2, 0.1, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(0.65, 0.25, easeInOutCubic(p)),
-          THREE.MathUtils.lerp(-3.2, -1.2, easeInOutCubic(p)),
+          THREE.MathUtils.lerp(-0.15, 0.0, camP),
+          THREE.MathUtils.lerp(0.72, 0.32, camP),
+          THREE.MathUtils.lerp(-4.0, -1.2, camP),
         );
       },
     },
@@ -502,6 +503,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
       duration: 6.0,
       onEnter: (ctx) => {
         ctx.setSceneMode('pool_day');
+        ctx.level1.setDemonVisible(false);
         ctx.audio.setUnderwaterFilter(false);
         ctx.audio.setMode('pool_day');
         // Abruptly kill cicadas and distort the portable radio while still in broad daylight
@@ -603,12 +605,12 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           -1.65,
         );
 
-        // Uneasy slow push-in toward capturado & spreading black stain underneath
+        // Uneasy slow push-in toward capturado & spreading black stain underneath (clear of all poles)
         const camP = easeInOutCubic(p);
         ctx.camera.position.set(
-          THREE.MathUtils.lerp(6.8, 4.35, camP),
-          THREE.MathUtils.lerp(3.2, 2.35, camP),
-          THREE.MathUtils.lerp(6.1, 4.65, camP),
+          THREE.MathUtils.lerp(5.8, 4.15, camP),
+          THREE.MathUtils.lerp(2.9, 2.3, camP),
+          THREE.MathUtils.lerp(6.2, 4.55, camP),
         );
         ctx.camera.lookAt(0, THREE.MathUtils.lerp(0.0, -0.45, camP), 0.35);
       },
@@ -632,6 +634,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.level1.setWaterDarkness(0.42);
         ctx.level1.setUnderwaterLightPosition(0, -0.4, 0.6);
         ctx.level1.setUnderwaterLight(2.4);
+        ctx.level1.setDemonVisible(true);
         ctx.level1.playDemonClip('bajo_agua', 0, true);
         ctx.level1.positionDemonUprightSubmerged(undefined, -1.25);
         ctx.level1.setDemonGlow(0, 0);
@@ -713,6 +716,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.level1.setPoolFloorVisible(false);
         ctx.level1.setAbyssStain(4.8, 0.98, 0, 0.45);
         ctx.level1.setWaterDarkness(0.64);
+        ctx.level1.setDemonVisible(true);
         ctx.level1.positionDemonUprightSubmerged(undefined, -0.55);
         ctx.level1.playDemonClip('emerger', 0.2, true);
         ctx.level1.setDemonGlow(4.4, 3.8);
@@ -846,6 +850,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           captured.container.visible = false;
           ctx.level1.positionDemonSubmerged(0.35, 0.25, 0.75);
           ctx.level1.setDemonGlow(0, 0);
+          ctx.level1.setDemonVisible(false);
           ctx.setDanger(THREE.MathUtils.lerp(1.0, 0.4, smoothstep(4.55, 6.0, t)));
         }
 
@@ -856,9 +861,9 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
 
         const pCam = easeInOutCubic(Math.min(1, t / 5.5));
         ctx.camera.position.set(
-          THREE.MathUtils.lerp(5.8, 4.9, pCam) + sx,
-          THREE.MathUtils.lerp(2.2, 2.55, pCam) + sy,
-          THREE.MathUtils.lerp(6.4, 5.9, pCam),
+          THREE.MathUtils.lerp(5.4, 4.65, pCam) + sx,
+          THREE.MathUtils.lerp(2.25, 2.5, pCam) + sy,
+          THREE.MathUtils.lerp(6.1, 5.55, pCam),
         );
         ctx.camera.lookAt(
           THREE.MathUtils.lerp(0.45, 0.2, pCam),
@@ -883,6 +888,7 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         ctx.level1.setPoolFloorVisible(false);
         ctx.level1.setAbyssStain(4.6, 0.98, 0, 0.45);
         ctx.level1.setWaterDarkness(0.62);
+        ctx.level1.setDemonVisible(false);
         ctx.level1.positionDemonSubmerged(0, 0, 0.85);
         ctx.level1.setDemonGlow(0, 0);
 
@@ -987,9 +993,9 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         // Camera glides smoothly over the sunlit deck looking down at the companions & black hole
         const camP = easeInOutCubic(p);
         ctx.camera.position.set(
-          THREE.MathUtils.lerp(0.6, 0.0, camP),
+          THREE.MathUtils.lerp(0.55, 0.0, camP),
           THREE.MathUtils.lerp(3.15, 4.35, camP),
-          THREE.MathUtils.lerp(9.6, 7.2, camP),
+          THREE.MathUtils.lerp(9.15, 7.0, camP),
         );
         ctx.camera.lookAt(0, THREE.MathUtils.lerp(0.15, -0.35, camP), 0.45);
 

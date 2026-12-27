@@ -105,7 +105,7 @@ const P = (id: string, prop: PropName, x: number, z: number, grados = 0): Coloca
 const lugares: Colocado[] = [
   // Zona A: la casa. Unica salida: la puerta de atras, con la llave del estudio.
   { id: 'piscina', prop: 'piscina_umbral', x: 0, y: 0, z: 26, yaw: 0 },
-  P('casa', 'casa_piscina', 0, 3),
+  P('casa', 'casa_ruina', 0, 3),
   P('silla_1', 'silla_piscina', -8.6, 24, 90), P('silla_2', 'silla_piscina', -8.6, 27, 90), P('silla_3', 'silla_piscina', 8.8, 30, -70),
   P('columpio', 'columpio_llanta', 11, -14, 20), P('arco_1', 'arbol_arco', -8, -32, 0), P('gigante', 'arbol_gigante', -22, -46, 60),
   // El claro

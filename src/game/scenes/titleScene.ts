@@ -237,6 +237,7 @@ export class TitleScene {
     this.group.visible = true;
     level1.reset();
     level1.setCastVisible(false);
+    level1.setDemonVisible(false);
     level1.setPoolFloorVisible(true);
     level1.setWaterDarkness(0.18);
     level1.setWaterOpacity(0.5);

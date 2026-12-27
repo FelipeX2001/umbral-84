@@ -200,7 +200,7 @@ const LOD_TREE_SET = new Set<string>(CON_VERSION_LEJOS);
 const INSTANCED_OBJECT_PROPS = new Set<PropName>(['risco', 'zarza', 'farol_camino']);
 const PLANT_PROPS = new Set<PropName>(['arbusto', 'helecho', 'pasto_alto', 'hongos', 'zarza']);
 const INTERIOR_PROPS = new Set<PropName>([
-  'casa_piscina',
+  'casa_ruina',
   'cabana',
   'caseta_radio',
   'cueva',

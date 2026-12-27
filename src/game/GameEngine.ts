@@ -498,16 +498,16 @@ export class GameEngine {
     this.moonLight = new THREE.DirectionalLight(0x8bb8e8, 0.9);
     this.moonLight.position.set(16, 26, 12);
     this.moonLight.castShadow = !this.isSoftwareGl;
-    this.moonLight.shadow.mapSize.set(1024, 1024);
+    this.moonLight.shadow.mapSize.set(2048, 2048);
     this.moonLight.shadow.camera.near = 1;
-    this.moonLight.shadow.camera.far = 75;
-    const d = 26;
+    this.moonLight.shadow.camera.far = 95;
+    const d = 28;
     this.moonLight.shadow.camera.left = -d;
     this.moonLight.shadow.camera.right = d;
     this.moonLight.shadow.camera.top = d;
     this.moonLight.shadow.camera.bottom = -d;
-    this.moonLight.shadow.bias = -0.0005;
-    this.moonLight.shadow.normalBias = 0.02;
+    this.moonLight.shadow.bias = -0.0004;
+    this.moonLight.shadow.normalBias = 0.025;
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
@@ -753,14 +753,14 @@ export class GameEngine {
           h,
           this.reducedMotion,
         );
-        // Kick off casa_ruina, forest trees, and demonio load + shader compile in background
+        // Kick off casa_piscina, forest trees, and demonio load + shader compile in background
         this.startBackgroundIntroPreload();
       }
     }
   }
 
   /**
-   * Starts loading casa_ruina, InstancedMesh forest trees, and the animated demonio GLB
+   * Starts loading casa_piscina, InstancedMesh forest trees, and the animated demonio GLB
    * in the background after the title menu is open, compiling their shaders as soon as ready.
    */
   public startBackgroundIntroPreload(): void {
@@ -848,6 +848,7 @@ export class GameEngine {
         this.characterSelectGroup.visible = false;
         this.level1Scene.setDaylight(true);
         this.level1Scene.setCastVisible(true);
+        this.level1Scene.setDemonVisible(true);
         this.camera.position.set(8, 3.2, 8);
         this.camera.lookAt(0, 0.5, -6);
         await compileFn(this.scene, this.camera);
@@ -1095,17 +1096,19 @@ export class GameEngine {
       this.level1Scene.setDaylight(true);
       this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
-      // Summer afternoon sky, soft clear mist, warm hemisphere + existing directional light as sun
-      this.sceneBgColor.setHex(0x7cc4f0);
-      this.sceneFog.color.setHex(0xaedaf6);
-      this.sceneFog.density = 0.0062;
-      this.hemiLight.color.setHex(0xfff4d8);
-      this.hemiLight.groundColor.setHex(0x688c56);
-      this.hemiLight.intensity = 1.55;
-      this.moonLight.color.setHex(0xffe4b8);
-      this.moonLight.intensity = 1.35;
-      this.moonLight.position.set(20, 26, 14);
-      this.moonLight.target.position.set(0, 0, -2);
+      // Crisp sunlit summer afternoon with clear directional shadows & balanced fill (Kira stays non-blown-out)
+      this.sceneBgColor.setHex(0x74c0f0);
+      this.sceneFog.color.setHex(0xa8d7f5);
+      this.sceneFog.density = 0.0056;
+      this.hemiLight.color.setHex(0xb4dcf8);
+      this.hemiLight.groundColor.setHex(0x4b6b3e);
+      this.hemiLight.intensity = 1.05;
+      this.moonLight.color.setHex(0xffe9c2);
+      this.moonLight.intensity = 2.05;
+      this.moonLight.position.set(24, 21, 15);
+      this.moonLight.target.position.set(0, 0, -6);
+      this.moonLight.target.updateMatrixWorld();
+      this.moonLight.shadow.camera.updateProjectionMatrix();
     } else if (mode === 'underwater_day') {
       this.introDaylightActive = false;
       this.levelId = 'level1_pool';
@@ -1225,6 +1228,7 @@ export class GameEngine {
         this.level1Scene.reset();
       }
       this.level1Scene.setCastVisible(false);
+      this.level1Scene.setDemonVisible(false);
       this.level1Scene.setAllLamps(4.4, 2.0);
       this.level1Scene.setUnderwaterLightPosition(0, -1.4, -2);
       this.level1Scene.setUnderwaterLight(4.4);
@@ -2565,7 +2569,7 @@ export class GameEngine {
           wakeT >= 3.1 && wakeT <= 6.5
             ? {
                 speaker: this.mpIntroRescuerSpeakerName,
-                text: 'Es la misma casa... pero está nueva.',
+                text: 'Es la misma casa... pero parece muerta.',
                 tone: 'ally',
               }
             : null;

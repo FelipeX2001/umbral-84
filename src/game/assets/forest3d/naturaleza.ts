@@ -15,6 +15,10 @@ const PARTES: (() => Promise<Parte>)[] = [
   () => import('./naturaleza_8'),
   () => import('./naturaleza_9'),
   () => import('./naturaleza_10'),
+  () => import('./naturaleza_11'),
+  () => import('./naturaleza_12'),
+  () => import('./naturaleza_13'),
+  () => import('./naturaleza_14'),
 ];
 
 export const CON_VERSION_LEJOS = ['pino_alto', 'pino_joven', 'pino_muerto', 'roble_viejo', 'abedul'] as const;

@@ -1,14 +1,15 @@
-// Umbral 84: catalogo del bosque y la casa de la piscina (41 modelos).
+// Umbral 84: catalogo del bosque y la casa de la piscina (68 modelos).
 // 1 unidad = 1 m, Y arriba, frente hacia +Z, origen en el centro sobre el suelo.
 // Este archivo es liviano. Cada grupo de modelos se descarga solo cuando se pide.
 
 export const PROP_GROUPS = {
   arboles: ['pino_alto', 'pino_joven', 'pino_muerto', 'roble_viejo', 'abedul'],
-  detalles: ['arbol_arco', 'arbol_gigante', 'tronco_caido', 'tronco_hueco', 'raiz_arco', 'raiz_muro', 'corazon_raiz', 'capullo', 'puente_troncos', 'portal_ruina', 'carpa', 'muelle', 'bote', 'pozo', 'columpio_llanta', 'letrero_sendero', 'cerca_rota', 'farol_camino', 'fogata'],
+  detalles: ['arbol_arco', 'arbol_gigante', 'tronco_caido', 'tronco_hueco', 'raiz_arco', 'raiz_muro', 'corazon_raiz', 'capullo', 'puente_troncos', 'portal_ruina', 'carpa', 'muelle', 'bote', 'pozo', 'columpio_llanta', 'letrero_sendero', 'cerca_rota', 'farol_camino', 'fogata', 'mina'],
   suelo: ['tocon', 'arbusto', 'helecho', 'pasto_alto', 'hongos', 'zarza', 'roca_grande', 'roca_media', 'risco'],
   lugares: ['cueva', 'cabana', 'caseta_radio', 'torre_vigia'],
   casa: ['casa_piscina', 'piscina_umbral', 'silla_piscina'],
   ruina: ['casa_ruina'],
+  puzzles: ['torre_radio', 'pieza_plato', 'pieza_varilla', 'pieza_bobina', 'valvula', 'compuerta', 'plataforma_lago', 'reloj_pie', 'reloj_pared', 'reloj_estacion', 'cristal_giratorio', 'lampara_mina', 'receptor_luz', 'vagoneta', 'riel', 'marco_mina', 'camara_poste', 'alarma_poste', 'telefono_poste', 'casillero_envio', 'walkie', 'llave', 'aserradero', 'guardabosques', 'letrero_norte', 'tumba'],
 } as const;
 
 export type PropGroup = keyof typeof PROP_GROUPS;
@@ -51,6 +52,8 @@ const FILES: Record<string, () => Promise<Grupo>> = {
   lugares: () => import('./lugares'),
   casa: () => import('./casa'),
   ruina: () => import('./ruina'),
+  puzzles_1: () => import('./puzzles_1'),
+  puzzles_2: () => import('./puzzles_2'),
 };
 const FILE_OF: Partial<Record<PropName, string>> = {
   casa_piscina: 'casa',
@@ -69,12 +72,38 @@ const FILE_OF: Partial<Record<PropName, string>> = {
   cerca_rota: 'detalles',
   silla_piscina: 'casa',
   farol_camino: 'detalles',
+  torre_radio: 'puzzles_1',
+  pieza_plato: 'puzzles_1',
+  pieza_varilla: 'puzzles_1',
+  pieza_bobina: 'puzzles_1',
+  valvula: 'puzzles_1',
+  compuerta: 'puzzles_1',
+  plataforma_lago: 'puzzles_1',
+  reloj_pie: 'puzzles_1',
+  reloj_pared: 'puzzles_1',
+  reloj_estacion: 'puzzles_1',
+  cristal_giratorio: 'puzzles_1',
+  lampara_mina: 'puzzles_1',
+  receptor_luz: 'puzzles_1',
+  vagoneta: 'puzzles_1',
+  riel: 'puzzles_1',
+  marco_mina: 'puzzles_1',
+  camara_poste: 'puzzles_1',
+  alarma_poste: 'puzzles_1',
+  telefono_poste: 'puzzles_1',
+  casillero_envio: 'puzzles_1',
+  walkie: 'puzzles_1',
+  llave: 'puzzles_1',
+  aserradero: 'puzzles_1',
+  guardabosques: 'puzzles_1',
+  letrero_norte: 'puzzles_2',
+  tumba: 'puzzles_2',
   torre_vigia: 'lugares',
   fogata: 'detalles',
 };
 
 /** Modelos con texturas naturales: no salen de aqui, sino de naturaleza.ts. */
-export const NATURALES = ['pino_alto', 'pino_joven', 'pino_muerto', 'roble_viejo', 'abedul', 'arbol_arco', 'arbol_gigante', 'tronco_caido', 'tronco_hueco', 'tocon', 'arbusto', 'helecho', 'pasto_alto', 'hongos', 'zarza', 'raiz_arco', 'raiz_muro', 'corazon_raiz', 'capullo', 'roca_grande', 'roca_media', 'risco', 'cueva'] as const satisfies readonly PropName[];
+export const NATURALES = ['pino_alto', 'pino_joven', 'pino_muerto', 'roble_viejo', 'abedul', 'arbol_arco', 'arbol_gigante', 'tronco_caido', 'tronco_hueco', 'tocon', 'arbusto', 'helecho', 'pasto_alto', 'hongos', 'zarza', 'raiz_arco', 'raiz_muro', 'corazon_raiz', 'capullo', 'roca_grande', 'roca_media', 'risco', 'cueva', 'mina'] as const satisfies readonly PropName[];
 
 /** Devuelve el GLB, listo para GLTFLoader.parseAsync(buffer, ''). No sirve para los NATURALES. */
 export async function getPropBuffer(name: PropName): Promise<ArrayBuffer> {

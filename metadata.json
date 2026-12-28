@@ -1,6 +1,6 @@
 {
-  "name": "Umbral 84",
-  "description": "Videojuego de terror 3D ambientado en Valdeluna, 1984. Explora la piscina nocturna y el Bosque Invertido con linterna, aliado IA y sintetizadores procedurales.",
+  "name": "No Maúlles",
+  "description": "Juego de terror cooperativo para 2 a 5 gatos en Valdeluna, 1984.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": []
 }

@@ -245,8 +245,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           className="relative z-10 pointer-events-auto bg-[#03060d]/92 border-b border-slate-800/70 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2.5 sm:gap-4"
         >
           <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm text-slate-300 min-w-0">
-            <span className="font-display text-base sm:text-lg tracking-wider text-slate-100 whitespace-nowrap">
-              UMBRAL 84
+            <span className="font-display text-base sm:text-lg tracking-wider leading-[1.2] pt-[0.06em] text-slate-100 whitespace-nowrap">
+              NO MAÚLLES
             </span>
             <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
             <span className="text-slate-400 truncate hidden sm:inline">{hud.cinematicPhaseLabel}</span>

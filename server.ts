@@ -293,7 +293,7 @@ export async function startUmbralServer(): Promise<{
 
   await new Promise<void>((resolve) => {
     server.listen(port, '0.0.0.0', () => {
-      console.log(`Umbral 84 server listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'dev'})`);
+      console.log(`No Maúlles server listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'dev'})`);
       resolve();
     });
   });
@@ -305,7 +305,7 @@ export async function startUmbralServer(): Promise<{
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
 if (invokedPath === __filename) {
   startUmbralServer().catch((err) => {
-    console.error('Failed to start Umbral 84 server:', err);
+    console.error('Failed to start No Maúlles server:', err);
     process.exit(1);
   });
 }

@@ -557,12 +557,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
               titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
             }`}
           >
-            <h1 className="title-heading title-cover-heading font-display text-[3.85rem] sm:text-7xl lg:text-[6.8rem] font-bold tracking-tight leading-[0.86] text-slate-50 title-text-shadow select-none">
-              UMBRAL 84
+            <h1 className="title-heading title-cover-heading font-display font-bold tracking-tight text-slate-50 title-text-shadow select-none flex flex-col items-start pt-[0.12em]">
+              <span className="title-cover-no text-[clamp(1.1rem,min(4.8vw,4.4vh),2.75rem)] leading-[1.05] tracking-[0.22em] text-slate-200/92">
+                NO
+              </span>
+              <span className="title-cover-main text-[clamp(2.35rem,min(14vw,13vh),7.4rem)] leading-[1.1] pt-[0.06em]">
+                MAÚLLES
+              </span>
             </h1>
 
-            <p className="title-cover-tagline mt-2.5 sm:mt-3 text-sm sm:text-base text-slate-200/92 font-normal title-text-shadow max-w-md">
-              Algo te mira desde el fondo de la piscina.
+            <p className="title-cover-subtitle mt-1.5 sm:mt-2 text-[11px] sm:text-xs font-mono tracking-[0.22em] uppercase text-slate-300/82 title-text-shadow">
+              Valdeluna, 1984
+            </p>
+
+            <p className="title-cover-tagline mt-1.5 sm:mt-2.5 text-sm sm:text-base text-slate-200/92 font-normal title-text-shadow max-w-md">
+              Te están oyendo.
             </p>
           </div>
 

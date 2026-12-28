@@ -679,12 +679,12 @@ export class RoomManager {
         : MP_INTRO_DURATION_SEC;
     const missingPuzzles = revisarPuzzles();
     if (missingPuzzles.length > 0) {
-      console.warn('[Umbral 84] revisarPuzzles() detectó objetos faltantes:', missingPuzzles.join(', '));
+      console.warn('[No Maúlles] revisarPuzzles() detectó objetos faltantes:', missingPuzzles.join(', '));
     }
     this.sharedVegetation = generarVegetacion();
     const mapIssues = revisarMapa(this.createRoomCollision({ bajo: false }));
     if (mapIssues.length > 0) {
-      console.warn('[Umbral 84] revisarMapa() detectó problemas:', mapIssues.join(' | '));
+      console.warn('[No Maúlles] revisarMapa() detectó problemas:', mapIssues.join(' | '));
     }
     this.ladderLinks = extractLadderLinksFromLayout();
     this.phonePosts = extractPhonePosts();

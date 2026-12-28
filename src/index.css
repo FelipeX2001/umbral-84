@@ -142,22 +142,30 @@ html[data-title-flicker="true"] .title-heading {
 /* Keep cover title + all menu options fitting cleanly without scroll on short landscape phones */
 @media (max-height: 520px) and (orientation: landscape) {
   .title-cover-inner {
-    padding-top: 0.75rem;
-    padding-bottom: 0.75rem;
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
   }
-  .title-cover-heading {
-    font-size: 3.15rem !important;
-    line-height: 0.88 !important;
+  .title-cover-no {
+    font-size: clamp(0.95rem, 3.8vh, 1.35rem) !important;
+    line-height: 1.05 !important;
+  }
+  .title-cover-main {
+    font-size: clamp(2.1rem, 11.5vh, 3.1rem) !important;
+    line-height: 1.1 !important;
+  }
+  .title-cover-subtitle {
+    margin-top: 0.15rem !important;
+    font-size: 0.65rem !important;
   }
   .title-cover-tagline {
-    margin-top: 0.25rem !important;
+    margin-top: 0.15rem !important;
     font-size: 0.78rem !important;
   }
   .title-cover-nav {
-    margin-top: 0.65rem !important;
-    gap: 0.125rem !important;
+    margin-top: 0.4rem !important;
+    gap: 0.0625rem !important;
   }
   .title-cover-item-label {
-    font-size: 1.25rem !important;
+    font-size: 1.2rem !important;
   }
 }

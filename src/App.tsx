@@ -8,6 +8,7 @@ import { CapturedConsole } from './components/CapturedConsole';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TouchControls } from './components/TouchControls';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
 import { normalizeRoomCode } from './shared/protocol';
@@ -75,6 +76,7 @@ const INITIAL_HUD: GameHudState = {
   oculto: false,
   debugStats: null,
   multiplayer: null,
+  tornMapPanel: null,
 };
 
 interface ModelLoadState {
@@ -434,11 +436,12 @@ export default function App() {
         />
       )}
 
-      {/* Mobile-first Touch Controls (hidden for capturado CRT console) */}
+      {/* Mobile-first Touch Controls (hidden for capturado CRT console and open lock panel) */}
       {loadState.status === 'ready' &&
         hud.screen === 'playing' &&
         showTouchControls &&
-        !isCapturedRole && (
+        !isCapturedRole &&
+        !hud.tornMapPanel && (
           <TouchControls
             hud={hud}
             onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
@@ -453,6 +456,19 @@ export default function App() {
             onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onMeow={() => engineRef.current?.triggerMeow()}
+          />
+        )}
+
+      {/* Torn Map Lock Panel (bottom overlay; game does not pause) */}
+      {loadState.status === 'ready' &&
+        hud.screen === 'playing' &&
+        !isCapturedRole &&
+        hud.tornMapPanel && (
+          <TornMapLockPanel
+            panel={hud.tornMapPanel}
+            onAction={(payload) => engineRef.current?.sendTornMapBoxAction(payload)}
+            onPlayChime={(idx) => engineRef.current?.playTornMapChime(idx)}
+            onClose={() => engineRef.current?.closeTornMapPanel()}
           />
         )}
 

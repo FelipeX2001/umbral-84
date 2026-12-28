@@ -205,7 +205,7 @@ export class ForestTerrainWorldAdapter implements WorldAdapter {
  */
 export class CollisionWorldAdapter implements WorldAdapter {
   public readonly kind = 'collision_world' as const;
-  private readonly collision: WorldCollision;
+  private collision: WorldCollision;
   private readonly inWaterFn: (x: number, z: number, pies: number) => boolean;
 
   constructor(
@@ -214,6 +214,10 @@ export class CollisionWorldAdapter implements WorldAdapter {
   ) {
     this.collision = collision;
     this.inWaterFn = inWaterFn;
+  }
+
+  public setCollision(collision: WorldCollision): void {
+    this.collision = collision;
   }
 
   public floorHeightAt(x: number, z: number, feetY = 0): number {

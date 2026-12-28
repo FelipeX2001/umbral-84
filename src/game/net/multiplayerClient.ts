@@ -8,17 +8,22 @@ import {
   HeartId,
   IntroSyncState,
   isPlayerRole,
+  MapBoxActionPayload,
+  MapStashActionPayload,
   normalizeRoomCode,
   PlayerRole,
   PlayerSoundKind,
   PlayerStateSample,
   PROTOCOL_VERSION,
   PublicPuzzleState,
+  PublicTornMapState,
   PuzzleActionPayload,
   RemotePlayerSnapshot,
   RoomSnapshot,
   ServerErrorCode,
   ServerMessage,
+  TornMapEvent,
+  Zona,
 } from '../../shared/protocol';
 import { MonsterEvent, MonsterSnapshot } from '../../shared/monsterShared';
 
@@ -92,6 +97,7 @@ export interface MultiplayerClientState {
   myRole: PlayerRole | null;
   room: RoomSnapshot | null;
   puzzleState: PublicPuzzleState | null;
+  tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
   chatMessages: ChatMessage[];
   victory: MultiplayerVictoryInfo | null;
@@ -109,6 +115,7 @@ export interface MultiplayerEventHandlers {
     spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
     doors: DoorSyncState[];
     puzzleState?: PublicPuzzleState;
+    tornMap?: PublicTornMapState;
     serverTime: number;
   }) => void;
   onMatchIntro?: (payload: {
@@ -118,6 +125,7 @@ export interface MultiplayerEventHandlers {
     doors: DoorSyncState[];
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
+    tornMap?: PublicTornMapState;
     serverTime: number;
   }) => void;
   onMatchStarted?: (payload: {
@@ -127,6 +135,7 @@ export interface MultiplayerEventHandlers {
     hidingSpots: Record<string, string>;
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
+    tornMap?: PublicTornMapState;
     remainingSec: number;
     serverTime: number;
   }) => void;
@@ -137,6 +146,7 @@ export interface MultiplayerEventHandlers {
     doors: DoorSyncState[];
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
+    tornMap?: PublicTornMapState;
     serverTime: number;
   }) => void;
   onRejoinedMatch?: (payload: {
@@ -146,6 +156,7 @@ export interface MultiplayerEventHandlers {
     hidingSpots: Record<string, string>;
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
+    tornMap?: PublicTornMapState;
     serverTime: number;
   }) => void;
   onWorldSnapshot?: (payload: {
@@ -160,6 +171,10 @@ export interface MultiplayerEventHandlers {
   onPlayerRespawn?: (payload: { x: number; y: number; z: number; yaw: number }) => void;
   onPlayerRespawnNotice?: (payload: { playerId: string; playerName: string }) => void;
   onPuzzleState?: (puzzleState: PublicPuzzleState, actorId?: string, event?: string) => void;
+  onTornMapState?: (tornMap: PublicTornMapState, event?: TornMapEvent) => void;
+  onMapMelodiaClue?: (payload: { zona: Zona; notes: number[] }) => void;
+  onMapBoxFeedback?: (payload: { zona: Zona; ok: boolean }) => void;
+  onMapBatteryGranted?: () => void;
   onCapturedSecrets?: (secrets: CapturedSecrets) => void;
   onHeartBurned?: (payload: {
     heartId: HeartId;
@@ -255,6 +270,7 @@ export class MultiplayerClient {
   private reconnectToken: string | null = null;
   private room: RoomSnapshot | null = null;
   private puzzleState: PublicPuzzleState | null = null;
+  private tornMap: PublicTornMapState | null = null;
   private capturedSecrets: CapturedSecrets | null = null;
   private chatMessages: ChatMessage[] = [];
   private victory: MultiplayerVictoryInfo | null = null;
@@ -329,6 +345,7 @@ export class MultiplayerClient {
       myRole: this.resolveMyRole(),
       room: this.room,
       puzzleState: this.puzzleState,
+      tornMap: this.tornMap,
       capturedSecrets: this.capturedSecrets,
       chatMessages: this.chatMessages,
       victory: this.victory,
@@ -556,6 +573,7 @@ export class MultiplayerClient {
         this.reconnectToken = msg.reconnectToken;
         this.room = msg.room;
         this.puzzleState = msg.puzzleState ?? null;
+        this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
         this.chatMessages = msg.chatHistory ? [...msg.chatHistory] : [];
         this.victory = msg.puzzleState?.matchVictory
@@ -584,6 +602,7 @@ export class MultiplayerClient {
               spawns,
               doors: msg.doors,
               puzzleState: msg.puzzleState,
+              tornMap: msg.tornMap,
               serverTime: msg.serverTime,
             });
           }
@@ -596,6 +615,7 @@ export class MultiplayerClient {
               doors: msg.doors,
               playersState: msg.playersState,
               puzzleState: msg.puzzleState,
+              tornMap: msg.tornMap,
               serverTime: msg.serverTime,
             });
           }
@@ -608,6 +628,7 @@ export class MultiplayerClient {
               hidingSpots: msg.hidingSpots ?? {},
               playersState: msg.playersState,
               puzzleState: msg.puzzleState,
+              tornMap: msg.tornMap,
               serverTime: msg.serverTime,
             });
           }
@@ -620,6 +641,7 @@ export class MultiplayerClient {
         this.room = msg.room;
         if (msg.room.phase === 'lobby' && wasInSession) {
           this.puzzleState = null;
+          this.tornMap = null;
           this.capturedSecrets = null;
           this.chatMessages = [];
           this.victory = null;
@@ -631,6 +653,7 @@ export class MultiplayerClient {
       case 'match_loading': {
         this.room = msg.room;
         this.puzzleState = msg.puzzleState ?? null;
+        this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
         this.chatMessages = msg.chatHistory ? [...msg.chatHistory] : [];
         this.victory = null;
@@ -646,6 +669,7 @@ export class MultiplayerClient {
             spawns: msg.spawns,
             doors: msg.doors,
             puzzleState: msg.puzzleState,
+            tornMap: msg.tornMap,
             serverTime: msg.serverTime,
           });
         }
@@ -655,6 +679,7 @@ export class MultiplayerClient {
       case 'match_intro': {
         this.room = msg.room;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
+        if (msg.tornMap) this.tornMap = msg.tornMap;
         this.victory = null;
         this.errorCode = null;
         this.errorMessage = null;
@@ -678,6 +703,7 @@ export class MultiplayerClient {
             doors: msg.doors,
             playersState: msg.playersState,
             puzzleState: msg.puzzleState,
+            tornMap: msg.tornMap,
             serverTime: msg.serverTime,
           });
         }
@@ -687,6 +713,7 @@ export class MultiplayerClient {
       case 'match_started': {
         this.room = msg.room;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
+        if (msg.tornMap) this.tornMap = msg.tornMap;
         if (msg.capturedSecrets !== undefined) this.capturedSecrets = msg.capturedSecrets;
         if (msg.chatHistory) this.chatMessages = [...msg.chatHistory];
         this.errorCode = null;
@@ -703,6 +730,7 @@ export class MultiplayerClient {
             hidingSpots: msg.hidingSpots ?? {},
             playersState: msg.playersState,
             puzzleState: msg.puzzleState,
+            tornMap: msg.tornMap,
             remainingSec: msg.remainingSec,
             serverTime: msg.serverTime,
           });
@@ -767,6 +795,36 @@ export class MultiplayerClient {
         this.emitState();
         for (const ev of this.eventListeners) {
           ev.onPuzzleState?.(msg.puzzleState, msg.actorId, msg.event);
+        }
+        return;
+      }
+
+      case 'torn_map_state': {
+        this.tornMap = msg.tornMap;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onTornMapState?.(msg.tornMap, msg.event);
+        }
+        return;
+      }
+
+      case 'map_melodia_clue': {
+        for (const ev of this.eventListeners) {
+          ev.onMapMelodiaClue?.({ zona: msg.zona, notes: msg.notes });
+        }
+        return;
+      }
+
+      case 'map_box_feedback': {
+        for (const ev of this.eventListeners) {
+          ev.onMapBoxFeedback?.({ zona: msg.zona, ok: msg.ok });
+        }
+        return;
+      }
+
+      case 'map_battery_granted': {
+        for (const ev of this.eventListeners) {
+          ev.onMapBatteryGranted?.();
         }
         return;
       }
@@ -874,6 +932,7 @@ export class MultiplayerClient {
       case 'time_up': {
         this.room = msg.room;
         this.puzzleState = null;
+        this.tornMap = null;
         this.capturedSecrets = null;
         this.chatMessages = [];
         this.victory = null;
@@ -888,6 +947,7 @@ export class MultiplayerClient {
       case 'match_ended': {
         this.room = msg.room;
         this.puzzleState = null;
+        this.tornMap = null;
         this.capturedSecrets = null;
         this.chatMessages = [];
         this.victory = null;
@@ -914,6 +974,7 @@ export class MultiplayerClient {
           this.playerId = null;
           this.reconnectToken = null;
           this.puzzleState = null;
+          this.tornMap = null;
           this.capturedSecrets = null;
           this.chatMessages = [];
           this.victory = null;
@@ -938,6 +999,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.puzzleState = null;
+    this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
     this.victory = null;
@@ -959,6 +1021,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.puzzleState = null;
+    this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
     this.victory = null;
@@ -1009,6 +1072,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.puzzleState = null;
+    this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
     this.victory = null;
@@ -1111,6 +1175,20 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'puzzle_action', payload });
   }
 
+  public sendMapBoxAction(payload: MapBoxActionPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'map_box_action', payload });
+  }
+
+  public sendMapStashAction(payload: MapStashActionPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'map_stash_action', payload });
+  }
+
   public sendChat(text: string): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
       return;
@@ -1151,6 +1229,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.puzzleState = null;
+    this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
     this.victory = null;

@@ -1,4 +1,7 @@
 import { CatModelId, isCatModelId } from '../game/characters';
+import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
+
+export type { SignoMapa, Zona };
 import { CameraViewMode, Postura } from '../game/types';
 import type { MonsterEvent, MonsterSnapshot } from './monsterShared';
 
@@ -117,6 +120,66 @@ export type PuzzleActionPayload =
   | { action: 'advance_clock'; clockId: ClockId }
   | { action: 'rotate_crystal'; crystalIndex: 0 | 1 | 2 }
   | { action: 'toggle_mine_lamp' };
+
+export interface PublicEstacaMapa {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  signo: SignoMapa;
+  orden: 1 | 2 | 3;
+}
+
+export type PublicCierreMapa =
+  | { tipo: 'signos'; estacas: PublicEstacaMapa[] }
+  | { tipo: 'melodia'; longitud: number }
+  | { tipo: 'luces'; luces: boolean[] };
+
+export interface PublicCajaMapa {
+  zona: Zona;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  abierta: boolean;
+  abiertaPorNombre: string | null;
+  cierre: PublicCierreMapa;
+}
+
+export interface PublicAlijoMapa {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  abierto: boolean;
+  pilasRestantes: number;
+}
+
+/** Public torn map state. NEVER includes secret solutions or stash location before all 3 fragments. */
+export interface PublicTornMapState {
+  cajas: PublicCajaMapa[];
+  completo: boolean;
+  alijo: PublicAlijoMapa | null;
+}
+
+export interface TornMapEvent {
+  tipo: 'fragmento_encontrado';
+  zona: Zona;
+  total: number;
+  catName: string;
+  completo: boolean;
+}
+
+export type MapBoxActionPayload =
+  | { zona: Zona; action: 'try_signos'; intento: [SignoMapa, SignoMapa, SignoMapa] }
+  | { zona: Zona; action: 'listen_melodia' }
+  | { zona: Zona; action: 'try_melodia'; intento: number[] }
+  | { zona: Zona; action: 'press_luz'; index: 0 | 1 | 2 | 3 | 4 }
+  | { zona: Zona; action: 'reset_luces' };
+
+export type MapStashActionPayload =
+  | { action: 'open_stash' }
+  | { action: 'pickup_battery' };
 
 export type ServerErrorCode =
   | 'ROOM_NOT_FOUND'
@@ -251,6 +314,8 @@ export type ClientMessage =
   | { type: 'enter_hiding'; spotId: string }
   | { type: 'exit_hiding' }
   | { type: 'puzzle_action'; payload: PuzzleActionPayload }
+  | { type: 'map_box_action'; payload: MapBoxActionPayload }
+  | { type: 'map_stash_action'; payload: MapStashActionPayload }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'ping'; t: number };
@@ -267,6 +332,7 @@ export type ServerMessage =
       playersState: Record<string, RemotePlayerSnapshot>;
       spawn?: { x: number; y: number; z: number; yaw: number };
       puzzleState?: PublicPuzzleState;
+      tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
       chatHistory?: ChatMessage[];
       serverTime: number;
@@ -278,6 +344,7 @@ export type ServerMessage =
       spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
       doors: DoorSyncState[];
       puzzleState?: PublicPuzzleState;
+      tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
       chatHistory?: ChatMessage[];
       serverTime: number;
@@ -293,6 +360,7 @@ export type ServerMessage =
       doors: DoorSyncState[];
       playersState: Record<string, RemotePlayerSnapshot>;
       puzzleState?: PublicPuzzleState;
+      tornMap?: PublicTornMapState;
       serverTime: number;
     }
   | {
@@ -303,6 +371,7 @@ export type ServerMessage =
       hidingSpots?: Record<string, string>;
       playersState: Record<string, RemotePlayerSnapshot>;
       puzzleState?: PublicPuzzleState;
+      tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
       chatHistory?: ChatMessage[];
       remainingSec: number;
@@ -338,6 +407,24 @@ export type ServerMessage =
       puzzleState: PublicPuzzleState;
       actorId?: string;
       event?: string;
+    }
+  | {
+      type: 'torn_map_state';
+      tornMap: PublicTornMapState;
+      event?: TornMapEvent;
+    }
+  | {
+      type: 'map_melodia_clue';
+      zona: Zona;
+      notes: number[];
+    }
+  | {
+      type: 'map_box_feedback';
+      zona: Zona;
+      ok: boolean;
+    }
+  | {
+      type: 'map_battery_granted';
     }
   | {
       type: 'captured_secrets';
@@ -419,6 +506,8 @@ const VALID_ROLES = new Set<string>(['capturado', 'rescatador']);
 const VALID_PIECES = new Set<string>(['plato', 'varilla', 'bobina']);
 const VALID_VALVES = new Set<string>(['valvula_1', 'valvula_2', 'valvula_3']);
 const VALID_CLOCKS = new Set<string>(['reloj_claro', 'reloj_guardabosques', 'reloj_cabana']);
+const VALID_ZONAS = new Set<string>(['sur', 'centro', 'norte']);
+const VALID_SIGNOS_MAPA = new Set<string>(['huella', 'campana', 'corona', 'vela', 'rayo', 'ojo']);
 
 export function isDifficultyId(value: unknown): value is DifficultyId {
   return typeof value === 'string' && VALID_DIFFICULTIES.has(value);
@@ -514,6 +603,60 @@ function parsePuzzleActionPayload(raw: unknown): PuzzleActionPayload | null {
     default:
       return null;
   }
+}
+
+function parseMapBoxActionPayload(raw: unknown): MapBoxActionPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.zona !== 'string' || !VALID_ZONAS.has(p.zona)) return null;
+  const zona = p.zona as Zona;
+  switch (p.action) {
+    case 'try_signos': {
+      if (!Array.isArray(p.intento) || p.intento.length !== 3) return null;
+      const [s0, s1, s2] = p.intento;
+      if (
+        typeof s0 !== 'string' || !VALID_SIGNOS_MAPA.has(s0) ||
+        typeof s1 !== 'string' || !VALID_SIGNOS_MAPA.has(s1) ||
+        typeof s2 !== 'string' || !VALID_SIGNOS_MAPA.has(s2)
+      ) {
+        return null;
+      }
+      return {
+        zona,
+        action: 'try_signos',
+        intento: [s0 as SignoMapa, s1 as SignoMapa, s2 as SignoMapa],
+      };
+    }
+    case 'listen_melodia':
+      return { zona, action: 'listen_melodia' };
+    case 'try_melodia': {
+      if (!Array.isArray(p.intento) || p.intento.length !== 4) return null;
+      const notes: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        const n = p.intento[i];
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 3) return null;
+        notes.push(n);
+      }
+      return { zona, action: 'try_melodia', intento: notes };
+    }
+    case 'press_luz': {
+      const idx = p.index;
+      if (idx !== 0 && idx !== 1 && idx !== 2 && idx !== 3 && idx !== 4) return null;
+      return { zona, action: 'press_luz', index: idx };
+    }
+    case 'reset_luces':
+      return { zona, action: 'reset_luces' };
+    default:
+      return null;
+  }
+}
+
+function parseMapStashActionPayload(raw: unknown): MapStashActionPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const p = raw as Record<string, unknown>;
+  if (p.action === 'open_stash') return { action: 'open_stash' };
+  if (p.action === 'pickup_battery') return { action: 'pickup_battery' };
+  return null;
 }
 
 export function parseClientMessage(
@@ -718,6 +861,22 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de puzzle inválida.' };
       }
       return { ok: true, msg: { type: 'puzzle_action', payload } };
+    }
+
+    case 'map_box_action': {
+      const payload = parseMapBoxActionPayload(obj.payload);
+      if (!payload) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de caja del mapa inválida.' };
+      }
+      return { ok: true, msg: { type: 'map_box_action', payload } };
+    }
+
+    case 'map_stash_action': {
+      const payload = parseMapStashActionPayload(obj.payload);
+      if (!payload) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de alijo inválida.' };
+      }
+      return { ok: true, msg: { type: 'map_stash_action', payload } };
     }
 
     case 'send_chat': {

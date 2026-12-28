@@ -53,14 +53,17 @@ import {
   IntroSyncState,
   MP_INTRO_DURATION_SEC,
   MP_INTRO_POOL_DURATION_SEC,
+  MapBoxActionPayload,
   PieceId,
   PlayerRole,
   PublicPuzzleState,
+  PublicTornMapState,
   PuzzleActionPayload,
   RemotePlayerSnapshot,
   RoomSnapshot,
   SNAPSHOT_HZ,
   ValveId,
+  Zona,
 } from '../shared/protocol';
 import { MonsterEvent, MonsterSnapshot, VIDA_MAXIMA } from '../shared/monsterShared';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
@@ -370,7 +373,16 @@ export class GameEngine {
     | { kind: 'exit_hiding' }
     | { kind: 'ladder'; goUp: boolean }
     | { kind: 'puzzle'; payload: PuzzleActionPayload }
+    | { kind: 'torn_map_box'; zona: Zona }
+    | { kind: 'torn_map_stash_open' }
+    | { kind: 'torn_map_stash_battery' }
     | null = null;
+  private tornMapOpenZona: Zona | null = null;
+  private tornMapMelodiaFlashIndex: number | null = null;
+  private tornMapMelodiaFlashNonce = 0;
+  private tornMapMelodiaPlaying = false;
+  private tornMapErrorNonce = 0;
+  private tornMapMelodiaTimers: number[] = [];
   private showDebugStats = false;
   private liveFps = 60;
   private liveFpsAccum = 0;
@@ -1784,14 +1796,23 @@ export class GameEngine {
         void this.preloadMultiplayerMap(room);
       },
 
-      onMatchIntro: ({ room, intro, spawns, doors, playersState, puzzleState, serverTime }) => {
+      onMatchIntro: ({ room, intro, spawns, doors, playersState, puzzleState, tornMap, serverTime }) => {
         const curState = client.getState();
         if (!curState.room || curState.room.code !== room.code) return;
         this.mpRemainingSec = room.remainingSec;
-        this.startMultiplayerIntro(room, intro, spawns, doors, playersState, serverTime, puzzleState);
+        this.startMultiplayerIntro(
+          room,
+          intro,
+          spawns,
+          doors,
+          playersState,
+          serverTime,
+          puzzleState,
+          tornMap,
+        );
       },
 
-      onMatchStarted: ({ room, spawns, doors, hidingSpots, playersState, puzzleState, remainingSec, serverTime }) => {
+      onMatchStarted: ({ room, spawns, doors, hidingSpots, playersState, puzzleState, tornMap, remainingSec, serverTime }) => {
         const curState = client.getState();
         if (!curState.room || curState.room.code !== room.code) return;
         const myId = curState.playerId;
@@ -1806,10 +1827,18 @@ export class GameEngine {
         for (const [spotId, pid] of Object.entries(hidingSpots)) {
           this.mpHidingOccupancy.set(spotId, pid);
         }
-        void this.startMultiplayerMatch(room, mySpawn, doors, playersState, serverTime, puzzleState);
+        void this.startMultiplayerMatch(
+          room,
+          mySpawn,
+          doors,
+          playersState,
+          serverTime,
+          puzzleState,
+          tornMap,
+        );
       },
 
-      onRejoinedIntro: ({ room, intro, spawn, doors, playersState, puzzleState, serverTime }) => {
+      onRejoinedIntro: ({ room, intro, spawn, doors, playersState, puzzleState, tornMap, serverTime }) => {
         const curState = client.getState();
         if (!curState.room || curState.room.code !== room.code) return;
         this.mpRemainingSec = room.remainingSec;
@@ -1828,13 +1857,22 @@ export class GameEngine {
           if (curState.playerId && spawn) {
             spawns[curState.playerId] = spawn;
           }
-          this.startMultiplayerIntro(room, intro, spawns, doors, playersState, serverTime, puzzleState);
+          this.startMultiplayerIntro(
+            room,
+            intro,
+            spawns,
+            doors,
+            playersState,
+            serverTime,
+            puzzleState,
+            tornMap,
+          );
         } else {
           void this.preloadMultiplayerMap(room);
         }
       },
 
-      onRejoinedMatch: ({ room, spawn, doors, hidingSpots, playersState, puzzleState, serverTime }) => {
+      onRejoinedMatch: ({ room, spawn, doors, hidingSpots, playersState, puzzleState, tornMap, serverTime }) => {
         this.mpRemainingSec = room.remainingSec;
         this.mpHidingOccupancy.clear();
         for (const [spotId, pid] of Object.entries(hidingSpots)) {
@@ -1849,6 +1887,7 @@ export class GameEngine {
             playersState,
             serverTime,
             puzzleState,
+            tornMap,
           );
           return;
         }
@@ -1867,8 +1906,10 @@ export class GameEngine {
           this.playerRig.root.visible
         ) {
           this.resetHidingState();
+          this.closeTornMapPanel();
           this.playerPos.set(fallbackSpawn.x, fallbackSpawn.y, fallbackSpawn.z);
           this.playerVelY = 0;
+          this.level2OtherSide.resetWorldCollisionForMatch();
           for (const d of doors) {
             this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, false);
           }
@@ -1876,6 +1917,7 @@ export class GameEngine {
             this.level2OtherSide.applyPuzzleState(puzzleState, true);
             this.syncCarriedPiecesVisuals(puzzleState);
           }
+          this.level2OtherSide.syncTornMap(tornMap ?? st.tornMap ?? null, true);
           this.remotePlayers.syncFromSnapshot(playersState, st.playerId, serverTime);
           this.remotePlayers.resetInterpolationAfterTabResume(serverTime);
           this.mpSendAccum = 0;
@@ -1926,6 +1968,9 @@ export class GameEngine {
             this.damageShakeTimer = 0.36;
             this.audio.playPlayerHit();
             this.audio.playCatMeow(this.selectedCatId, 'hurt');
+            if (this.tornMapOpenZona) {
+              this.closeTornMapPanel();
+            }
             this.emitHud();
           } else if (event.tipo === 'apagar_linterna') {
             this.flashlightOn = false;
@@ -1944,6 +1989,10 @@ export class GameEngine {
               this.resetHidingState();
             }
             this.oculto = false;
+            if (this.tornMapOpenZona) {
+              this.closeTornMapPanel();
+              this.emitHud();
+            }
           }
         }
       },
@@ -2018,6 +2067,74 @@ export class GameEngine {
           this.syncCarriedPiecesVisuals(puzzleState);
         }
         this.handlePuzzleFeedback(event, actorId === st.playerId, isCaptured);
+        this.emitHud();
+      },
+
+      onTornMapState: (tornMap, event) => {
+        if (!this.isMultiplayer) return;
+        const st = client.getState();
+        const isCaptured = st.myRole === 'capturado';
+        if (!isCaptured && this.level2OtherSide?.isLoaded) {
+          this.level2OtherSide.syncTornMap(tornMap, false);
+        }
+        if (this.tornMapOpenZona) {
+          const openBox = tornMap.cajas.find((c) => c.zona === this.tornMapOpenZona);
+          if (!openBox || openBox.abierta) {
+            this.closeTornMapPanel();
+          }
+        }
+        if (event?.tipo === 'fragmento_encontrado') {
+          if (!isCaptured && this.level2OtherSide?.isLoaded) {
+            const boxPos = this.level2OtherSide.getTornMapBoxPos(event.zona);
+            this.audio.playMapBoxOpen(
+              boxPos ? { x: boxPos.x, y: boxPos.y + 0.4, z: boxPos.z } : undefined,
+            );
+          }
+          const text = event.completo
+            ? `Fragmento del ${event.zona} encontrado (${event.total} de 3). El mapa está completo. Alguien dejó una equis`
+            : `Fragmento del ${event.zona} encontrado (${event.total} de 3)`;
+          this.showSubtitle(
+            {
+              speaker: event.catName,
+              text,
+              tone: 'ally',
+            },
+            event.completo ? 6.0 : 4.2,
+          );
+        }
+        this.emitHud();
+      },
+
+      onMapMelodiaClue: ({ zona, notes }) => {
+        if (!this.isMultiplayer) return;
+        if (this.tornMapOpenZona !== zona) return;
+        this.playTornMapMelodySequence(notes);
+      },
+
+      onMapBoxFeedback: ({ zona, ok }) => {
+        if (!this.isMultiplayer) return;
+        if (!ok) {
+          this.audio.playMapBoxError();
+          this.damageShakeTimer = Math.max(this.damageShakeTimer, 0.22);
+          if (this.tornMapOpenZona === zona) {
+            this.tornMapErrorNonce += 1;
+          }
+          this.emitHud();
+        }
+      },
+
+      onMapBatteryGranted: () => {
+        if (!this.isMultiplayer) return;
+        this.audio.playPickup();
+        this.battery = Math.min(this.maxBattery, this.battery + FLASHLIGHT_BALANCE.batteryPickupRestore);
+        this.showSubtitle(
+          {
+            speaker: 'Alijo',
+            text: `Pila recogida (+${FLASHLIGHT_BALANCE.batteryPickupRestore}% batería de linterna).`,
+            tone: 'ally',
+          },
+          2.6,
+        );
         this.emitHud();
       },
 
@@ -2586,6 +2703,7 @@ export class GameEngine {
     playersState: Record<string, RemotePlayerSnapshot>,
     serverTime: number,
     puzzleState?: PublicPuzzleState,
+    tornMap?: PublicTornMapState,
   ): void {
     const st = this.mpClient?.getState();
     const myId = st?.playerId ?? null;
@@ -2640,8 +2758,9 @@ export class GameEngine {
         : { x: INICIO.x, y: INICIO.y, z: INICIO.z, yaw: INICIO.yaw });
     this.mpIntroLocalSpawn = { ...mySpawn };
 
-    // Pre-apply doors, puzzles, and fellow rescuers in El Otro Lado so the 8s wake-up is instant
+    // Pre-apply doors, puzzles, torn map, and fellow rescuers in El Otro Lado so the 8s wake-up is instant
     if (this.mpIntroRole !== 'capturado' && this.level2OtherSide?.isLoaded) {
+      this.level2OtherSide.resetWorldCollisionForMatch();
       for (const d of doors) {
         this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, true);
       }
@@ -2649,6 +2768,8 @@ export class GameEngine {
       if (activePuzzle) {
         this.level2OtherSide.applyPuzzleState(activePuzzle, true);
       }
+      const activeTornMap = tornMap ?? st?.tornMap ?? null;
+      this.level2OtherSide.syncTornMap(activeTornMap, true);
       this.remotePlayers.clear();
       this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
     }
@@ -2978,6 +3099,7 @@ export class GameEngine {
     playersState: Record<string, RemotePlayerSnapshot>,
     serverTime: number,
     puzzleState?: PublicPuzzleState,
+    tornMap?: PublicTornMapState,
   ): Promise<void> {
     const seamlessAtEnd =
       this.mpIntroActive &&
@@ -3110,7 +3232,8 @@ export class GameEngine {
       );
     }
 
-    // Apply authoritative current doors, puzzles, & remote players
+    // Apply authoritative current doors, puzzles, torn map & remote players
+    this.level2OtherSide.resetWorldCollisionForMatch();
     for (const d of doors) {
       this.level2OtherSide.setDoorStateFromServer(d.objectId, d.nodeName, d.closed, true);
     }
@@ -3118,6 +3241,8 @@ export class GameEngine {
     if (activePuzzle) {
       this.level2OtherSide.applyPuzzleState(activePuzzle, true);
     }
+    const activeTornMap = tornMap ?? this.mpClient?.getState().tornMap ?? null;
+    this.level2OtherSide.syncTornMap(activeTornMap, true);
     this.remotePlayers.clear();
     this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
     this.syncCarriedPiecesVisuals(activePuzzle);
@@ -3135,10 +3260,73 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public closeTornMapPanel(): void {
+    this.clearTornMapMelodyTimers();
+    this.tornMapOpenZona = null;
+    this.tornMapMelodiaFlashIndex = null;
+    this.tornMapMelodiaPlaying = false;
+    this.emitHud();
+  }
+
+  public sendTornMapBoxAction(payload: MapBoxActionPayload): void {
+    if (!this.isMultiplayer || !this.mpClient) return;
+    this.mpClient.sendMapBoxAction(payload);
+  }
+
+  public playTornMapChime(noteIndex: number): void {
+    this.audio.playMapChime(noteIndex);
+    this.tornMapMelodiaFlashIndex = noteIndex;
+    this.tornMapMelodiaFlashNonce += 1;
+    this.emitHud();
+    const tid = window.setTimeout(() => {
+      this.tornMapMelodiaTimers = this.tornMapMelodiaTimers.filter((id) => id !== tid);
+      if (this.tornMapMelodiaFlashIndex === noteIndex && !this.tornMapMelodiaPlaying) {
+        this.tornMapMelodiaFlashIndex = null;
+        this.emitHud();
+      }
+    }, 280);
+    this.tornMapMelodiaTimers.push(tid);
+  }
+
+  private clearTornMapMelodyTimers(): void {
+    for (const id of this.tornMapMelodiaTimers) {
+      window.clearTimeout(id);
+    }
+    this.tornMapMelodiaTimers.length = 0;
+  }
+
+  private playTornMapMelodySequence(notes: number[]): void {
+    this.clearTornMapMelodyTimers();
+    this.tornMapMelodiaPlaying = true;
+    this.tornMapMelodiaFlashIndex = null;
+    this.emitHud();
+
+    notes.forEach((n, idx) => {
+      const startMs = idx * 580;
+      const tOn = window.setTimeout(() => {
+        if (this.disposed || !this.tornMapOpenZona) return;
+        this.audio.playMapChime(n);
+        this.tornMapMelodiaFlashIndex = n;
+        this.tornMapMelodiaFlashNonce += 1;
+        this.emitHud();
+      }, startMs);
+      const tOff = window.setTimeout(() => {
+        if (this.disposed) return;
+        this.tornMapMelodiaFlashIndex = null;
+        if (idx === notes.length - 1) {
+          this.tornMapMelodiaPlaying = false;
+        }
+        this.emitHud();
+      }, startMs + 420);
+      this.tornMapMelodiaTimers.push(tOn, tOff);
+    });
+  }
+
   private exitMultiplayerMatch(reopenLobby: boolean): void {
     this.mpLoadSeq += 1;
     this.mpLoadingActive = false;
     this.resetMultiplayerIntroState();
+    this.closeTornMapPanel();
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
     this.mapLoadingError = null;
@@ -3157,6 +3345,7 @@ export class GameEngine {
     this.remotePlayers.clear();
     this.monsterView.clear();
     this.level2OtherSide?.clearHouseBlackout();
+    this.level2OtherSide?.clearTornMap(true);
     this.ally.rig.root.visible = true;
     this.returnToTitle();
     if (reopenLobby) {
@@ -3951,10 +4140,21 @@ export class GameEngine {
     this.keys.add(e.code);
 
     if (e.code === 'Escape') {
+      if (this.screen === 'playing' && this.tornMapOpenZona) {
+        this.closeTornMapPanel();
+        return;
+      }
       if (this.screen === 'playing') this.setPaused(true);
       else if (this.screen === 'paused') this.setPaused(false);
     }
     if (this.screen !== 'playing') return;
+
+    if (this.tornMapOpenZona) {
+      if (e.code === 'KeyR' && !e.repeat) {
+        this.closeTornMapPanel();
+      }
+      return;
+    }
 
     if (e.code === 'KeyL' || e.code === 'KeyT') {
       this.pendingFlashlightToggle = true;
@@ -4631,6 +4831,13 @@ export class GameEngine {
         [],
         this.reducedMotion,
       );
+      this.level2OtherSide.updateTornMap(
+        dt,
+        this.elapsed,
+        this.playerPos,
+        this.audio,
+        this.reducedMotion,
+      );
       this.audio.updateAmbience(dt, 0, false);
       if (this.subtitleTimer > 0) {
         this.subtitleTimer -= dt;
@@ -4790,10 +4997,11 @@ export class GameEngine {
       .addScaledVector(this._right, input.moveX);
 
     const rawMoveMag = Math.min(1, this._moveVec.length());
-    let moveMag = isHiding ? 0 : rawMoveMag;
-    let isMoving = !isHiding && rawMoveMag > 0.04;
+    const lockMovementForPanel = Boolean(this.tornMapOpenZona);
+    let moveMag = isHiding || lockMovementForPanel ? 0 : rawMoveMag;
+    let isMoving = !isHiding && !lockMovementForPanel && rawMoveMag > 0.04;
 
-    const wantsSprint = !isHiding && input.sprint && isMoving && !this.flashlightFocused;
+    const wantsSprint = !isHiding && !lockMovementForPanel && input.sprint && isMoving && !this.flashlightFocused;
     let isSprinting = false;
     if (wantsSprint && !this.exhausted && this.stamina > 0) {
       if (this.postura !== 'de_pie') {
@@ -5067,6 +5275,9 @@ export class GameEngine {
           | { kind: 'exit_hiding' }
           | { kind: 'ladder'; goUp: boolean }
           | { kind: 'puzzle'; payload: PuzzleActionPayload }
+          | { kind: 'torn_map_box'; zona: Zona }
+          | { kind: 'torn_map_stash_open' }
+          | { kind: 'torn_map_stash_battery' }
           | null = null;
 
         const considerPuzzlePoint = (
@@ -5341,12 +5552,53 @@ export class GameEngine {
           }
         }
 
-        const chosenTarget = nextTarget as typeof this.activeInteractTarget;
+        // 4. Torn map boxes & secret stash (multiplayer rescuers only)
+        if (this.isMultiplayer && mpState?.myRole !== 'capturado') {
+          const mapTarget = otherSide.getNearbyTornMapInteract(this.playerPos);
+          if (mapTarget) {
+            const score = mapTarget.dist * 0.32 - 0.35;
+            if (score < bestScore) {
+              bestScore = score;
+              nextPrompt = mapTarget.prompt;
+              if (mapTarget.kind === 'box') {
+                nextTarget = { kind: 'torn_map_box', zona: mapTarget.zona };
+              } else if (mapTarget.kind === 'stash_open') {
+                nextTarget = { kind: 'torn_map_stash_open' };
+              } else {
+                nextTarget = { kind: 'torn_map_stash_battery' };
+              }
+            }
+          }
+        }
+
+        const chosenTarget = nextTarget as
+          | { kind: 'door'; doorIndex: number }
+          | { kind: 'hiding'; spotIndex: number }
+          | { kind: 'exit_hiding' }
+          | { kind: 'ladder'; goUp: boolean }
+          | { kind: 'puzzle'; payload: PuzzleActionPayload }
+          | { kind: 'torn_map_box'; zona: Zona }
+          | { kind: 'torn_map_stash_open' }
+          | { kind: 'torn_map_stash_battery' }
+          | null;
         this.activeInteractPrompt = nextPrompt;
         this.activeInteractTarget = chosenTarget;
 
         if (input.interactPressed && chosenTarget) {
-          if (chosenTarget.kind === 'puzzle') {
+          if (chosenTarget.kind === 'torn_map_box') {
+            this.tornMapOpenZona = chosenTarget.zona;
+            this.tornMapMelodiaFlashIndex = null;
+            this.tornMapMelodiaPlaying = false;
+            if (document.pointerLockElement) {
+              document.exitPointerLock?.();
+            }
+            this.clearInputs();
+            this.emitHud();
+          } else if (chosenTarget.kind === 'torn_map_stash_open') {
+            this.mpClient?.sendMapStashAction({ action: 'open_stash' });
+          } else if (chosenTarget.kind === 'torn_map_stash_battery') {
+            this.mpClient?.sendMapStashAction({ action: 'pickup_battery' });
+          } else if (chosenTarget.kind === 'puzzle') {
             this.mpClient?.sendPuzzleAction(chosenTarget.payload);
           } else if (chosenTarget.kind === 'hiding') {
             const spot = otherSide.hidingSpots[chosenTarget.spotIndex];
@@ -6284,6 +6536,15 @@ export class GameEngine {
           z: this.playerPos.z - 42,
         }),
     );
+    if (this.isMultiplayer && activeScene === this.level2OtherSide) {
+      this.level2OtherSide.updateTornMap(
+        dt,
+        this.elapsed,
+        this.playerPos,
+        this.audio,
+        this.reducedMotion,
+      );
+    }
 
     // Apply subtle distant crimson sky/fog pulse during red lightning flashes
     const lFlash = activeScene.getLightningFlash();
@@ -6600,6 +6861,21 @@ export class GameEngine {
             isIntro && this.mpIntroActive ? this.mpIntroCapturedBootSec : null,
         };
       })(),
+      tornMapPanel: (() => {
+        if (!this.isMultiplayer || !this.tornMapOpenZona || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        if (st.myRole === 'capturado') return null;
+        const caja = st.tornMap?.cajas.find((c) => c.zona === this.tornMapOpenZona);
+        if (!caja || caja.abierta) return null;
+        return {
+          zona: this.tornMapOpenZona,
+          caja,
+          melodiaFlashIndex: this.tornMapMelodiaFlashIndex,
+          melodiaFlashNonce: this.tornMapMelodiaFlashNonce,
+          melodiaPlaying: this.tornMapMelodiaPlaying,
+          errorNonce: this.tornMapErrorNonce,
+        };
+      })(),
     });
   }
 
@@ -6809,6 +7085,7 @@ export class GameEngine {
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
+    this.clearTornMapMelodyTimers();
     this.mpUnsubEvents?.();
     this.mpUnsubEvents = null;
     this.remotePlayers.dispose();

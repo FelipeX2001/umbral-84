@@ -35,7 +35,7 @@ export interface QualityPreset {
 export const RESOLUTION_SCALE_STEPS: readonly number[] = [1, 0.92, 0.84, 0.76];
 
 /** Minimum pixelRatio allowed for renderer and post-processing targets. */
-export const MIN_PIXEL_RATIO = 0.6;
+export const MIN_PIXEL_RATIO = 0.4;
 
 /** Adaptive resolution timing & FPS thresholds. */
 export const ADAPTIVE_RES = {

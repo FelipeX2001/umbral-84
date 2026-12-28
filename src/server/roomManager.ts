@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { CAT_ROSTER, CatModelId } from '../game/characters';
+import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import {
   CORAZONES,
   crearColisiones,
@@ -24,6 +24,20 @@ import {
   revisarPuzzles,
   trazarLuz,
 } from '../game/assets/forest3d/forestPuzzles';
+import {
+  abreCierre,
+  ALIJO_INFO,
+  ALIJO_PILAS,
+  CAJA_INFO,
+  CajaMapa,
+  crearMapa,
+  idsDe,
+  MapaPartida,
+  pulsarLuz,
+  revisarMapa,
+  RUIDO_ERROR,
+  Zona,
+} from '../game/assets/forest3d/forestMap';
 import { getPropBuffer, PropName } from '../game/assets/forest3d/forestProps';
 import { PROP_INFO } from '../game/assets/forest3d/forestPropInfo';
 import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/worldCollision';
@@ -43,6 +57,8 @@ import {
   IntroCastEntry,
   IntroSyncState,
   LOADING_TIMEOUT_MS,
+  MapBoxActionPayload,
+  MapStashActionPayload,
   MAX_ROOM_PLAYERS,
   MAX_TOTAL_ROOMS,
   MIN_MATCH_PLAYERS,
@@ -51,8 +67,11 @@ import {
   PlayerRole,
   PlayerStateSample,
   PROTOCOL_VERSION,
+  PublicCajaMapa,
+  PublicCierreMapa,
   PublicPieceState,
   PublicPuzzleState,
+  PublicTornMapState,
   PuzzleActionPayload,
   RECONNECT_GRACE_MS,
   RemotePlayerSnapshot,
@@ -64,6 +83,7 @@ import {
   ServerErrorCode,
   ServerMessage,
   SNAPSHOT_HZ,
+  TornMapEvent,
   ValveId,
 } from '../shared/protocol';
 
@@ -191,6 +211,35 @@ interface Room {
   heartBurnSec: Record<HeartId, number>;
   chatHistory: ChatMessage[];
   monsterDirector: MonsterDirector | null;
+  idsMapaAnterior: string[];
+  mapa: MapaPartida | null;
+  tornMap: InternalTornMapState | null;
+}
+
+interface InternalTornMapState {
+  openByZona: Record<Zona, boolean>;
+  openedByName: Record<Zona, string | null>;
+  lucesByZona: Partial<Record<Zona, boolean[]>>;
+  completo: boolean;
+  alijoAbierto: boolean;
+  pilasRestantes: number;
+}
+
+function createInitialTornMapState(mapa: MapaPartida): InternalTornMapState {
+  const lucesByZona: Partial<Record<Zona, boolean[]>> = {};
+  for (const c of mapa.cajas) {
+    if (c.cierre.tipo === 'luces') {
+      lucesByZona[c.zona] = [...c.cierre.inicio];
+    }
+  }
+  return {
+    openByZona: { sur: false, centro: false, norte: false },
+    openedByName: { sur: null, centro: null, norte: null },
+    lucesByZona,
+    completo: false,
+    alijoAbierto: false,
+    pilasRestantes: ALIJO_PILAS,
+  };
 }
 
 function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw: number }): PlayerStateSample {
@@ -573,6 +622,10 @@ export class RoomManager {
       console.warn('[Umbral 84] revisarPuzzles() detectó objetos faltantes:', missingPuzzles.join(', '));
     }
     this.sharedVegetation = generarVegetacion();
+    const mapIssues = revisarMapa(this.createRoomCollision({ bajo: false }));
+    if (mapIssues.length > 0) {
+      console.warn('[Umbral 84] revisarMapa() detectó problemas:', mapIssues.join(' | '));
+    }
     this.ladderLinks = extractLadderLinksFromLayout();
     this.phonePosts = extractPhonePosts();
     this.heartCenters = extractHeartCenters();
@@ -682,8 +735,79 @@ export class RoomManager {
     );
   }
 
+  private applyTornMapCollisions(room: Room): void {
+    if (!room.mapa || !room.tornMap) return;
+    for (const caja of room.mapa.cajas) {
+      room.collision.agregar(`mapa_${caja.zona}`, CAJA_INFO, caja);
+    }
+    if (room.tornMap.completo) {
+      room.collision.agregar('mapa_alijo', ALIJO_INFO, room.mapa.secreto);
+    }
+  }
+
+  private serializePublicTornMap(room: Room): PublicTornMapState | undefined {
+    const mapa = room.mapa;
+    const st = room.tornMap;
+    if (!mapa || !st) return undefined;
+    const cajas: PublicCajaMapa[] = mapa.cajas.map((caja) => {
+      let cierre: PublicCierreMapa;
+      if (caja.cierre.tipo === 'signos') {
+        cierre = {
+          tipo: 'signos',
+          estacas: caja.cierre.estacas.map((e) => ({ ...e })),
+        };
+      } else if (caja.cierre.tipo === 'melodia') {
+        cierre = {
+          tipo: 'melodia',
+          longitud: caja.cierre.clave.length,
+        };
+      } else {
+        const luces = st.lucesByZona[caja.zona] ?? caja.cierre.inicio;
+        cierre = {
+          tipo: 'luces',
+          luces: [...luces],
+        };
+      }
+      return {
+        zona: caja.zona,
+        x: caja.x,
+        y: caja.y,
+        z: caja.z,
+        yaw: caja.yaw,
+        abierta: st.openByZona[caja.zona],
+        abiertaPorNombre: st.openedByName[caja.zona],
+        cierre,
+      };
+    });
+    return {
+      cajas,
+      completo: st.completo,
+      alijo: st.completo
+        ? {
+            x: mapa.secreto.x,
+            y: mapa.secreto.y,
+            z: mapa.secreto.z,
+            yaw: mapa.secreto.yaw,
+            abierto: st.alijoAbierto,
+            pilasRestantes: st.pilasRestantes,
+          }
+        : null,
+    };
+  }
+
+  private broadcastTornMapState(room: Room, event?: TornMapEvent): void {
+    const tornMap = this.serializePublicTornMap(room);
+    if (!tornMap) return;
+    this.broadcastToRoom(room, {
+      type: 'torn_map_state',
+      tornMap,
+      ...(event ? { event } : {}),
+    });
+  }
+
   private setRoomCollision(room: Room, collision: WorldCollision): void {
     room.collision = collision;
+    this.applyTornMapCollisions(room);
     if (room.monsterDirector) {
       room.monsterDirector = this.createRoomMonsterDirector(room);
     }
@@ -1382,6 +1506,9 @@ export class RoomManager {
         heartBurnSec: { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 },
         chatHistory: [],
         monsterDirector: null,
+        idsMapaAnterior: [],
+        mapa: null,
+        tornMap: null,
       };
 
       this.rooms.set(code, room);
@@ -1477,6 +1604,7 @@ export class RoomManager {
         playersState: this.serializePlayersState(room),
         spawn,
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+        ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
         serverTime: now,
       });
 
@@ -1560,6 +1688,7 @@ export class RoomManager {
               playersState: this.serializePlayersState(room),
               spawn,
               ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+              ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
               serverTime: now,
             });
 
@@ -1613,6 +1742,7 @@ export class RoomManager {
             }
           : {}),
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+        ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
         ...(secrets ? { capturedSecrets: secrets } : {}),
         ...(found.role === 'capturado' && room.chatHistory.length > 0
           ? { chatHistory: [...room.chatHistory] }
@@ -1767,6 +1897,7 @@ export class RoomManager {
               doors: this.serializeDoors(room),
               playersState: this.serializePlayersState(room),
               ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+              ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
               serverTime: now,
             });
           }
@@ -1804,6 +1935,7 @@ export class RoomManager {
             hidingSpots: this.serializeHidingSpots(room),
             playersState: this.serializePlayersState(room),
             ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
+            ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
             ...(secrets ? { capturedSecrets: secrets } : {}),
             ...(player.role === 'capturado' && room.chatHistory.length > 0
               ? { chatHistory: [...room.chatHistory] }
@@ -1875,6 +2007,18 @@ export class RoomManager {
         );
         return;
       }
+
+      case 'map_box_action': {
+        if (room.phase !== 'playing') return;
+        this.handleMapBoxAction(room, player, msg.payload);
+        return;
+      }
+
+      case 'map_stash_action': {
+        if (room.phase !== 'playing') return;
+        this.handleMapStashAction(room, player, msg.payload);
+        return;
+      }
     }
   }
 
@@ -1914,6 +2058,8 @@ export class RoomManager {
     room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.partida = null;
     room.puzzle = null;
+    room.mapa = null;
+    room.tornMap = null;
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
     room.chatHistory = [];
     for (const p of room.players.values()) {
@@ -1942,7 +2088,7 @@ export class RoomManager {
     // Fresh per-room world state (lake, collisions, doors, puzzles, chat)
     room.lago = { bajo: false };
     room.monsterDirector = null;
-    this.setRoomCollision(room, this.createRoomCollision(room.lago));
+    room.collision = this.createRoomCollision(room.lago);
     room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.hidingOccupancy.clear();
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
@@ -1953,6 +2099,13 @@ export class RoomManager {
     room.matchSeed = semilla;
     room.partida = crearPartida(semilla);
     room.puzzle = createInitialPuzzleState(room.difficulty, room.partida);
+
+    // Torn map boxes & secret (avoid previous match locations within this room only)
+    const mapa = crearMapa(semilla, room.idsMapaAnterior);
+    room.mapa = mapa;
+    room.idsMapaAnterior = idsDe(mapa);
+    room.tornMap = createInitialTornMapState(mapa);
+    this.applyTornMapCollisions(room);
 
     const orderedPlayers = Array.from(room.players.values()).sort((a, b) => a.joinedAt - b.joinedAt);
     const connectedPlayers = orderedPlayers.filter((p) => p.connected);
@@ -1985,6 +2138,7 @@ export class RoomManager {
     const serializedRoom = this.serializeRoom(room, now);
     const serializedDoors = this.serializeDoors(room);
     const publicPuzzle = clonePublicPuzzleState(room.puzzle);
+    const publicTornMap = this.serializePublicTornMap(room);
 
     for (const p of room.players.values()) {
       if (!p.connected || !p.sink) continue;
@@ -1994,6 +2148,7 @@ export class RoomManager {
         spawns,
         doors: serializedDoors,
         puzzleState: publicPuzzle,
+        ...(publicTornMap ? { tornMap: publicTornMap } : {}),
         chatHistory: [],
         serverTime: now,
       });
@@ -2083,6 +2238,7 @@ export class RoomManager {
     const serializedDoors = this.serializeDoors(room);
     const serializedPlayers = this.serializePlayersState(room);
     const publicPuzzle = room.puzzle ? clonePublicPuzzleState(room.puzzle) : undefined;
+    const publicTornMap = this.serializePublicTornMap(room);
     const castCopy = room.introCast.map((entry) => ({ ...entry }));
 
     for (const p of room.players.values()) {
@@ -2099,6 +2255,7 @@ export class RoomManager {
           doors: serializedDoors,
           playersState: serializedPlayers,
           ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
+          ...(publicTornMap ? { tornMap: publicTornMap } : {}),
           serverTime: now,
         });
       } else {
@@ -2187,6 +2344,7 @@ export class RoomManager {
     const serializedHiding = this.serializeHidingSpots(room);
     const serializedPlayers = this.serializePlayersState(room);
     const publicPuzzle = room.puzzle ? clonePublicPuzzleState(room.puzzle) : undefined;
+    const publicTornMap = this.serializePublicTornMap(room);
 
     for (const p of room.players.values()) {
       if (!p.connected || !p.sink) continue;
@@ -2200,6 +2358,7 @@ export class RoomManager {
           hidingSpots: serializedHiding,
           playersState: serializedPlayers,
           ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
+          ...(publicTornMap ? { tornMap: publicTornMap } : {}),
           ...(secrets ? { capturedSecrets: secrets } : {}),
           ...(p.role === 'capturado' ? { chatHistory: [...room.chatHistory] } : {}),
           remainingSec: Math.ceil(room.remainingSec),
@@ -2427,6 +2586,140 @@ export class RoomManager {
       },
       actorId: actor.id,
     });
+  }
+
+  private isWithinMapDistance(
+    actor: ServerPlayer,
+    target: { x: number; y: number; z: number },
+    maxDist = 2.2,
+  ): boolean {
+    const horiz = Math.hypot(actor.state.x - target.x, actor.state.z - target.z);
+    const vert = Math.abs(actor.state.y - target.y);
+    return horiz < maxDist && vert <= 2.0;
+  }
+
+  private openMapBox(room: Room, actor: ServerPlayer, caja: CajaMapa): void {
+    const st = room.tornMap;
+    const mapa = room.mapa;
+    if (!st || !mapa || st.openByZona[caja.zona]) return;
+    st.openByZona[caja.zona] = true;
+    const catName = getCatProfile(actor.catId).name;
+    st.openedByName[caja.zona] = catName;
+
+    const total =
+      (st.openByZona.sur ? 1 : 0) +
+      (st.openByZona.centro ? 1 : 0) +
+      (st.openByZona.norte ? 1 : 0);
+    const completo = total === 3;
+    if (completo && !st.completo) {
+      st.completo = true;
+      room.collision.agregar('mapa_alijo', ALIJO_INFO, mapa.secreto);
+    }
+    this.broadcastTornMapState(room, {
+      tipo: 'fragmento_encontrado',
+      zona: caja.zona,
+      total,
+      catName,
+      completo,
+    });
+  }
+
+  private handleMapBoxAction(room: Room, actor: ServerPlayer, payload: MapBoxActionPayload): void {
+    const mapa = room.mapa;
+    const st = room.tornMap;
+    if (!mapa || !st || room.puzzle?.matchVictory) return;
+    if (actor.role !== 'rescatador') {
+      if (actor.sink) this.sendError(actor.sink, 'WRONG_ROLE', 'Solo los rescatadores pueden abrir cajas del mapa.');
+      return;
+    }
+    const caja = mapa.cajas.find((c) => c.zona === payload.zona);
+    if (!caja) return;
+    if (st.openByZona[caja.zona]) return;
+    if (!this.isWithinMapDistance(actor, caja, 2.2)) {
+      if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más a la caja.');
+      return;
+    }
+
+    switch (payload.action) {
+      case 'try_signos': {
+        if (caja.cierre.tipo !== 'signos') return;
+        if (abreCierre(caja.cierre, payload.intento)) {
+          this.openMapBox(room, actor, caja);
+        } else {
+          room.monsterDirector?.ruido(caja.x, caja.z, RUIDO_ERROR);
+          actor.sink?.send({ type: 'map_box_feedback', zona: caja.zona, ok: false });
+        }
+        return;
+      }
+
+      case 'listen_melodia': {
+        if (caja.cierre.tipo !== 'melodia') return;
+        actor.sink?.send({
+          type: 'map_melodia_clue',
+          zona: caja.zona,
+          notes: [...caja.cierre.clave],
+        });
+        return;
+      }
+
+      case 'try_melodia': {
+        if (caja.cierre.tipo !== 'melodia') return;
+        if (abreCierre(caja.cierre, payload.intento)) {
+          this.openMapBox(room, actor, caja);
+        } else {
+          room.monsterDirector?.ruido(caja.x, caja.z, RUIDO_ERROR);
+          actor.sink?.send({ type: 'map_box_feedback', zona: caja.zona, ok: false });
+        }
+        return;
+      }
+
+      case 'press_luz': {
+        if (caja.cierre.tipo !== 'luces') return;
+        const current = st.lucesByZona[caja.zona] ?? caja.cierre.inicio;
+        const next = pulsarLuz(current, payload.index);
+        st.lucesByZona[caja.zona] = next;
+        if (abreCierre(caja.cierre, next)) {
+          this.openMapBox(room, actor, caja);
+        } else {
+          this.broadcastTornMapState(room);
+        }
+        return;
+      }
+
+      case 'reset_luces': {
+        if (caja.cierre.tipo !== 'luces') return;
+        st.lucesByZona[caja.zona] = [...caja.cierre.inicio];
+        this.broadcastTornMapState(room);
+        return;
+      }
+    }
+  }
+
+  private handleMapStashAction(room: Room, actor: ServerPlayer, payload: MapStashActionPayload): void {
+    const mapa = room.mapa;
+    const st = room.tornMap;
+    if (!mapa || !st || !st.completo || room.puzzle?.matchVictory) return;
+    if (actor.role !== 'rescatador') {
+      if (actor.sink) this.sendError(actor.sink, 'WRONG_ROLE', 'Solo los rescatadores pueden abrir el alijo.');
+      return;
+    }
+    if (!this.isWithinMapDistance(actor, mapa.secreto, 2.2)) {
+      if (actor.sink) this.sendError(actor.sink, 'ACTION_TOO_FAR', 'Acércate más al alijo.');
+      return;
+    }
+    if (payload.action === 'open_stash') {
+      if (st.alijoAbierto) return;
+      st.alijoAbierto = true;
+      st.pilasRestantes = ALIJO_PILAS;
+      this.broadcastTornMapState(room);
+      return;
+    }
+    if (payload.action === 'pickup_battery') {
+      if (!st.alijoAbierto || st.pilasRestantes <= 0) return;
+      st.pilasRestantes -= 1;
+      actor.sink?.send({ type: 'map_battery_granted' });
+      this.broadcastTornMapState(room);
+    }
   }
 
   private handlePuzzleAction(room: Room, actor: ServerPlayer, payload: PuzzleActionPayload): void {

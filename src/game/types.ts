@@ -1,4 +1,5 @@
 import { CatModelId } from './characters';
+import { PublicCajaMapa, Zona } from '../shared/protocol';
 
 export type GameScreen =
   | 'title'
@@ -188,6 +189,16 @@ export interface GameHudState {
   oculto: boolean;
   debugStats: DebugStats | null;
   multiplayer: MultiplayerHudInfo | null;
+  tornMapPanel: TornMapPanelState | null;
+}
+
+export interface TornMapPanelState {
+  zona: Zona;
+  caja: PublicCajaMapa;
+  melodiaFlashIndex: number | null;
+  melodiaFlashNonce: number;
+  melodiaPlaying: boolean;
+  errorNonce: number;
 }
 
 export interface SavedProgress {

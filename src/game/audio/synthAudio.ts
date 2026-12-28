@@ -1444,6 +1444,186 @@ export class RetroSynthAudio {
     });
   }
 
+  /** Gentle music-box chime emitted periodically by closed map boxes (audible < 18 m). */
+  public playMusicBoxNote(pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    if (pos) {
+      const dist = Math.hypot(
+        pos.x - this._camPos.x,
+        pos.y - this._camPos.y,
+        pos.z - this._camPos.z,
+      );
+      if (dist >= 18) return;
+    }
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const notes = [880, 1046.5, 1174.66, 987.77, 1318.51];
+    const baseFreq = notes[Math.floor(Math.random() * notes.length)];
+    const osc = this.ctx.createOscillator();
+    const over = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const overGain = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    over.type = 'triangle';
+    over.frequency.setValueAtTime(baseFreq * 2, now);
+
+    // Extra distance fade strictly capped at 18 m
+    let distGain = 1.0;
+    if (pos) {
+      const dist = Math.hypot(
+        pos.x - this._camPos.x,
+        pos.y - this._camPos.y,
+        pos.z - this._camPos.z,
+      );
+      distGain = Math.max(0, Math.min(1, 1 - dist / 18));
+    }
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.095 * distGain, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 1.15);
+
+    overGain.gain.setValueAtTime(0.0001, now);
+    overGain.gain.linearRampToValueAtTime(0.028 * distGain, now + 0.008);
+    overGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.45);
+
+    osc.connect(gain);
+    over.connect(overGain);
+    overGain.connect(gain);
+    gain.connect(dest);
+
+    osc.start(now);
+    over.start(now);
+    osc.stop(now + 1.2);
+    over.stop(now + 0.5);
+  }
+
+  /** Four distinct metallic-bell chimes for the melody lock (0 = grave, 3 = aguda). */
+  public playMapChime(noteIndex: number, pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = pos ? this.getSfxDestination(pos) : this.sfxGain;
+    if (!dest) return;
+    const freqs = [293.66, 392.0, 493.88, 659.25];
+    const freq = freqs[Math.max(0, Math.min(3, Math.floor(noteIndex)))];
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const bell = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const bellGain = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    bell.type = 'triangle';
+    bell.frequency.setValueAtTime(freq * 2.01, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+
+    bellGain.gain.setValueAtTime(0.001, now);
+    bellGain.gain.linearRampToValueAtTime(0.07, now + 0.008);
+    bellGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+
+    osc.connect(gain);
+    bell.connect(bellGain);
+    bellGain.connect(gain);
+    gain.connect(dest);
+
+    osc.start(now);
+    bell.start(now);
+    osc.stop(now + 0.65);
+    bell.stop(now + 0.32);
+  }
+
+  /** Sharp metallic clang when a map box attempt fails. */
+  public playMapBoxError(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const freqs = [178, 251, 319];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = idx === 0 ? 'sawtooth' : 'square';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.68, now + 0.28);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(920, now);
+      filter.Q.value = 3.0;
+      gain.gain.setValueAtTime(0.14 / (idx + 1), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.35);
+    });
+  }
+
+  /** Wooden latch opening + paper rustle for map boxes & stash. */
+  public playMapBoxOpen(pos?: AudioPos): void {
+    if (!this.ctx || this.muted) return;
+    const dest = pos ? this.getSfxDestination(pos) : this.sfxGain;
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+
+    // Warm wood creak
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(170, now);
+    osc.frequency.exponentialRampToValueAtTime(260, now + 0.24);
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(520, now);
+    filter.Q.value = 3.8;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.38);
+
+    // Paper rustle shimmer
+    if (this.noiseBuffer) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const nFilter = this.ctx.createBiquadFilter();
+      nFilter.type = 'highpass';
+      nFilter.frequency.setValueAtTime(1900, now + 0.14);
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now + 0.14);
+      nGain.gain.linearRampToValueAtTime(0.085, now + 0.24);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      noise.connect(nFilter);
+      nFilter.connect(nGain);
+      nGain.connect(dest);
+      noise.start(now + 0.14, Math.random() * 0.4, 0.45);
+    }
+
+    // Soft discovery chime
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      if (!this.ctx || !dest) return;
+      const t = now + 0.18 + idx * 0.07;
+      const chime = this.ctx.createOscillator();
+      const cGain = this.ctx.createGain();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(freq, t);
+      cGain.gain.setValueAtTime(0.09, t);
+      cGain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      chime.connect(cGain);
+      cGain.connect(dest);
+      chime.start(t);
+      chime.stop(t + 0.45);
+    });
+  }
+
   public playWalkieCue(): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;

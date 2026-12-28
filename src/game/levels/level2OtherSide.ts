@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   ExtractedMeshPart,
   extractTemplateParts,
@@ -27,12 +28,15 @@ import {
   terreno,
   WALKIE,
 } from '../assets/forest3d/forestLayout';
+import { ALIJO_INFO, CAJA_INFO, SIGNOS_MAPA, Zona } from '../assets/forest3d/forestMap';
 import { agujas, giroCristal } from '../assets/forest3d/forestPuzzles';
 import {
   ClockId,
   HeartId,
   PieceId,
+  PublicCajaMapa,
   PublicPuzzleState,
+  PublicTornMapState,
   Signo,
   TramoLuz,
   ValveId,
@@ -59,6 +63,39 @@ import {
 } from './level2Forest';
 import { CircleObstacle } from './terrain';
 import { CollisionWorldAdapter, WorldAdapter } from './worldAdapter';
+
+interface TornMapBoxEntry {
+  zona: Zona;
+  root: THREE.Object3D;
+  tapa: THREE.Object3D | null;
+  luzCajaMats: THREE.MeshStandardMaterial[];
+  bulbMats: THREE.MeshStandardMaterial[][];
+  fragmentNode: THREE.Object3D | null;
+  fragmentMats: THREE.MeshStandardMaterial[];
+  fragmentBaseY: number;
+  abierta: boolean;
+  openProgress: number; // 0 closed -> 1 open
+  fragmentAnimTime: number; // elapsed since open
+  fragmentAnimActive: boolean;
+  musicBoxTimer: number;
+  pos: THREE.Vector3;
+  cierreTipo: PublicCajaMapa['cierre']['tipo'];
+  luces: boolean[];
+}
+
+interface TornMapStashEntry {
+  root: THREE.Object3D;
+  tapa: THREE.Object3D | null;
+  abierto: boolean;
+  openProgress: number;
+  pilasRestantes: number;
+  pos: THREE.Vector3;
+}
+
+export type TornMapInteractTarget =
+  | { kind: 'box'; zona: Zona; dist: number; prompt: string }
+  | { kind: 'stash_open'; dist: number; prompt: string }
+  | { kind: 'stash_battery'; dist: number; prompt: string };
 
 export interface Level2OtherSideLoadProgress {
   progress: number; // 0..1
@@ -328,8 +365,9 @@ export class Level2OtherSideScene {
 
   public readonly vegetation: ReturnType<typeof generarVegetacion>;
   public readonly lago: EstadoLago = { bajo: false };
-  public readonly collision: WorldCollision;
+  public collision: WorldCollision;
   public readonly world: WorldAdapter;
+  private readonly collisionAdapter: CollisionWorldAdapter;
 
   public readonly doors: DoorController[] = [];
   public readonly hidingSpots: HidingSpotController[] = [];
@@ -435,6 +473,22 @@ export class Level2OtherSideScene {
   private houseBlackoutRemaining = 0;
   private houseBlackoutElapsed = 0;
 
+  // Torn map templates & live multiplayer objects (no real lights; emissives only)
+  private tornMapTemplates: {
+    caja: THREE.Object3D;
+    estaca: THREE.Object3D;
+    fragmento: THREE.Object3D;
+    alijo: THREE.Object3D;
+  } | null = null;
+  private tornMapGroup = new THREE.Group();
+  private tornMapBoxes = new Map<Zona, TornMapBoxEntry>();
+  private tornMapStakes: THREE.Object3D[] = [];
+  private tornMapStash: TornMapStashEntry | null = null;
+  private tornMapClonedMats: THREE.Material[] = [];
+  private tornMapCollidedIds = new Set<string>();
+  private tornMapLayoutKey: string | null = null;
+  private tornMapStashCollided = false;
+
   private readonly _raycaster = new THREE.Raycaster();
   private readonly _rayDir = new THREE.Vector3();
   private readonly _tmpBox = new THREE.Box3();
@@ -447,7 +501,7 @@ export class Level2OtherSideScene {
   constructor() {
     this.vegetation = generarVegetacion();
     this.collision = crearColisiones(this.vegetation, this.lago);
-    this.world = new CollisionWorldAdapter(this.collision, (x, z, pies) => {
+    this.collisionAdapter = new CollisionWorldAdapter(this.collision, (x, z, pies) => {
       if (this.lago.bajo) {
         const dx = (x - LAGO.x) / LAGO.rx;
         const dz = (z - LAGO.z) / LAGO.rz;
@@ -457,6 +511,8 @@ export class Level2OtherSideScene {
       }
       return enAgua(x, z, pies);
     });
+    this.world = this.collisionAdapter;
+    this.group.add(this.tornMapGroup);
     for (const obj of OBJETOS) {
       this.objectPosMap.set(obj.id, new THREE.Vector3(obj.x, obj.y, obj.z));
       if (obj.prop === 'telefono_poste') {
@@ -525,6 +581,9 @@ export class Level2OtherSideScene {
     onProgress?.({ progress: 0.97, label: 'Instanciando bosque y rocas...' });
     this.buildInstancedBlocks(this.assets);
 
+    onProgress?.({ progress: 0.985, label: 'Preparando cajas del mapa...' });
+    await this.loadTornMapAssets();
+
     this.initPooledLights();
 
     // Default to solo exploration test mode (multiplayer overrides via applyPuzzleState)
@@ -532,6 +591,413 @@ export class Level2OtherSideScene {
 
     this.isLoaded = true;
     onProgress?.({ progress: 1, label: 'Mapa listo' });
+  }
+
+  private async loadTornMapAssets(): Promise<void> {
+    if (this.tornMapTemplates) return;
+    const mod = await import('../assets/forest3d/forestMapData');
+    const buf = await mod.getMapaBuffer();
+    const loader = new GLTFLoader();
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(buf, '', resolve, reject);
+    });
+    const root = gltf.scene;
+    const caja = findNodeByOriginalName(root, 'caja_mapa') ?? root.getObjectByName('caja_mapa');
+    const estaca =
+      findNodeByOriginalName(root, 'estaca_pista') ?? root.getObjectByName('estaca_pista');
+    const fragmento =
+      findNodeByOriginalName(root, 'fragmento_mapa') ?? root.getObjectByName('fragmento_mapa');
+    const alijo =
+      findNodeByOriginalName(root, 'alijo_secreto') ?? root.getObjectByName('alijo_secreto');
+    if (caja && estaca && fragmento && alijo) {
+      this.tornMapTemplates = { caja, estaca, fragmento, alijo };
+    } else {
+      console.warn('[TornMap] Faltan nodos raíz en el GLB del mapa rasgado.');
+    }
+  }
+
+  private cloneMeshesMaterials(
+    root: THREE.Object3D,
+    outMats: THREE.MeshStandardMaterial[],
+  ): void {
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.castShadow = false;
+      obj.receiveShadow = true;
+      if (Array.isArray(obj.material)) {
+        const cloned = obj.material.map((m) => {
+          const c = m.clone();
+          this.tornMapClonedMats.push(c);
+          if (c instanceof THREE.MeshStandardMaterial) outMats.push(c);
+          return c;
+        });
+        obj.material = cloned;
+      } else if (obj.material) {
+        const c = obj.material.clone();
+        this.tornMapClonedMats.push(c);
+        obj.material = c;
+        if (c instanceof THREE.MeshStandardMaterial) outMats.push(c);
+      }
+    });
+  }
+
+  /**
+   * Recreates base WorldCollision so torn map boxes/stash from previous matches never linger.
+   */
+  public resetWorldCollisionForMatch(): void {
+    this.collision = crearColisiones(this.vegetation, this.lago);
+    this.collisionAdapter.setCollision(this.collision);
+    this.tornMapCollidedIds.clear();
+    this.tornMapStashCollided = false;
+    this.tornMapLayoutKey = null;
+
+    // Re-apply current non-furniture door states onto fresh collision
+    for (let i = 0; i < this.doors.length; i++) {
+      const door = this.doors[i];
+      if (!door.isFurniture) {
+        this.collision.cerrarPuerta(door.id, door.art.nodo, door.closed);
+      }
+    }
+  }
+
+  public clearTornMap(resetCollision = false): void {
+    this.tornMapGroup.clear();
+    this.tornMapBoxes.clear();
+    this.tornMapStakes.length = 0;
+    this.tornMapStash = null;
+    for (const m of this.tornMapClonedMats) {
+      m.dispose();
+    }
+    this.tornMapClonedMats.length = 0;
+    if (resetCollision) {
+      this.resetWorldCollisionForMatch();
+    } else {
+      this.tornMapCollidedIds.clear();
+      this.tornMapStashCollided = false;
+      this.tornMapLayoutKey = null;
+    }
+  }
+
+  public syncTornMap(tornMap: PublicTornMapState | null, snap = false): void {
+    if (!tornMap) {
+      this.clearTornMap(true);
+      return;
+    }
+    if (!this.tornMapTemplates) return;
+
+    const layoutKey = tornMap.cajas
+      .map((c) => `${c.zona}:${c.x.toFixed(2)}:${c.z.toFixed(2)}:${c.cierre.tipo}`)
+      .join('|');
+
+    if (this.tornMapLayoutKey !== layoutKey) {
+      this.clearTornMap(false);
+      this.tornMapLayoutKey = layoutKey;
+
+      for (let i = 0; i < tornMap.cajas.length; i++) {
+        const caja = tornMap.cajas[i];
+        const boxId = `mapa_${caja.zona}`;
+        if (!this.tornMapCollidedIds.has(boxId)) {
+          this.collision.agregar(boxId, CAJA_INFO, {
+            x: caja.x,
+            y: caja.y,
+            z: caja.z,
+            yaw: caja.yaw,
+          });
+          this.tornMapCollidedIds.add(boxId);
+        }
+
+        const root = this.tornMapTemplates.caja.clone(true);
+        root.position.set(caja.x, caja.y, caja.z);
+        root.rotation.set(0, caja.yaw, 0);
+        this.tornMapGroup.add(root);
+
+        const tapa = findNodeByOriginalName(root, 'tapa') ?? null;
+        const cierreSignos = findNodeByOriginalName(root, 'cierre_signos');
+        const cierreMelodia = findNodeByOriginalName(root, 'cierre_melodia');
+        const cierreLuces = findNodeByOriginalName(root, 'cierre_luces');
+
+        if (cierreSignos) cierreSignos.visible = caja.cierre.tipo === 'signos';
+        if (cierreMelodia) cierreMelodia.visible = caja.cierre.tipo === 'melodia';
+        if (cierreLuces) cierreLuces.visible = caja.cierre.tipo === 'luces';
+
+        const luzCajaMats: THREE.MeshStandardMaterial[] = [];
+        const luzCajaNode = findNodeByOriginalName(root, 'luz_caja');
+        if (luzCajaNode) {
+          this.cloneMeshesMaterials(luzCajaNode, luzCajaMats);
+          for (const mat of luzCajaMats) {
+            mat.emissive.setHex(0xffc978);
+            mat.emissiveIntensity = caja.abierta ? 0 : 0.85;
+          }
+        }
+
+        const bulbMats: THREE.MeshStandardMaterial[][] = [[], [], [], [], []];
+        if (cierreLuces) {
+          for (let b = 0; b < 5; b++) {
+            const bNode = findNodeByOriginalName(cierreLuces, `luz_${b + 1}`);
+            if (bNode) {
+              this.cloneMeshesMaterials(bNode, bulbMats[b]);
+              const isOn = caja.cierre.tipo === 'luces' && Boolean(caja.cierre.luces[b]);
+              for (const mat of bulbMats[b]) {
+                mat.emissive.setHex(0xffd27a);
+                mat.emissiveIntensity = isOn ? 2.2 : 0.04;
+              }
+            }
+          }
+        }
+
+        // Rolled fragment tucked inside the box; rises and disappears on open
+        const fragmentNode = this.tornMapTemplates.fragmento.clone(true);
+        const fragmentMats: THREE.MeshStandardMaterial[] = [];
+        this.cloneMeshesMaterials(fragmentNode, fragmentMats);
+        for (const mat of fragmentMats) {
+          mat.emissive.setHex(0xffe7b8);
+          mat.emissiveIntensity = 0.08;
+        }
+        const fragmentBaseY = 0.22;
+        fragmentNode.position.set(0, fragmentBaseY, 0);
+        fragmentNode.visible = !caja.abierta || !snap;
+        root.add(fragmentNode);
+
+        if (tapa) {
+          tapa.rotation.x = caja.abierta && snap ? -1.75 : 0;
+        }
+
+        const entry: TornMapBoxEntry = {
+          zona: caja.zona,
+          root,
+          tapa,
+          luzCajaMats,
+          bulbMats,
+          fragmentNode,
+          fragmentMats,
+          fragmentBaseY,
+          abierta: caja.abierta,
+          openProgress: caja.abierta && snap ? 1 : 0,
+          fragmentAnimTime: caja.abierta && snap ? 2.5 : 0,
+          fragmentAnimActive: caja.abierta && !snap,
+          musicBoxTimer: 1.5 + i * 2.0,
+          pos: new THREE.Vector3(caja.x, caja.y, caja.z),
+          cierreTipo: caja.cierre.tipo,
+          luces: caja.cierre.tipo === 'luces' ? [...caja.cierre.luces] : [],
+        };
+        if (caja.abierta && snap && fragmentNode) {
+          fragmentNode.visible = false;
+        }
+        this.tornMapBoxes.set(caja.zona, entry);
+
+        // Stakes only for 'signos' lock
+        if (caja.cierre.tipo === 'signos') {
+          for (const est of caja.cierre.estacas) {
+            const stRoot = this.tornMapTemplates.estaca.clone(true);
+            stRoot.position.set(est.x, est.y, est.z);
+            stRoot.rotation.set(0, est.yaw, 0);
+            for (const signoName of SIGNOS_MAPA) {
+              const sNode = findNodeByOriginalName(stRoot, `signo_${signoName}`);
+              if (sNode) sNode.visible = signoName === est.signo;
+            }
+            for (let p = 1; p <= 3; p++) {
+              const pNode = findNodeByOriginalName(stRoot, `puntos_${p}`);
+              if (pNode) pNode.visible = p === est.orden;
+            }
+            this.tornMapGroup.add(stRoot);
+            this.tornMapStakes.push(stRoot);
+          }
+        }
+      }
+    } else {
+      // Update dynamic state on existing boxes
+      for (const caja of tornMap.cajas) {
+        const entry = this.tornMapBoxes.get(caja.zona);
+        if (!entry) continue;
+
+        if (caja.cierre.tipo === 'luces') {
+          entry.luces = [...caja.cierre.luces];
+          for (let b = 0; b < 5; b++) {
+            const isOn = Boolean(caja.cierre.luces[b]);
+            for (const mat of entry.bulbMats[b]) {
+              mat.emissive.setHex(0xffd27a);
+              mat.emissiveIntensity = isOn ? 2.2 : 0.04;
+            }
+          }
+        }
+
+        if (caja.abierta && !entry.abierta) {
+          entry.abierta = true;
+          if (snap) {
+            entry.openProgress = 1;
+            entry.fragmentAnimTime = 2.5;
+            entry.fragmentAnimActive = false;
+            if (entry.tapa) entry.tapa.rotation.x = -1.75;
+            if (entry.fragmentNode) entry.fragmentNode.visible = false;
+          } else {
+            entry.fragmentAnimTime = 0;
+            entry.fragmentAnimActive = true;
+            if (entry.fragmentNode) {
+              entry.fragmentNode.visible = true;
+              entry.fragmentNode.position.y = entry.fragmentBaseY;
+              entry.fragmentNode.scale.setScalar(1);
+            }
+          }
+          for (const mat of entry.luzCajaMats) {
+            mat.emissiveIntensity = 0;
+          }
+        }
+      }
+    }
+
+    // Secret stash: ONLY instantiated and added to collision once all 3 fragments are found
+    if (tornMap.alijo) {
+      if (!this.tornMapStashCollided) {
+        this.collision.agregar('alijo_secreto', ALIJO_INFO, {
+          x: tornMap.alijo.x,
+          y: tornMap.alijo.y,
+          z: tornMap.alijo.z,
+          yaw: tornMap.alijo.yaw,
+        });
+        this.tornMapStashCollided = true;
+      }
+      if (!this.tornMapStash) {
+        const sRoot = this.tornMapTemplates.alijo.clone(true);
+        sRoot.position.set(tornMap.alijo.x, tornMap.alijo.y, tornMap.alijo.z);
+        sRoot.rotation.set(0, tornMap.alijo.yaw, 0);
+        this.tornMapGroup.add(sRoot);
+        const tapa = findNodeByOriginalName(sRoot, 'tapa') ?? null;
+        if (tapa && tornMap.alijo.abierto && snap) {
+          tapa.rotation.x = -1.5;
+        }
+        this.tornMapStash = {
+          root: sRoot,
+          tapa,
+          abierto: tornMap.alijo.abierto,
+          openProgress: tornMap.alijo.abierto && snap ? 1 : 0,
+          pilasRestantes: tornMap.alijo.pilasRestantes,
+          pos: new THREE.Vector3(tornMap.alijo.x, tornMap.alijo.y, tornMap.alijo.z),
+        };
+      } else {
+        this.tornMapStash.abierto = tornMap.alijo.abierto;
+        this.tornMapStash.pilasRestantes = tornMap.alijo.pilasRestantes;
+        if (tornMap.alijo.abierto && snap) {
+          this.tornMapStash.openProgress = 1;
+          if (this.tornMapStash.tapa) this.tornMapStash.tapa.rotation.x = -1.5;
+        }
+      }
+    }
+  }
+
+  public updateTornMap(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    audio: RetroSynthAudio | null,
+    reducedMotion: boolean,
+  ): void {
+    if (!this.tornMapBoxes.size && !this.tornMapStash) return;
+
+    for (const entry of this.tornMapBoxes.values()) {
+      if (!entry.abierta) {
+        // Gentle breathing emissive on luz_caja while closed
+        const breath = reducedMotion ? 0.85 : 0.62 + Math.sin(elapsed * 2.1 + entry.pos.x * 0.3) * 0.34;
+        for (const mat of entry.luzCajaMats) {
+          mat.emissiveIntensity = breath;
+        }
+
+        // Gentle music-box note every 6 s audible < 18 m
+        if (audio) {
+          entry.musicBoxTimer -= dt;
+          if (entry.musicBoxTimer <= 0) {
+            entry.musicBoxTimer = 6.0;
+            const d = Math.hypot(entry.pos.x - playerPos.x, entry.pos.z - playerPos.z);
+            if (d < 18) {
+              audio.playMusicBoxNote({ x: entry.pos.x, y: entry.pos.y + 0.4, z: entry.pos.z });
+            }
+          }
+        }
+      } else {
+        // Lid opens to -1.75 rad over 0.8 s
+        if (entry.openProgress < 1) {
+          entry.openProgress = Math.min(1, entry.openProgress + dt / 0.8);
+          const eased = 1 - Math.pow(1 - entry.openProgress, 3);
+          if (entry.tapa) entry.tapa.rotation.x = -1.75 * eased;
+        }
+
+        // Rolled fragment rises & vanishes with a soft paper flash
+        if (entry.fragmentAnimActive && entry.fragmentNode) {
+          entry.fragmentAnimTime += dt;
+          const t = entry.fragmentAnimTime;
+          if (t < 1.35) {
+            const rise = Math.min(1, t / 0.85);
+            const easedRise = 1 - Math.pow(1 - rise, 2);
+            entry.fragmentNode.position.y = entry.fragmentBaseY + easedRise * 0.62;
+            if (!reducedMotion) {
+              entry.fragmentNode.rotation.y += dt * 1.9;
+            }
+            const flash = t > 0.72 ? Math.sin(((t - 0.72) / 0.63) * Math.PI) * 3.0 : 0.15;
+            for (const mat of entry.fragmentMats) {
+              mat.emissiveIntensity = Math.max(0.08, flash);
+            }
+            if (t > 1.0) {
+              const shrink = Math.max(0.001, 1 - (t - 1.0) / 0.35);
+              entry.fragmentNode.scale.setScalar(shrink);
+            }
+          } else {
+            entry.fragmentNode.visible = false;
+            entry.fragmentAnimActive = false;
+          }
+        }
+      }
+    }
+
+    // Stash lid opens to -1.5 rad over 0.8 s
+    if (this.tornMapStash && this.tornMapStash.abierto && this.tornMapStash.openProgress < 1) {
+      this.tornMapStash.openProgress = Math.min(1, this.tornMapStash.openProgress + dt / 0.8);
+      const eased = 1 - Math.pow(1 - this.tornMapStash.openProgress, 3);
+      if (this.tornMapStash.tapa) {
+        this.tornMapStash.tapa.rotation.x = -1.5 * eased;
+      }
+    }
+  }
+
+  public getTornMapBoxPos(zona: Zona): THREE.Vector3 | null {
+    return this.tornMapBoxes.get(zona)?.pos ?? null;
+  }
+
+  public getTornMapStashPos(): THREE.Vector3 | null {
+    return this.tornMapStash?.pos ?? null;
+  }
+
+  public getNearbyTornMapInteract(playerPos: THREE.Vector3): TornMapInteractTarget | null {
+    let best: TornMapInteractTarget | null = null;
+    for (const entry of this.tornMapBoxes.values()) {
+      if (entry.abierta) continue;
+      const d = Math.hypot(entry.pos.x - playerPos.x, entry.pos.z - playerPos.z);
+      if (d < 2.2 && Math.abs(entry.pos.y - playerPos.y) <= 2.0) {
+        if (!best || d < best.dist) {
+          best = { kind: 'box', zona: entry.zona, dist: d, prompt: 'Examinar cierre' };
+        }
+      }
+    }
+    if (this.tornMapStash) {
+      const d = Math.hypot(
+        this.tornMapStash.pos.x - playerPos.x,
+        this.tornMapStash.pos.z - playerPos.z,
+      );
+      if (d < 2.2 && Math.abs(this.tornMapStash.pos.y - playerPos.y) <= 2.0) {
+        if (!this.tornMapStash.abierto) {
+          if (!best || d < best.dist) {
+            best = { kind: 'stash_open', dist: d, prompt: 'Abrir alijo' };
+          }
+        } else if (this.tornMapStash.pilasRestantes > 0) {
+          if (!best || d < best.dist) {
+            best = {
+              kind: 'stash_battery',
+              dist: d,
+              prompt: `Recoger pila (${this.tornMapStash.pilasRestantes})`,
+            };
+          }
+        }
+      }
+    }
+    return best;
   }
 
   private createTerrainMaterial(assets: LoadedForestAssets): THREE.MeshStandardMaterial {
@@ -1629,6 +2095,7 @@ export class Level2OtherSideScene {
     );
     this.setToggleableLight(this.mineLampMats, this.mineLampAnchors, true, 2.8);
     this.clearHouseBlackout();
+    this.clearTornMap(false);
 
     for (const he of this.heartEntries.values()) {
       he.burned = false;
@@ -2641,6 +3108,8 @@ export class Level2OtherSideScene {
     this.houseBounds = null;
     this.houseBlackoutRemaining = 0;
     this.houseBlackoutElapsed = 0;
+    this.clearTornMap(false);
+    this.tornMapTemplates = null;
     this.pooledLights.length = 0;
     this.doors.length = 0;
     this.hidingSpots.length = 0;

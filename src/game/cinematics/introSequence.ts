@@ -1466,9 +1466,9 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
 }
 
 /**
- * Reuses Shots 1–5 (31 s daytime summer pool) for multiplayer intros,
+ * Reuses Shots 1–4 (25 s daytime summer pool) for multiplayer intros,
  * driven by the room's real cats, player names, and server-assigned capturado.
  */
 export function createMultiplayerPoolIntroShots(): CinematicShot<IntroCinematicContext>[] {
-  return createIntroShots().slice(0, 5);
+  return createIntroShots().slice(0, 4);
 }

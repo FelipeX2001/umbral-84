@@ -1358,6 +1358,7 @@ export class GameEngine {
       delete document.documentElement.dataset.titleFlicker;
       document.documentElement.style.removeProperty('--title-lamp-opacity');
     }
+    this.scene.environmentIntensity = 0.24;
     this.audio.setTitleFlickerState(false, 1.0, false);
     this.level1Scene.setTitleCoverLampFactor(1.0);
     if (!this.titleToSelectActive) {
@@ -5685,9 +5686,11 @@ export class GameEngine {
       );
       const lf = this.reducedMotion ? 1.0 : this.titleScene.getLampFactor();
       const normLf = THREE.MathUtils.clamp((lf - 0.03) / 0.97, 0, 1);
-      // Scale cover moonLight (to 12% at blackout) & hemiLight (to 20% at blackout) over base cover values (1.15 / 0.28)
+      const hemiFactor = 0.2 + 0.8 * normLf;
+      // Scale cover moonLight (to 12%), hemiLight & environmentIntensity (to 20%) over base cover values (1.15 / 0.28 / 0.24)
       this.moonLight.intensity = 1.15 * (0.12 + 0.88 * normLf);
-      this.hemiLight.intensity = 0.28 * (0.2 + 0.8 * normLf);
+      this.hemiLight.intensity = 0.28 * hemiFactor;
+      this.scene.environmentIntensity = 0.24 * hemiFactor;
 
       if (typeof document !== 'undefined') {
         if (this.reducedMotion) {

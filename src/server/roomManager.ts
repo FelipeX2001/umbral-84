@@ -45,6 +45,20 @@ import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/w
 import { aJugadorVisto, JugadorVisto, MonsterDirector, PuertaMonstruo, RUIDO } from './monsterDirector';
 import { DISTANCIA_ENVIO, MonsterEvent } from '../shared/monsterShared';
 import {
+  AccionPrologo,
+  EstadoPrologo,
+  EventoPrologo,
+  JugadorPrologo,
+  Prologo,
+} from '../game/assets/prologue3d/prologo';
+import {
+  crearColisionesPrologo,
+  INICIOS,
+  JARDIN,
+  PISCINA,
+  vaciar,
+} from '../game/assets/prologue3d/prologoLayout';
+import {
   CapturedMapMark,
   CapturedSecrets,
   ChatMessage,
@@ -66,9 +80,11 @@ import {
   MAX_TOTAL_ROOMS,
   MIN_MATCH_PLAYERS,
   MP_INTRO_DURATION_SEC,
+  MP_INTRO_POOL_DURATION_SEC,
   PieceId,
   PlayerRole,
   PlayerStateSample,
+  PrologoSkipState,
   PROTOCOL_VERSION,
   PublicCajaMapa,
   PublicCierreMapa,
@@ -201,6 +217,11 @@ interface Room {
   introCapturedPlayerId: string | null;
   introCast: IntroCastEntry[];
   introSkipVotes: Set<string>;
+  prologoHecho: boolean;
+  prologo: Prologo | null;
+  prologoCollision: WorldCollision | null;
+  prologoStates: Map<string, PlayerStateSample>;
+  prologoLastStateBroadcastMs: number;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
@@ -1107,6 +1128,16 @@ export class RoomManager {
     };
   }
 
+  private serializePrologoSkipState(room: Room): PrologoSkipState | undefined {
+    if (room.phase !== 'prologo') return undefined;
+    const eligible = this.getIntroEligibleVoters(room);
+    const skipVoterIds = eligible.filter((p) => room.introSkipVotes.has(p.id)).map((p) => p.id);
+    return {
+      skipVoterIds,
+      skipEligibleCount: eligible.length,
+    };
+  }
+
   private serializeRoom(room: Room, now = Date.now()): RoomSnapshot {
     const players: RoomPlayerInfo[] = Array.from(room.players.values())
       .sort((a, b) => a.joinedAt - b.joinedAt)
@@ -1134,6 +1165,7 @@ export class RoomManager {
     }
 
     const intro = this.serializeIntroState(room);
+    const prologoSkip = this.serializePrologoSkipState(room);
 
     return {
       code: room.code,
@@ -1145,6 +1177,7 @@ export class RoomManager {
       loadingRemainingSec,
       ...(capturadoSignalLost ? { capturadoSignalLost: true } : {}),
       ...(intro ? { intro } : {}),
+      ...(prologoSkip ? { prologoSkip } : {}),
       players,
     };
   }
@@ -1244,7 +1277,10 @@ export class RoomManager {
   }
 
   private updateInsufficientPlayersMarker(room: Room, now: number): void {
-    if ((room.phase !== 'playing' && room.phase !== 'loading') || room.puzzle?.matchVictory) {
+    if (
+      (room.phase !== 'playing' && room.phase !== 'loading' && room.phase !== 'prologo') ||
+      room.puzzle?.matchVictory
+    ) {
       room.insufficientPlayersSince = null;
       return;
     }
@@ -1360,7 +1396,10 @@ export class RoomManager {
     if (player.sink) {
       this.connectionToMembership.delete(player.sink.id);
     }
-    if (wasCapturado && (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'intro')) {
+    if (
+      wasCapturado &&
+      (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'intro' || room.phase === 'prologo')
+    ) {
       room.replacedCapturados.set(player.reconnectToken, {
         name: player.name,
         catId: player.catId,
@@ -1368,6 +1407,7 @@ export class RoomManager {
       });
     }
     room.players.delete(playerId);
+    room.prologoStates.delete(playerId);
     room.introSkipVotes.delete(playerId);
     room.monsterDirector?.olvidar(playerId);
 
@@ -1381,8 +1421,8 @@ export class RoomManager {
     }
     this.updateEmptyMarker(room, now);
 
-    if (room.phase === 'intro') {
-      // Do NOT replace a capturado mid-intro; replacement happens when the intro finishes.
+    if (room.phase === 'intro' || room.phase === 'prologo') {
+      // Do NOT replace a capturado mid-intro or mid-prologo; replacement happens when the intro finishes.
       // However, if fewer than 2 players remain (or a capturado remains with 0 rescuers), return to lobby immediately.
       const remainingPlayers = Array.from(room.players.values());
       const hasCapturado = remainingPlayers.some((p) => p.role === 'capturado');
@@ -1391,6 +1431,7 @@ export class RoomManager {
         this.endMatchInsufficientPlayers(room, now);
         return;
       }
+      this.updateInsufficientPlayersMarker(room, now);
       if (!this.maybeSkipIntroByVotes(room, now)) {
         this.broadcastRoomState(room);
       }
@@ -1502,6 +1543,11 @@ export class RoomManager {
         introCapturedPlayerId: null,
         introCast: [],
         introSkipVotes: new Set(),
+        prologoHecho: false,
+        prologo: null,
+        prologoCollision: null,
+        prologoStates: new Map(),
+        prologoLastStateBroadcastMs: 0,
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
@@ -1596,6 +1642,11 @@ export class RoomManager {
       if (room.phase !== 'lobby' && player.role === 'rescatador') {
         room.monsterDirector?.reiniciarVida(playerId);
       }
+      let joinSpawn = spawn;
+      if (room.phase === 'prologo' && player.role === 'rescatador') {
+        const ps = this.ensurePrologoPlayerState(room, player);
+        joinSpawn = { x: ps.x, y: ps.y, z: ps.z, yaw: ps.yaw };
+      }
       room.emptySince = null;
       this.ensureValidHost(room);
       this.updateInsufficientPlayersMarker(room, now);
@@ -1610,8 +1661,9 @@ export class RoomManager {
         room: this.serializeRoom(room, now),
         doors: this.serializeDoors(room),
         hidingSpots: this.serializeHidingSpots(room),
-        playersState: this.serializePlayersState(room),
-        spawn,
+        playersState:
+          room.phase === 'prologo' ? this.serializePrologoPlayersState(room) : this.serializePlayersState(room),
+        spawn: joinSpawn,
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
         ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
         serverTime: now,
@@ -1650,7 +1702,10 @@ export class RoomManager {
         const replacedRecord = room.replacedCapturados.get(msg.reconnectToken);
         if (
           replacedRecord &&
-          (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'intro') &&
+          (room.phase === 'playing' ||
+            room.phase === 'loading' ||
+            room.phase === 'intro' ||
+            room.phase === 'prologo') &&
           room.players.size < MAX_ROOM_PLAYERS
         ) {
           const catId = this.pickAvailableCat(room, replacedRecord.catId);
@@ -1681,6 +1736,11 @@ export class RoomManager {
 
             room.players.set(playerId, returningPlayer);
             room.monsterDirector?.reiniciarVida(playerId);
+            let rejoinSpawn = spawn;
+            if (room.phase === 'prologo') {
+              const ps = this.ensurePrologoPlayerState(room, returningPlayer);
+              rejoinSpawn = { x: ps.x, y: ps.y, z: ps.z, yaw: ps.yaw };
+            }
             room.emptySince = null;
             this.ensureValidHost(room);
             this.updateInsufficientPlayersMarker(room, now);
@@ -1694,8 +1754,11 @@ export class RoomManager {
               room: this.serializeRoom(room, now),
               doors: this.serializeDoors(room),
               hidingSpots: this.serializeHidingSpots(room),
-              playersState: this.serializePlayersState(room),
-              spawn,
+              playersState:
+                room.phase === 'prologo'
+                  ? this.serializePrologoPlayersState(room)
+                  : this.serializePlayersState(room),
+              spawn: rejoinSpawn,
               ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
               ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
               serverTime: now,
@@ -1729,6 +1792,9 @@ export class RoomManager {
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId: found.id });
 
       const secrets = this.getSecretsForPlayer(room, found);
+      const isPrologo = room.phase === 'prologo' && room.prologo !== null;
+      const prologoPose =
+        isPrologo && found.role !== 'capturado' ? this.ensurePrologoPlayerState(room, found) : null;
 
       // Only the capturado recovers chat history on reconnect
       sink.send({
@@ -1739,15 +1805,22 @@ export class RoomManager {
         room: this.serializeRoom(room, now),
         doors: this.serializeDoors(room),
         hidingSpots: this.serializeHidingSpots(room),
-        playersState: this.serializePlayersState(room),
+        playersState: isPrologo ? this.serializePrologoPlayersState(room) : this.serializePlayersState(room),
         ...(found.role !== 'capturado'
           ? {
-              spawn: {
-                x: found.state.x,
-                y: found.state.y,
-                z: found.state.z,
-                yaw: found.state.yaw,
-              },
+              spawn: prologoPose
+                ? {
+                    x: prologoPose.x,
+                    y: prologoPose.y,
+                    z: prologoPose.z,
+                    yaw: prologoPose.yaw,
+                  }
+                : {
+                    x: found.state.x,
+                    y: found.state.y,
+                    z: found.state.z,
+                    yaw: found.state.yaw,
+                  },
             }
           : {}),
         ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
@@ -1758,6 +1831,10 @@ export class RoomManager {
           : {}),
         serverTime: now,
       });
+
+      if (isPrologo && found.loaded) {
+        this.sendPrologoInicioToPlayer(room, found, now);
+      }
 
       this.broadcastRoomState(room);
       return;
@@ -1851,14 +1928,14 @@ export class RoomManager {
           this.sendError(sink, 'NOT_HOST', 'Solo el anfitrión puede volver a la sala.');
           return;
         }
-        if (room.phase !== 'playing' && room.phase !== 'intro') return;
+        if (room.phase !== 'playing' && room.phase !== 'intro' && room.phase !== 'prologo') return;
         this.resetRoomToLobby(room);
         this.broadcastRoomState(room);
         return;
       }
 
       case 'vote_skip_intro': {
-        if (room.phase !== 'intro') return;
+        if (room.phase !== 'intro' && room.phase !== 'prologo') return;
         player.loaded = true;
         room.introSkipVotes.add(player.id);
         if (!this.maybeSkipIntroByVotes(room, now)) {
@@ -1912,6 +1989,23 @@ export class RoomManager {
           }
           return;
         }
+        if (room.phase === 'prologo') {
+          const wasLoaded = player.loaded;
+          player.loaded = true;
+          player.lastStateServerMs = now;
+          player.lastSeq = 0;
+          if (player.role !== 'capturado') {
+            this.ensurePrologoPlayerState(room, player);
+          }
+          this.updateInsufficientPlayersMarker(room, now);
+          if (!wasLoaded) {
+            this.broadcastRoomState(room);
+          }
+          if (room.prologo) {
+            this.sendPrologoInicioToPlayer(room, player, now);
+          }
+          return;
+        }
         if (room.phase === 'playing') {
           const wasLoaded = player.loaded;
           player.loaded = true;
@@ -1957,10 +2051,30 @@ export class RoomManager {
       }
 
       case 'player_state': {
-        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
+        if (
+          (room.phase !== 'playing' && room.phase !== 'prologo') ||
+          !player.loaded ||
+          player.role === 'capturado'
+        ) {
+          return;
+        }
         if (msg.seq < player.lastSeq) return;
         player.lastSeq = msg.seq;
-        this.applyPlayerStateUpdate(room, player, msg.state, now);
+        if (room.phase === 'prologo') {
+          this.applyPrologoPlayerStateUpdate(room, player, msg.state, now);
+        } else {
+          this.applyPlayerStateUpdate(room, player, msg.state, now);
+        }
+        return;
+      }
+
+      case 'prologo_accion': {
+        if (room.phase !== 'prologo' || !player.loaded || !room.prologo) return;
+        if (player.role !== 'rescatador') {
+          this.sendError(sink, 'WRONG_ROLE', 'Solo los rescatadores pueden hacer esa acción.');
+          return;
+        }
+        this.handlePrologoAccion(room, player, msg.accion, now);
         return;
       }
 
@@ -1989,7 +2103,7 @@ export class RoomManager {
       }
 
       case 'send_chat': {
-        if (room.phase !== 'playing' || !player.loaded) return;
+        if ((room.phase !== 'playing' && room.phase !== 'prologo') || !player.loaded) return;
         this.handleSendChat(room, player, msg.text, now);
         return;
       }
@@ -2062,6 +2176,11 @@ export class RoomManager {
     room.introCapturedPlayerId = null;
     room.introCast = [];
     room.introSkipVotes.clear();
+    room.prologoHecho = false;
+    room.prologo = null;
+    room.prologoCollision = null;
+    room.prologoStates.clear();
+    room.prologoLastStateBroadcastMs = 0;
     room.insufficientPlayersSince = null;
     room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
@@ -2096,6 +2215,11 @@ export class RoomManager {
     room.introCapturedPlayerId = null;
     room.introCast = [];
     room.introSkipVotes.clear();
+    room.prologoHecho = false;
+    room.prologo = null;
+    room.prologoCollision = null;
+    room.prologoStates.clear();
+    room.prologoLastStateBroadcastMs = 0;
     room.insufficientPlayersSince = null;
     room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
@@ -2283,12 +2407,384 @@ export class RoomManager {
     }
   }
 
+  private getPoolIntroDurationMs(room: Room): number {
+    if (room.introDurationSec > MP_INTRO_POOL_DURATION_SEC) {
+      return MP_INTRO_POOL_DURATION_SEC * 1000;
+    }
+    return Math.max(100, Math.floor(room.introDurationSec * 500));
+  }
+
+  private ensurePrologoPlayerState(room: Room, player: ServerPlayer): PlayerStateSample {
+    const existing = room.prologoStates.get(player.id);
+    if (existing) return existing;
+    const idx = room.prologoStates.size % INICIOS.length;
+    const pose = INICIOS[idx];
+    const st = createInitialPlayerState(pose);
+    st.flashlightOn = false;
+    room.prologoStates.set(player.id, st);
+    return st;
+  }
+
+  private serializePrologoPositions(
+    room: Room,
+  ): Record<string, { x: number; y: number; z: number; yaw: number }> {
+    const pos: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    for (const p of room.players.values()) {
+      if (p.role === 'capturado') continue;
+      const st = this.ensurePrologoPlayerState(room, p);
+      pos[p.id] = { x: st.x, y: st.y, z: st.z, yaw: st.yaw };
+    }
+    return pos;
+  }
+
+  private serializePrologoPlayersState(room: Room): Record<string, RemotePlayerSnapshot> {
+    const map: Record<string, RemotePlayerSnapshot> = {};
+    for (const p of room.players.values()) {
+      if (p.role === 'capturado') continue;
+      const st = this.ensurePrologoPlayerState(room, p);
+      map[p.id] = {
+        ...st,
+        id: p.id,
+        name: p.name,
+        catId: p.catId,
+        connected: p.connected,
+        ts: p.lastStateServerMs,
+      };
+    }
+    return map;
+  }
+
+  private getPrologoEstadoForPlayer(room: Room, player: ServerPlayer): EstadoPrologo {
+    const prologo = room.prologo!;
+    if (player.role === 'capturado') {
+      return prologo.estado(null);
+    }
+    const ps = this.ensurePrologoPlayerState(room, player);
+    return prologo.estado({ id: player.id, x: ps.x, y: ps.y, z: ps.z });
+  }
+
+  private buildPrologoJugadores(room: Room): JugadorPrologo[] {
+    const list: JugadorPrologo[] = [];
+    for (const p of room.players.values()) {
+      if (p.connected && p.loaded && p.role === 'rescatador') {
+        const ps = this.ensurePrologoPlayerState(room, p);
+        list.push({ id: p.id, x: ps.x, y: ps.y, z: ps.z });
+      }
+    }
+    return list;
+  }
+
+  private sendPrologoInicioToPlayer(room: Room, player: ServerPlayer, now: number): void {
+    if (!room.prologo || !player.connected || !player.sink) return;
+    if (player.role !== 'capturado') {
+      this.ensurePrologoPlayerState(room, player);
+    }
+    player.sink.send({
+      type: 'prologo_inicio',
+      room: this.serializeRoom(room, now),
+      posiciones: this.serializePrologoPositions(room),
+      playersState: this.serializePrologoPlayersState(room),
+      estado: this.getPrologoEstadoForPlayer(room, player),
+      serverTime: now,
+    });
+  }
+
+  private broadcastPrologoEstado(room: Room, now: number): void {
+    if (room.phase !== 'prologo' || !room.prologo) return;
+    room.prologoLastStateBroadcastMs = now;
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.loaded || !p.sink) continue;
+      p.sink.send({
+        type: 'prologo_estado',
+        estado: this.getPrologoEstadoForPlayer(room, p),
+        serverTime: now,
+      });
+    }
+  }
+
+  private handlePrologoEvents(room: Room, events: EventoPrologo[], now: number): boolean {
+    if (events.length === 0) return false;
+    let finished = false;
+    for (const ev of events) {
+      if (ev.tipo === 'caseta_abierta') {
+        room.prologoCollision?.cerrarPuerta('caseta', 'puerta_bombas', false);
+      } else if (ev.tipo === 'piscina_seca') {
+        if (room.prologoCollision) {
+          vaciar(room.prologoCollision);
+        }
+      } else if (ev.tipo === 'fin') {
+        finished = true;
+      }
+      for (const p of room.players.values()) {
+        if (p.connected && p.loaded && p.sink) {
+          p.sink.send({
+            type: 'prologo_evento',
+            evento: ev,
+            serverTime: now,
+          });
+        }
+      }
+    }
+    if (finished) {
+      this.finishPrologoToWakeIntro(room, now);
+      return true;
+    }
+    return false;
+  }
+
+  private transitionIntroToPrologo(room: Room, now: number): void {
+    if (room.phase !== 'intro' || room.prologoHecho) return;
+
+    const prologoSeed = crypto.randomInt(1, 0x7fffffff);
+    room.prologo = new Prologo(prologoSeed);
+    room.prologoCollision = crearColisionesPrologo();
+    room.prologoStates = new Map();
+    room.prologoLastStateBroadcastMs = now;
+    room.phase = 'prologo';
+    room.introStartedAt = null;
+    room.introSkipVotes.clear();
+    room.insufficientPlayersSince = null;
+
+    const orderedRescuers = Array.from(room.players.values())
+      .filter((p) => p.role !== 'capturado')
+      .sort((a, b) => a.joinedAt - b.joinedAt);
+
+    orderedRescuers.forEach((p, idx) => {
+      const pose = INICIOS[idx % INICIOS.length];
+      const st = createInitialPlayerState(pose);
+      st.flashlightOn = false;
+      room.prologoStates.set(p.id, st);
+    });
+
+    for (const p of room.players.values()) {
+      p.lastStateServerMs = now;
+      p.lastSeq = 0;
+    }
+
+    this.updateInsufficientPlayersMarker(room, now);
+
+    const serializedRoom = this.serializeRoom(room, now);
+    const posiciones = this.serializePrologoPositions(room);
+    const playersState = this.serializePrologoPlayersState(room);
+
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.sink) continue;
+      if (p.loaded) {
+        p.sink.send({
+          type: 'prologo_inicio',
+          room: serializedRoom,
+          posiciones,
+          playersState,
+          estado: this.getPrologoEstadoForPlayer(room, p),
+          serverTime: now,
+        });
+      } else {
+        p.sink.send({
+          type: 'room_state',
+          room: serializedRoom,
+          serverTime: now,
+        });
+      }
+    }
+  }
+
+  private finishPrologoToWakeIntro(room: Room, now: number): void {
+    if (room.phase !== 'prologo') return;
+
+    room.prologoHecho = true;
+    room.prologo = null;
+    room.prologoCollision = null;
+    room.prologoStates.clear();
+    room.prologoLastStateBroadcastMs = 0;
+    room.introSkipVotes.clear();
+    room.insufficientPlayersSince = null;
+    room.phase = 'intro';
+
+    const poolMs = this.getPoolIntroDurationMs(room);
+    room.introStartedAt = now - poolMs;
+
+    if (!room.introCapturedPlayerId) {
+      const cap = Array.from(room.players.values()).find((p) => p.role === 'capturado');
+      room.introCapturedPlayerId = cap?.id ?? room.introCast[0]?.id ?? null;
+    }
+
+    // Forest spawns (p.state) were never modified during the prologue.
+    const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
+    for (const p of room.players.values()) {
+      p.lastStateServerMs = now;
+      p.lastSeq = 0;
+      if (p.role === 'capturado') continue;
+      spawns[p.id] = {
+        x: p.state.x,
+        y: p.state.y,
+        z: p.state.z,
+        yaw: p.state.yaw,
+      };
+    }
+
+    const serializedRoom = this.serializeRoom(room, now);
+    const serializedDoors = this.serializeDoors(room);
+    const serializedPlayers = this.serializePlayersState(room);
+    const publicPuzzle = room.puzzle ? clonePublicPuzzleState(room.puzzle) : undefined;
+    const publicTornMap = this.serializePublicTornMap(room);
+    const castCopy = room.introCast.map((entry) => ({ ...entry }));
+    const capturedPlayerId = room.introCapturedPlayerId ?? '';
+
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.sink) continue;
+      if (p.loaded) {
+        p.sink.send({
+          type: 'match_intro',
+          room: serializedRoom,
+          introStartedAt: room.introStartedAt,
+          durationSec: room.introDurationSec,
+          capturedPlayerId,
+          cast: castCopy,
+          spawns,
+          doors: serializedDoors,
+          playersState: serializedPlayers,
+          ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
+          ...(publicTornMap ? { tornMap: publicTornMap } : {}),
+          serverTime: now,
+        });
+      } else {
+        p.sink.send({
+          type: 'room_state',
+          room: serializedRoom,
+          serverTime: now,
+        });
+      }
+    }
+  }
+
+  private handlePrologoAccion(
+    room: Room,
+    actor: ServerPlayer,
+    accion: AccionPrologo,
+    now: number,
+  ): void {
+    const prologo = room.prologo;
+    if (!prologo) return;
+    const ps = this.ensurePrologoPlayerState(room, actor);
+    const feedback = prologo.accion({ id: actor.id, x: ps.x, y: ps.y, z: ps.z }, accion);
+    if (feedback !== null) {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'ACTION_INVALID', feedback);
+      }
+      return;
+    }
+    const events = prologo.tick(0, this.buildPrologoJugadores(room));
+    const finished = this.handlePrologoEvents(room, events, now);
+    if (!finished) {
+      this.broadcastPrologoEstado(room, now);
+    }
+  }
+
+  private applyPrologoPlayerStateUpdate(
+    room: Room,
+    player: ServerPlayer,
+    next: PlayerStateSample,
+    now: number,
+  ): void {
+    const collision = room.prologoCollision;
+    if (!collision) return;
+
+    const rawDt = (now - player.lastStateServerMs) / 1000;
+    const clampedDt = Math.max(0.05, Math.min(0.4, rawDt));
+
+    const prev = this.ensurePrologoPlayerState(room, player);
+    const horizDist = Math.hypot(next.x - prev.x, next.z - prev.z);
+    const vertDist = Math.abs(next.y - prev.y);
+
+    const outOfBounds =
+      next.x < JARDIN.x0 - 0.5 ||
+      next.x > JARDIN.x1 + 0.5 ||
+      next.z < JARDIN.z0 - 0.5 ||
+      next.z > JARDIN.z1 + 0.5 ||
+      next.y < PISCINA.fondo - 1.5 ||
+      next.y > 12;
+
+    const maxAllowedHoriz = Math.max(1.2, MAX_HORIZONTAL_SPEED * clampedDt);
+    const speedViolation = horizDist > maxAllowedHoriz || vertDist > MAX_VERTICAL_DELTA;
+
+    if (outOfBounds || speedViolation) {
+      player.lastStateServerMs = now;
+      player.sink?.send({
+        type: 'pos_correction',
+        x: prev.x,
+        y: prev.y,
+        z: prev.z,
+        reason: outOfBounds ? 'bounds' : 'speed',
+      });
+      return;
+    }
+
+    const sanitizedNext: PlayerStateSample = {
+      ...next,
+      oculto: false,
+      holdingMap: false,
+    };
+
+    const alto = POSTURAS[sanitizedNext.postura].alto;
+    const fitsAtNext = collision.cabe(
+      sanitizedNext.x,
+      sanitizedNext.z,
+      sanitizedNext.y,
+      PLAYER_COLLISION_RADIUS * 0.65,
+      alto * 0.85,
+    );
+    if (!fitsAtNext && horizDist > 0.25) {
+      const moved = collision.mover(
+        prev.x,
+        prev.z,
+        prev.y,
+        sanitizedNext.x - prev.x,
+        sanitizedNext.z - prev.z,
+        PLAYER_COLLISION_RADIUS,
+        alto,
+      );
+      room.prologoStates.set(player.id, {
+        ...sanitizedNext,
+        x: moved.x,
+        y: moved.y,
+        z: moved.z,
+      });
+      player.lastStateServerMs = now;
+      if (Math.hypot(moved.x - sanitizedNext.x, moved.z - sanitizedNext.z) > 0.7) {
+        player.sink?.send({
+          type: 'pos_correction',
+          x: moved.x,
+          y: moved.y,
+          z: moved.z,
+          reason: 'collision',
+        });
+      }
+      return;
+    }
+
+    room.prologoStates.set(player.id, sanitizedNext);
+    player.lastStateServerMs = now;
+  }
+
   private maybeSkipIntroByVotes(room: Room, now: number): boolean {
-    if (room.phase !== 'intro') return false;
+    if (room.phase !== 'intro' && room.phase !== 'prologo') return false;
     const eligible = this.getIntroEligibleVoters(room);
     if (eligible.length === 0) return false;
-    if (eligible.every((p) => room.introSkipVotes.has(p.id))) {
-      this.transitionIntroToPlaying(room, now);
+    if (!eligible.every((p) => room.introSkipVotes.has(p.id))) {
+      return false;
+    }
+    if (room.phase === 'intro') {
+      if (!room.prologoHecho) {
+        this.transitionIntroToPrologo(room, now);
+      } else {
+        this.transitionIntroToPlaying(room, now);
+      }
+      return true;
+    }
+    if (room.prologo) {
+      room.prologo.saltar();
+      const events = room.prologo.tick(0, this.buildPrologoJugadores(room));
+      this.handlePrologoEvents(room, events, now);
       return true;
     }
     return false;
@@ -3019,6 +3515,60 @@ export class RoomManager {
 
   private handleSendChat(room: Room, actor: ServerPlayer, text: string, now: number): void {
     if (now - actor.lastChatMs < CHAT_COOLDOWN_MS) return;
+
+    if (room.phase === 'prologo') {
+      const prologo = room.prologo;
+      if (!prologo || !prologo.teleEncendida()) {
+        if (actor.sink) {
+          this.sendError(actor.sink, 'CHAT_OUT_OF_RANGE', 'La tele está apagada');
+        }
+        return;
+      }
+      if (actor.role === 'rescatador') {
+        const ps = room.prologoStates.get(actor.id);
+        if (!ps || !prologo.juntoALaTele({ id: actor.id, x: ps.x, y: ps.y, z: ps.z })) {
+          if (actor.sink) {
+            this.sendError(
+              actor.sink,
+              'CHAT_OUT_OF_RANGE',
+              'Acércate a la tele para comunicarte.',
+            );
+          }
+          return;
+        }
+      }
+      actor.lastChatMs = now;
+      const message: ChatMessage = {
+        id: `m_${crypto.randomBytes(5).toString('hex')}`,
+        senderId: actor.id,
+        senderName: actor.name,
+        senderRole: actor.role ?? 'rescatador',
+        text,
+        ts: now,
+      };
+      room.chatHistory.push(message);
+      if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+        room.chatHistory.splice(0, room.chatHistory.length - MAX_CHAT_HISTORY);
+      }
+
+      for (const recipient of room.players.values()) {
+        if (!recipient.connected || !recipient.sink) continue;
+        const isSender = recipient.id === actor.id;
+        const isCaptured = recipient.role === 'capturado';
+        let isRescuerNearTv = false;
+        if (recipient.role === 'rescatador') {
+          const rps = room.prologoStates.get(recipient.id);
+          isRescuerNearTv = Boolean(
+            rps && prologo.juntoALaTele({ id: recipient.id, x: rps.x, y: rps.y, z: rps.z }),
+          );
+        }
+        if (isSender || isCaptured || isRescuerNearTv) {
+          recipient.sink.send({ type: 'chat_message', message });
+        }
+      }
+      return;
+    }
+
     if (actor.role === 'rescatador') {
       const hasWalkie = room.puzzle?.walkieHolderId === actor.id;
       if (!hasWalkie && !this.isNearAnyPhonePost(actor)) {
@@ -3173,12 +3723,18 @@ export class RoomManager {
     player.state.isSprinting = false;
     player.state.oculto = false;
     player.state.flashlightFocused = false;
+    const prologoSt = room.prologoStates.get(player.id);
+    if (prologoSt) {
+      prologoSt.moveMag = 0;
+      prologoSt.isSprinting = false;
+      prologoSt.flashlightFocused = false;
+    }
     room.monsterDirector?.olvidar(player.id);
 
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
     this.updateInsufficientPlayersMarker(room, now);
-    if (room.phase === 'intro') {
+    if (room.phase === 'intro' || room.phase === 'prologo') {
       if (!this.maybeSkipIntroByVotes(room, now)) {
         this.broadcastRoomState(room);
       }
@@ -3354,7 +3910,10 @@ export class RoomManager {
       if (room.phase !== 'intro') {
         for (const [pid, p] of room.players.entries()) {
           if (!p.connected && p.disconnectedAt !== null && now - p.disconnectedAt >= RECONNECT_GRACE_MS) {
-            if (p.role === 'capturado' && (room.phase === 'playing' || room.phase === 'loading')) {
+            if (
+              p.role === 'capturado' &&
+              (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'prologo')
+            ) {
               room.replacedCapturados.set(p.reconnectToken, {
                 name: p.name,
                 catId: p.catId,
@@ -3363,6 +3922,8 @@ export class RoomManager {
               capturadoExpired = true;
             }
             room.players.delete(pid);
+            room.prologoStates.delete(pid);
+            room.introSkipVotes.delete(pid);
             room.monsterDirector?.olvidar(pid);
             roomChanged = true;
             if (room.hostId === pid) {
@@ -3380,16 +3941,27 @@ export class RoomManager {
         continue;
       }
 
-      // 2b. If capturado expired after 60 s disconnected, elect a replacement immediately
+      // 2b. If capturado expired after 60 s disconnected, elect a replacement immediately (never in prologo)
       let replacedCapturado = false;
       if (capturadoExpired && (room.phase === 'playing' || room.phase === 'loading')) {
         replacedCapturado = this.tryReplaceCapturado(room, now);
       }
 
+      // 2b2. In prologo, if expiry left too few players (or capturado with 0 rescuers), return to lobby
+      if (roomChanged && room.phase === 'prologo') {
+        const remainingPlayers = Array.from(room.players.values());
+        const hasCapturado = remainingPlayers.some((p) => p.role === 'capturado');
+        const rescuerCount = remainingPlayers.filter((p) => p.role === 'rescatador').length;
+        if (remainingPlayers.length < MIN_MATCH_PLAYERS || (hasCapturado && rescuerCount === 0)) {
+          this.endMatchInsufficientPlayers(room, now);
+          continue;
+        }
+      }
+
       // 2c. If <= 1 connected player or 0 connected rescuers for > 60 s, end match and return to lobby
       this.updateInsufficientPlayersMarker(room, now);
       if (
-        (room.phase === 'playing' || room.phase === 'loading') &&
+        (room.phase === 'playing' || room.phase === 'loading' || room.phase === 'prologo') &&
         !room.puzzle?.matchVictory &&
         room.insufficientPlayersSince !== null &&
         now - room.insufficientPlayersSince > RECONNECT_GRACE_MS
@@ -3416,13 +3988,45 @@ export class RoomManager {
         continue;
       }
 
-      // 3b. Intro phase: clock, puzzles, movement and doors are paused until intro completes or all skip
+      // 3b. Intro phase: pool (25 s) -> prologo -> wake (8 s) -> playing
       if (room.phase === 'intro') {
-        if (
-          room.introStartedAt !== null &&
-          now >= room.introStartedAt + room.introDurationSec * 1000
-        ) {
-          this.transitionIntroToPlaying(room, now);
+        if (room.introStartedAt !== null) {
+          if (!room.prologoHecho) {
+            if (now >= room.introStartedAt + this.getPoolIntroDurationMs(room)) {
+              this.transitionIntroToPrologo(room, now);
+            }
+          } else if (now >= room.introStartedAt + room.introDurationSec * 1000) {
+            this.transitionIntroToPlaying(room, now);
+          }
+        }
+        continue;
+      }
+
+      // 3c. Prologo phase: no match clock, no monsters, no forest puzzles/tornMap
+      if (room.phase === 'prologo') {
+        if (room.prologo) {
+          const jugadores = this.buildPrologoJugadores(room);
+          const events = room.prologo.tick(dtSec, jugadores);
+          if (events.length > 0) {
+            if (this.handlePrologoEvents(room, events, now)) {
+              continue;
+            }
+            this.broadcastPrologoEstado(room, now);
+          } else if (now - room.prologoLastStateBroadcastMs >= 200) {
+            this.broadcastPrologoEstado(room, now);
+          }
+
+          const serializedPlayers = this.serializePrologoPlayersState(room);
+          for (const p of room.players.values()) {
+            if (p.connected && p.loaded && p.sink) {
+              p.sink.send({
+                type: 'world_snapshot',
+                serverTime: now,
+                remainingSec: Math.ceil(room.remainingSec),
+                players: serializedPlayers,
+              });
+            }
+          }
         }
         continue;
       }

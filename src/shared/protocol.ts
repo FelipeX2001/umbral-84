@@ -1,7 +1,8 @@
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
+import type { AccionPrologo, EstadoPrologo, EventoPrologo } from '../game/assets/prologue3d/prologo';
 
-export type { SignoMapa, Zona };
+export type { AccionPrologo, EstadoPrologo, EventoPrologo, SignoMapa, Zona };
 import { CameraViewMode, Postura } from '../game/types';
 import type { MonsterEvent, MonsterSnapshot } from './monsterShared';
 
@@ -14,7 +15,7 @@ export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const RECONNECT_GRACE_MS = 60_000;
 export const EMPTY_ROOM_TTL_MS = 120_000;
 export const LOADING_TIMEOUT_MS = 60_000;
-export const MP_INTRO_POOL_DURATION_SEC = 31;
+export const MP_INTRO_POOL_DURATION_SEC = 25;
 export const MP_INTRO_WAKE_DURATION_SEC = 8;
 export const MP_INTRO_DURATION_SEC = MP_INTRO_POOL_DURATION_SEC + MP_INTRO_WAKE_DURATION_SEC;
 export const MAX_TOTAL_ROOMS = 100;
@@ -39,7 +40,7 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
   nightmare: { id: 'nightmare', label: 'Pesadilla', minutes: 15, durationSec: 15 * 60 },
 };
 
-export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'playing';
+export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'prologo' | 'playing';
 export type PlayerRole = 'capturado' | 'rescatador';
 export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
 export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';
@@ -282,6 +283,11 @@ export interface IntroSyncState {
   skipEligibleCount: number;
 }
 
+export interface PrologoSkipState {
+  skipVoterIds: string[];
+  skipEligibleCount: number;
+}
+
 export interface RoomSnapshot {
   code: string;
   phase: RoomPhase;
@@ -292,6 +298,7 @@ export interface RoomSnapshot {
   loadingRemainingSec: number;
   capturadoSignalLost?: boolean;
   intro?: IntroSyncState;
+  prologoSkip?: PrologoSkipState;
   players: RoomPlayerInfo[];
 }
 
@@ -332,6 +339,7 @@ export type ClientMessage =
   | { type: 'map_box_action'; payload: MapBoxActionPayload }
   | { type: 'map_stash_action'; payload: MapStashActionPayload }
   | { type: 'map_set_mark'; u: number; v: number }
+  | { type: 'prologo_accion'; accion: AccionPrologo }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'ping'; t: number };
@@ -377,6 +385,24 @@ export type ServerMessage =
       playersState: Record<string, RemotePlayerSnapshot>;
       puzzleState?: PublicPuzzleState;
       tornMap?: PublicTornMapState;
+      serverTime: number;
+    }
+  | {
+      type: 'prologo_inicio';
+      room: RoomSnapshot;
+      posiciones: Record<string, { x: number; y: number; z: number; yaw: number }>;
+      playersState: Record<string, RemotePlayerSnapshot>;
+      estado: EstadoPrologo;
+      serverTime: number;
+    }
+  | {
+      type: 'prologo_estado';
+      estado: EstadoPrologo;
+      serverTime: number;
+    }
+  | {
+      type: 'prologo_evento';
+      evento: EventoPrologo;
       serverTime: number;
     }
   | {
@@ -675,6 +701,26 @@ function parseMapStashActionPayload(raw: unknown): MapStashActionPayload | null 
   return null;
 }
 
+function parsePrologoAccion(raw: unknown): AccionPrologo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const a = raw as Record<string, unknown>;
+  switch (a.accion) {
+    case 'recoger_llave':
+      return { accion: 'recoger_llave' };
+    case 'abrir_caseta':
+      return { accion: 'abrir_caseta' };
+    case 'cortar_corriente':
+      return { accion: 'cortar_corriente' };
+    case 'girar':
+      if ((a.valvula !== 'a' && a.valvula !== 'b') || typeof a.activo !== 'boolean') {
+        return null;
+      }
+      return { accion: 'girar', valvula: a.valvula, activo: a.activo };
+    default:
+      return null;
+  }
+}
+
 export function parseClientMessage(
   raw: string,
 ): { ok: true; msg: ClientMessage } | { ok: false; code: ServerErrorCode; message: string } {
@@ -901,6 +947,14 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Marca del mapa fuera de rango.' };
       }
       return { ok: true, msg: { type: 'map_set_mark', u: obj.u, v: obj.v } };
+    }
+
+    case 'prologo_accion': {
+      const accion = parsePrologoAccion(obj.accion);
+      if (!accion) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de prólogo inválida.' };
+      }
+      return { ok: true, msg: { type: 'prologo_accion', accion } };
     }
 
     case 'send_chat': {

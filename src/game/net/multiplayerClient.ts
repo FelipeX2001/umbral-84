@@ -1,10 +1,13 @@
 import { CatModelId } from '../characters';
 import {
+  AccionPrologo,
   CapturedSecrets,
   ChatMessage,
   ClientMessage,
   DifficultyId,
   DoorSyncState,
+  EstadoPrologo,
+  EventoPrologo,
   HeartId,
   IntroSyncState,
   isPlayerRole,
@@ -96,6 +99,7 @@ export interface MultiplayerClientState {
   playerId: string | null;
   myRole: PlayerRole | null;
   room: RoomSnapshot | null;
+  prologoState: EstadoPrologo | null;
   puzzleState: PublicPuzzleState | null;
   tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
@@ -126,6 +130,21 @@ export interface MultiplayerEventHandlers {
     playersState: Record<string, RemotePlayerSnapshot>;
     puzzleState?: PublicPuzzleState;
     tornMap?: PublicTornMapState;
+    serverTime: number;
+  }) => void;
+  onPrologoInicio?: (payload: {
+    room: RoomSnapshot;
+    posiciones: Record<string, { x: number; y: number; z: number; yaw: number }>;
+    playersState: Record<string, RemotePlayerSnapshot>;
+    estado: EstadoPrologo;
+    serverTime: number;
+  }) => void;
+  onPrologoEstado?: (payload: {
+    estado: EstadoPrologo;
+    serverTime: number;
+  }) => void;
+  onPrologoEvento?: (payload: {
+    evento: EventoPrologo;
     serverTime: number;
   }) => void;
   onMatchStarted?: (payload: {
@@ -269,6 +288,7 @@ export class MultiplayerClient {
   private playerId: string | null = null;
   private reconnectToken: string | null = null;
   private room: RoomSnapshot | null = null;
+  private prologoState: EstadoPrologo | null = null;
   private puzzleState: PublicPuzzleState | null = null;
   private tornMap: PublicTornMapState | null = null;
   private capturedSecrets: CapturedSecrets | null = null;
@@ -344,6 +364,7 @@ export class MultiplayerClient {
       playerId: this.playerId,
       myRole: this.resolveMyRole(),
       room: this.room,
+      prologoState: this.prologoState,
       puzzleState: this.puzzleState,
       tornMap: this.tornMap,
       capturedSecrets: this.capturedSecrets,
@@ -572,6 +593,9 @@ export class MultiplayerClient {
         this.playerId = msg.playerId;
         this.reconnectToken = msg.reconnectToken;
         this.room = msg.room;
+        if (msg.room.phase !== 'prologo') {
+          this.prologoState = null;
+        }
         this.puzzleState = msg.puzzleState ?? null;
         this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
@@ -637,8 +661,14 @@ export class MultiplayerClient {
       }
 
       case 'room_state': {
-        const wasInSession = this.room?.phase === 'playing' || this.room?.phase === 'intro';
+        const wasInSession =
+          this.room?.phase === 'playing' ||
+          this.room?.phase === 'intro' ||
+          this.room?.phase === 'prologo';
         this.room = msg.room;
+        if (msg.room.phase !== 'prologo') {
+          this.prologoState = null;
+        }
         if (msg.room.phase === 'lobby' && wasInSession) {
           this.puzzleState = null;
           this.tornMap = null;
@@ -652,6 +682,7 @@ export class MultiplayerClient {
 
       case 'match_loading': {
         this.room = msg.room;
+        this.prologoState = null;
         this.puzzleState = msg.puzzleState ?? null;
         this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
@@ -678,6 +709,7 @@ export class MultiplayerClient {
 
       case 'match_intro': {
         this.room = msg.room;
+        this.prologoState = null;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
         if (msg.tornMap) this.tornMap = msg.tornMap;
         this.victory = null;
@@ -710,8 +742,52 @@ export class MultiplayerClient {
         return;
       }
 
+      case 'prologo_inicio': {
+        this.room = msg.room;
+        this.prologoState = msg.estado;
+        this.errorCode = null;
+        this.errorMessage = null;
+        this.noticeMessage = null;
+        this.stateSeq = 0;
+        this.serverClockOffsetMs = msg.serverTime - Date.now();
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onPrologoInicio?.({
+            room: msg.room,
+            posiciones: msg.posiciones,
+            playersState: msg.playersState,
+            estado: msg.estado,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'prologo_estado': {
+        this.prologoState = msg.estado;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onPrologoEstado?.({
+            estado: msg.estado,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'prologo_evento': {
+        for (const ev of this.eventListeners) {
+          ev.onPrologoEvento?.({
+            evento: msg.evento,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
       case 'match_started': {
         this.room = msg.room;
+        this.prologoState = null;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
         if (msg.tornMap) this.tornMap = msg.tornMap;
         if (msg.capturedSecrets !== undefined) this.capturedSecrets = msg.capturedSecrets;
@@ -931,6 +1007,7 @@ export class MultiplayerClient {
 
       case 'time_up': {
         this.room = msg.room;
+        this.prologoState = null;
         this.puzzleState = null;
         this.tornMap = null;
         this.capturedSecrets = null;
@@ -946,6 +1023,7 @@ export class MultiplayerClient {
 
       case 'match_ended': {
         this.room = msg.room;
+        this.prologoState = null;
         this.puzzleState = null;
         this.tornMap = null;
         this.capturedSecrets = null;
@@ -973,6 +1051,7 @@ export class MultiplayerClient {
           this.room = null;
           this.playerId = null;
           this.reconnectToken = null;
+          this.prologoState = null;
           this.puzzleState = null;
           this.tornMap = null;
           this.capturedSecrets = null;
@@ -998,6 +1077,7 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.prologoState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1020,6 +1100,7 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.prologoState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1045,6 +1126,7 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.prologoState = null;
     this.attemptingSavedResume = true;
     this.pendingOpenMessages.length = 0;
     this.sendOrQueue({
@@ -1071,6 +1153,7 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.prologoState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1118,6 +1201,7 @@ export class MultiplayerClient {
     if (
       this.room.phase !== 'loading' &&
       this.room.phase !== 'intro' &&
+      this.room.phase !== 'prologo' &&
       this.room.phase !== 'playing'
     ) {
       return;
@@ -1129,14 +1213,19 @@ export class MultiplayerClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
       return;
     }
-    if (this.room.phase !== 'intro') {
+    if (this.room.phase !== 'intro' && this.room.phase !== 'prologo') {
       return;
     }
     this.sendRaw({ type: 'vote_skip_intro' });
   }
 
   public sendPlayerState(state: PlayerStateSample): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+    if (
+      !this.ws ||
+      this.ws.readyState !== WebSocket.OPEN ||
+      !this.room ||
+      (this.room.phase !== 'playing' && this.room.phase !== 'prologo')
+    ) {
       return;
     }
     this.stateSeq += 1;
@@ -1145,6 +1234,13 @@ export class MultiplayerClient {
       seq: this.stateSeq,
       state,
     });
+  }
+
+  public sendPrologoAccion(accion: AccionPrologo): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'prologo') {
+      return;
+    }
+    this.sendRaw({ type: 'prologo_accion', accion });
   }
 
   public sendToggleDoor(objectId: string, nodeName: string): void {
@@ -1197,7 +1293,12 @@ export class MultiplayerClient {
   }
 
   public sendChat(text: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+    if (
+      !this.ws ||
+      this.ws.readyState !== WebSocket.OPEN ||
+      !this.room ||
+      (this.room.phase !== 'playing' && this.room.phase !== 'prologo')
+    ) {
       return;
     }
     this.sendRaw({ type: 'send_chat', text });
@@ -1235,6 +1336,7 @@ export class MultiplayerClient {
     this.room = null;
     this.playerId = null;
     this.reconnectToken = null;
+    this.prologoState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;

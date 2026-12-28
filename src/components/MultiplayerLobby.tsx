@@ -641,6 +641,39 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               </div>
             </div>
 
+            {/* Monster voice hearing toggle (host editable, guest read-only) */}
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-900/75 border border-slate-800 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-200">
+                  Los monstruos oyen tu voz
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Si hablas duro cerca de uno, va a buscarte.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={room.vozAtraeMonstruos}
+                aria-label="Los monstruos oyen tu voz"
+                disabled={!isHost}
+                onClick={() => client.setVozMonstruos(!room.vozAtraeMonstruos)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  room.vozAtraeMonstruos
+                    ? 'bg-sky-500/35 border-sky-400/80'
+                    : 'bg-slate-950 border-slate-700'
+                } ${isHost ? 'cursor-pointer hover:border-slate-500' : 'cursor-default opacity-75'}`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                    room.vozAtraeMonstruos
+                      ? 'translate-x-5.5 bg-sky-200'
+                      : 'translate-x-1 bg-slate-500'
+                  }`}
+                />
+              </button>
+            </div>
+
             {/* Dynamic Cat Roster Selector */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">

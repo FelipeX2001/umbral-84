@@ -1347,6 +1347,10 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'set_difficulty', difficulty });
   }
 
+  public setVozMonstruos(activa: boolean): void {
+    this.sendRaw({ type: 'set_voz_monstruos', activa });
+  }
+
   public startMatch(): void {
     this.clearError();
     this.sendRaw({ type: 'start_match' });
@@ -1498,6 +1502,18 @@ export class MultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'voz_estado', activa });
+  }
+
+  public sendVozRuido(nivel: 1 | 2 | 3): void {
+    if (
+      !this.ws ||
+      this.ws.readyState !== WebSocket.OPEN ||
+      !this.room ||
+      this.room.phase !== 'playing'
+    ) {
+      return;
+    }
+    this.sendRaw({ type: 'voz_ruido', nivel });
   }
 
   public sendVozSenal(para: string, datos: VoiceSignalData): void {

@@ -143,6 +143,9 @@ const HEART_AIM_COS_THRESHOLD = Math.cos((19 * Math.PI) / 180);
 const PORTAL_EXTRACT_RADIUS = 4.0;
 const MAX_CHAT_HISTORY = 60;
 const CHAT_COOLDOWN_MS = 350;
+const VOZ_RUIDO_COOLDOWN_MS = 400;
+const VOZ_RUIDO_RADIO_RESCATADOR: Record<1 | 2 | 3, number> = { 1: 3, 2: 9, 3: 24 };
+const VOZ_RUIDO_RADIO_CAPTURADO: Record<2 | 3, number> = { 2: 5, 3: 9 };
 
 const PIECE_IDS: readonly PieceId[] = ['plato', 'varilla', 'bobina'];
 const CLOCK_IDS: readonly ClockId[] = ['reloj_claro', 'reloj_guardabosques', 'reloj_cabana'];
@@ -211,6 +214,7 @@ interface ServerPlayer {
   lastSeq: number;
   lastStateServerMs: number;
   lastChatMs: number;
+  lastVozRuidoMs: number;
   hidingSpotId: string | null;
   vozActiva: boolean;
   state: PlayerStateSample;
@@ -228,6 +232,7 @@ interface Room {
   zona: ZonaPartida;
   zonaInicial: 'bosque' | 'pueblo';
   difficulty: DifficultyId;
+  vozAtraeMonstruos: boolean;
   hostId: string;
   createdAt: number;
   emptySince: number | null;
@@ -1261,6 +1266,7 @@ export class RoomManager {
       phase: room.phase,
       zona: room.zona,
       difficulty: room.difficulty,
+      vozAtraeMonstruos: room.vozAtraeMonstruos,
       maxPlayers: MAX_ROOM_PLAYERS,
       availableCatsCount: CAT_ROSTER.length,
       remainingSec: Math.max(0, Math.ceil(room.remainingSec)),
@@ -1680,6 +1686,7 @@ export class RoomManager {
         lastSeq: 0,
         lastStateServerMs: now,
         lastChatMs: 0,
+        lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false,
         state: createInitialPlayerState(spawns[0]),
@@ -1691,6 +1698,7 @@ export class RoomManager {
         zona: 'bosque',
         zonaInicial: msg.zonaInicial ?? 'bosque',
         difficulty,
+        vozAtraeMonstruos: true,
         hostId: playerId,
         createdAt: now,
         emptySince: null,
@@ -1807,6 +1815,7 @@ export class RoomManager {
         lastSeq: 0,
         lastStateServerMs: now,
         lastChatMs: 0,
+        lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false,
         state: createInitialPlayerState(spawn),
@@ -1917,6 +1926,7 @@ export class RoomManager {
               lastSeq: 0,
               lastStateServerMs: now,
               lastChatMs: 0,
+              lastVozRuidoMs: 0,
               hidingSpotId: null,
               vozActiva: false,
               state: createInitialPlayerState(spawn),
@@ -2106,6 +2116,22 @@ export class RoomManager {
         room.difficulty = msg.difficulty;
         room.remainingSec = DIFFICULTY_PRESETS[msg.difficulty].durationSec;
         this.broadcastRoomState(room);
+        return;
+      }
+
+      case 'set_voz_monstruos': {
+        if (room.hostId !== player.id) {
+          this.sendError(sink, 'NOT_HOST', 'Solo el anfitrión puede cambiar esta opción.');
+          return;
+        }
+        if (room.phase !== 'lobby') {
+          this.sendError(sink, 'MATCH_IN_PROGRESS', 'No se puede cambiar esta opción en partida.');
+          return;
+        }
+        if (room.vozAtraeMonstruos !== msg.activa) {
+          room.vozAtraeMonstruos = msg.activa;
+          this.broadcastRoomState(room);
+        }
         return;
       }
 
@@ -2371,6 +2397,40 @@ export class RoomManager {
         if (player.vozActiva !== msg.activa) {
           player.vozActiva = msg.activa;
           this.broadcastRoomState(room);
+        }
+        return;
+      }
+
+      case 'voz_ruido': {
+        if (
+          room.phase !== 'playing' ||
+          !room.vozAtraeMonstruos ||
+          !player.connected ||
+          !player.loaded
+        ) {
+          return;
+        }
+        if (room.zona === 'pueblo' && (!room.zonaActiva || !room.zonaListos.has(player.id))) {
+          return;
+        }
+        if (now - player.lastVozRuidoMs < VOZ_RUIDO_COOLDOWN_MS) {
+          return;
+        }
+        player.lastVozRuidoMs = now;
+        if (player.role === 'rescatador') {
+          const radio = VOZ_RUIDO_RADIO_RESCATADOR[msg.nivel];
+          room.monsterDirector?.ruido(player.state.x, player.state.z, radio);
+        } else if (player.role === 'capturado' && (msg.nivel === 2 || msg.nivel === 3)) {
+          const radio = VOZ_RUIDO_RADIO_CAPTURADO[msg.nivel];
+          for (const rescatador of room.players.values()) {
+            if (
+              rescatador.loaded &&
+              (room.zona !== 'pueblo' || room.zonaListos.has(rescatador.id)) &&
+              this.rescuerHasCapturadoContact(room, rescatador)
+            ) {
+              room.monsterDirector?.ruido(rescatador.state.x, rescatador.state.z, radio);
+            }
+          }
         }
         return;
       }

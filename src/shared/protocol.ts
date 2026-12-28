@@ -311,6 +311,7 @@ export interface RoomSnapshot {
   phase: RoomPhase;
   zona: ZonaPartida;
   difficulty: DifficultyId;
+  vozAtraeMonstruos: boolean;
   maxPlayers: number;
   availableCatsCount: number;
   remainingSec: number;
@@ -359,6 +360,7 @@ export type ClientMessage =
   | { type: 'set_name'; name: string }
   | { type: 'set_ready'; ready: boolean }
   | { type: 'set_difficulty'; difficulty: DifficultyId }
+  | { type: 'set_voz_monstruos'; activa: boolean }
   | { type: 'start_match' }
   | { type: 'return_to_lobby' }
   | { type: 'map_loaded' }
@@ -377,6 +379,7 @@ export type ClientMessage =
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'voz_estado'; activa: boolean }
+  | { type: 'voz_ruido'; nivel: 1 | 2 | 3 }
   | { type: 'voz_senal'; para: string; datos: VoiceSignalData }
   | { type: 'ping'; t: number };
 
@@ -983,6 +986,12 @@ export function parseClientMessage(
       }
       return { ok: true, msg: { type: 'set_difficulty', difficulty: obj.difficulty } };
 
+    case 'set_voz_monstruos':
+      if (typeof obj.activa !== 'boolean') {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Opción de voz inválida.' };
+      }
+      return { ok: true, msg: { type: 'set_voz_monstruos', activa: obj.activa } };
+
     case 'start_match':
       return { ok: true, msg: { type: 'start_match' } };
 
@@ -1147,6 +1156,13 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Estado de voz inválido.' };
       }
       return { ok: true, msg: { type: 'voz_estado', activa: obj.activa } };
+    }
+
+    case 'voz_ruido': {
+      if (obj.nivel !== 1 && obj.nivel !== 2 && obj.nivel !== 3) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Nivel de ruido de voz inválido.' };
+      }
+      return { ok: true, msg: { type: 'voz_ruido', nivel: obj.nivel } };
     }
 
     case 'voz_senal': {

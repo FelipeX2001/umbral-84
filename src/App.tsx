@@ -665,8 +665,8 @@ export default function App() {
               className="pointer-events-auto relative flex flex-col max-h-full max-w-full rounded-md border border-amber-900/60 bg-[#120e09]/92 p-2 shadow-[0_18px_50px_rgba(0,0,0,0.85)]"
               style={{
                 width: showTouchControls
-                  ? 'min(88vw, calc((100dvh - 12rem) * 0.815))'
-                  : 'min(90vw, 520px, calc((100dvh - 6.5rem) * 0.815))',
+                  ? 'min(88vw, calc((100dvh - 12rem) * 0.955))'
+                  : 'min(90vw, 760px, calc((100dvh - 6.5rem) * 0.955))',
               }}
             >
               <div className="flex items-center justify-between gap-2 pb-1.5 px-1 text-amber-100">

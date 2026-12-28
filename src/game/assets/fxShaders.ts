@@ -197,6 +197,7 @@ export interface PoolWaterUniforms {
   uEmergencyIntensity: { value: number };
   uDaylight: { value: number };
   uTitleMode: { value: number };
+  uTitleLampFactor: { value: number };
 }
 
 /**
@@ -206,7 +207,7 @@ export interface PoolWaterUniforms {
  * - Crisp animated specular glints from the 4 overhead pool lamps + shack red emergency light (night)
  *   or warm summer sun sparkles & turquoise sky reflection (daylight)
  * - Optional title-cover mirror mode (uTitleMode = 1): deep midnight blue-black, slow mirror ripples,
- *   no lamp/red washes, single narrow moonlight streak away from the left menu.
+ *   no lamp/red washes, single narrow moonlight streak away from the left menu, scaled by uTitleLampFactor.
  */
 export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): PoolWaterUniforms {
   const uniforms: PoolWaterUniforms = {
@@ -217,9 +218,10 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
     uEmergencyIntensity: { value: 0.2 },
     uDaylight: { value: 0.0 },
     uTitleMode: { value: 0.0 },
+    uTitleLampFactor: { value: 1.0 },
   };
 
-  waterMat.customProgramCacheKey = () => 'umbral84_pool_water_v3';
+  waterMat.customProgramCacheKey = () => 'umbral84_pool_water_v4';
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uChurn = uniforms.uChurn;
@@ -228,6 +230,7 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
     shader.uniforms.uEmergencyIntensity = uniforms.uEmergencyIntensity;
     shader.uniforms.uDaylight = uniforms.uDaylight;
     shader.uniforms.uTitleMode = uniforms.uTitleMode;
+    shader.uniforms.uTitleLampFactor = uniforms.uTitleLampFactor;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -257,6 +260,7 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
         uniform float uEmergencyIntensity;
         uniform float uDaylight;
         uniform float uTitleMode;
+        uniform float uTitleLampFactor;
         varying vec3 vWaterWorldPos;
 
         vec3 evalWaterRippleNormal(vec2 p, float t, float amp) {
@@ -312,8 +316,9 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
 
             vec3 mirrorBase = vec3(0.003, 0.009, 0.024);
             vec3 reflTint = vec3(0.018, 0.042, 0.088) * fresnel;
-            gl_FragColor.rgb = clamp(mirrorBase + reflTint + moonStreak + flashSpot + vec3(0.07, 0.14, 0.26) * edgeRim, vec3(0.0), vec3(0.30));
-            gl_FragColor.a = clamp(gl_FragColor.a + fresnel * 0.10 + moonMaskX * moonMaskZ * 0.08 + exp(-flashDist2 / 0.55) * 0.05, 0.0, 0.54);
+            vec3 litMirror = (reflTint + moonStreak + flashSpot + vec3(0.07, 0.14, 0.26) * edgeRim) * clamp(uTitleLampFactor, 0.0, 1.0);
+            gl_FragColor.rgb = clamp(mirrorBase + litMirror, vec3(0.0), vec3(0.30));
+            gl_FragColor.a = clamp(gl_FragColor.a + (fresnel * 0.10 + moonMaskX * moonMaskZ * 0.08 + exp(-flashDist2 / 0.55) * 0.05) * clamp(uTitleLampFactor, 0.0, 1.0), 0.0, 0.54);
           } else {
             float rippleAmp = mix(0.75, 1.65, clamp(uChurn * 0.68, 0.0, 1.0)) * mix(1.0, 1.48, uDaylight);
             vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime, rippleAmp);

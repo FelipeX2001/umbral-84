@@ -1356,9 +1356,12 @@ export class GameEngine {
 
     if (typeof document !== 'undefined') {
       delete document.documentElement.dataset.titleFlicker;
+      document.documentElement.style.removeProperty('--title-lamp-opacity');
     }
+    this.audio.setTitleFlickerState(false, 1.0, false);
+    this.level1Scene.setTitleCoverLampFactor(1.0);
     if (!this.titleToSelectActive) {
-      this.titleScene.leave(this.level1Scene, this.camera);
+      this.titleScene.leave(this.level1Scene, this.camera, this.audio);
     }
     this.characterSelectGroup.visible = target === 'character_select';
 
@@ -5489,7 +5492,7 @@ export class GameEngine {
 
       if (rawP >= 1) {
         this.titleToSelectActive = false;
-        this.titleScene.leave(this.level1Scene, this.camera);
+        this.titleScene.leave(this.level1Scene, this.camera, this.audio);
         this.setCameraFov(54);
         this.camera.position.copy(this.glideEndPos);
         this.camera.lookAt(this.glideEndLook);
@@ -5680,7 +5683,22 @@ export class GameEngine {
         this.reducedMotion,
         !this.isWarmingShaders && !this.titleToSelectActive,
       );
+      const lf = this.reducedMotion ? 1.0 : this.titleScene.getLampFactor();
+      const normLf = THREE.MathUtils.clamp((lf - 0.03) / 0.97, 0, 1);
+      // Scale cover moonLight (to 12% at blackout) & hemiLight (to 20% at blackout) over base cover values (1.15 / 0.28)
+      this.moonLight.intensity = 1.15 * (0.12 + 0.88 * normLf);
+      this.hemiLight.intensity = 0.28 * (0.2 + 0.8 * normLf);
+
       if (typeof document !== 'undefined') {
+        if (this.reducedMotion) {
+          document.documentElement.style.setProperty('--title-lamp-opacity', '1');
+        } else {
+          // Title dims smoothly down to 25% in total blackout while menu stays 100% legible
+          document.documentElement.style.setProperty(
+            '--title-lamp-opacity',
+            (0.25 + 0.75 * normLf).toFixed(3),
+          );
+        }
         const flk = this.titleScene.isLightsFlickering();
         if (flk) {
           if (document.documentElement.dataset.titleFlicker !== 'true') {

@@ -68,6 +68,8 @@ function createSoftMistTexture(): THREE.CanvasTexture {
 
 interface MistPlaneEntry {
   mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  baseOpacity: number;
   baseX: number;
   baseY: number;
   driftAmp: number;
@@ -117,6 +119,8 @@ export class TitleScene {
   private readonly coldBackRimTarget = new THREE.Object3D();
   private readonly reflectionFill: THREE.PointLight;
   private readonly demonRimLight: THREE.PointLight;
+  private readonly porchLanternLight: THREE.PointLight;
+  private readonly porchLanternBulbMat: THREE.MeshStandardMaterial;
   private warmDemonOverride = false;
 
   // Animation & flicker loop state
@@ -124,12 +128,16 @@ export class TitleScene {
   private cycleTime = 0;
   private showingDemon = false; // starts on cat reflection while demon loads
   private lightsFlickering = false;
+  private currentLampFactor = 1.0;
+  private activeFlickerWindow: 0 | 1 | 2 = 0;
+  private activeFlickerKind: 'none' | 'to_demon' | 'to_cat' = 'none';
+  private powerCutClickPlayed = false;
+  private revealThumpPlayed = false;
+  private startleTimer = 0;
   private lookDownTimer = 0;
   private lookDownWeight = 0;
   private flicker1Swapped = false;
   private flicker2Swapped = false;
-  private flicker1BuzzPlayed = false;
-  private flicker2BuzzPlayed = false;
   private waitingDemonSwapDone = false;
 
   // Mouse parallax (-1..1 normalized)
@@ -149,14 +157,14 @@ export class TitleScene {
   private readonly _beamGoal = new THREE.Vector3(0.88, -0.22, -5.85);
 
   // Cycle timing (once demon is ready):
-  // 0.00 - 7.00 s  : Demon visible (7 s)
-  // 7.00 - 7.65 s  : Flicker #1 (swap Demon -> Cat inside dark trough at 7.34 s)
-  // 7.65 - 11.65 s : Cat reflection visible (4 s)
-  // 11.65 - 12.30 s: Flicker #2 (swap Cat -> Demon inside dark trough at 11.99 s, cat looks down)
+  // 0.00 - 7.00 s  : Demon visible (7.0 s)
+  // 7.00 - 8.60 s  : Flicker #1 (1.6 s; swap Demon -> Cat at 0.80 s in total darkness)
+  // 8.60 - 12.60 s : Cat reflection visible (4.0 s)
+  // 12.60 - 14.20 s: Flicker #2 (1.6 s; swap Cat -> Demon at 0.80 s in total darkness)
   private readonly demonDuration = 7.0;
-  private readonly flickerDuration = 0.65;
+  private readonly flickerDuration = 1.6;
   private readonly catDuration = 4.0;
-  private readonly cycleTotal = 12.3;
+  private readonly cycleTotal = 14.2;
 
   constructor(
     library: CharacterLibrary,
@@ -223,7 +231,28 @@ export class TitleScene {
     this.demonRimLight.castShadow = false;
     this.group.add(this.demonRimLight);
 
-    // 7. Four soft low mist planes over far water & between trees/house (never covering the cat)
+    // 8. Warm porch lantern light & visible bulb beside casa_piscina front door (puerta_frente_a)
+    // casa_piscina sits at (0, 0, -23); lantern local center is (-4.28, 1.99, 4.32) -> world (-4.28, 1.99, -18.68)
+    this.porchLanternLight = new THREE.PointLight(0xffb45c, 4.2, 5.4, 2.0);
+    this.porchLanternLight.position.set(-4.28, 1.98, -18.42);
+    this.porchLanternLight.castShadow = false;
+    this.group.add(this.porchLanternLight);
+
+    this.porchLanternBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xffe6ba,
+      emissive: 0xffb85c,
+      emissiveIntensity: 1.05, // stays below 1.15 bloom threshold so no bloom blob appears
+      roughness: 0.35,
+      metalness: 0.0,
+      toneMapped: true,
+    });
+    const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), this.porchLanternBulbMat);
+    bulbMesh.position.set(-4.28, 2.01, -18.66);
+    bulbMesh.castShadow = false;
+    bulbMesh.receiveShadow = false;
+    this.group.add(bulbMesh);
+
+    // 9. Four soft low mist planes over far water & between trees/house (never covering the cat)
     this.buildMistPlanes();
 
     this.group.visible = false;
@@ -256,6 +285,8 @@ export class TitleScene {
       this.group.add(mesh);
       this.mistPlanes.push({
         mesh,
+        mat,
+        baseOpacity: spec.opacity,
         baseX: spec.x,
         baseY: spec.y,
         driftAmp: spec.amp,
@@ -397,6 +428,10 @@ export class TitleScene {
     return this.lightsFlickering;
   }
 
+  public getLampFactor(): number {
+    return this.currentLampFactor;
+  }
+
   public isLookingDownAtWater(): boolean {
     return this.lookDownTimer > 0 || this.lookDownWeight > 0.2;
   }
@@ -408,6 +443,7 @@ export class TitleScene {
     level1.setDemonVisible(false);
     level1.setWaterDarkness(0.92);
     level1.setTitleCoverMode(true);
+    level1.setTitleCoverLampFactor(1.0);
     level1.setAllLamps(0, 0);
     level1.setUnderwaterLight(0);
     level1.setEmergencyLight(0, 0);
@@ -438,15 +474,24 @@ export class TitleScene {
       }
       this.reflectionFill.intensity = 8.0;
       this.demonRimLight.intensity = this.demonReady ? 7.5 : 0;
+      this.porchLanternLight.intensity = 4.2;
+      this.porchLanternBulbMat.emissiveIntensity = 1.05;
     } else {
       this.applyReflectionVisibility();
     }
   }
 
-  public leave(level1: Level1PoolScene, camera: THREE.PerspectiveCamera): void {
+  public leave(level1: Level1PoolScene, camera: THREE.PerspectiveCamera, audio?: RetroSynthAudio): void {
     this.group.visible = false;
     this.lightsFlickering = false;
+    this.currentLampFactor = 1.0;
+    this.activeFlickerWindow = 0;
+    this.activeFlickerKind = 'none';
+    this.porchLanternLight.intensity = 4.2;
+    this.porchLanternBulbMat.emissiveIntensity = 1.05;
+    audio?.setTitleFlickerState(false, 1.0, false);
     camera.clearViewOffset();
+    level1.setTitleCoverLampFactor(1.0);
     level1.setTitleCoverMode(false);
     level1.setWaterOpacity(0.82);
     level1.setUnderwaterLightPosition(0, -1.4, -2);
@@ -454,16 +499,22 @@ export class TitleScene {
 
   public reset(reducedMotion: boolean): void {
     this.elapsed = 0;
-    this.cycleTime = this.demonReady ? 0 : 7.65;
+    this.cycleTime = this.demonReady ? 0 : 8.6;
     this.showingDemon = this.demonReady;
     this.lightsFlickering = false;
+    this.currentLampFactor = 1.0;
+    this.activeFlickerWindow = 0;
+    this.activeFlickerKind = 'none';
+    this.powerCutClickPlayed = false;
+    this.revealThumpPlayed = false;
+    this.startleTimer = 0;
     this.lookDownTimer = 0;
     this.lookDownWeight = 0;
     this.flicker1Swapped = false;
     this.flicker2Swapped = false;
-    this.flicker1BuzzPlayed = false;
-    this.flicker2BuzzPlayed = false;
     this.waitingDemonSwapDone = this.demonReady;
+    this.porchLanternLight.intensity = 4.2;
+    this.porchLanternBulbMat.emissiveIntensity = 1.05;
     this.targetParallaxX = 0;
     this.targetParallaxY = 0;
     this.smoothParallaxX = 0;
@@ -489,17 +540,29 @@ export class TitleScene {
   }
 
   /**
-   * Flicker multiplier (0..1) inside a 0.65 s window with a guaranteed pitch-dark
-   * blackout trough (0.27..0.45 s) so reflection swaps happen unseen.
+   * 1.6 s scene-wide flicker curve with ~0.04 s transitions, max 2 flashes/s (photosafe),
+   * never exceeding 1.0, and a pitch-dark blackout trough spanning 0.70..1.08 s (swap at 0.80 s).
    */
   private evaluateFlickerEnvelope(localT: number): number {
-    if (localT < 0.08) return 0.22;
-    if (localT < 0.14) return 0.9;
-    if (localT < 0.21) return 0.1;
-    if (localT < 0.27) return 0.65;
-    if (localT < 0.45) return 0.0; // Pitch-dark trough: swap occurs at 0.34 s
-    if (localT < 0.51) return 0.76;
-    if (localT < 0.57) return 0.18;
+    const seg = (t0: number, t1: number, v0: number, v1: number) => {
+      const k = THREE.MathUtils.clamp((localT - t0) / (t1 - t0), 0, 1);
+      return THREE.MathUtils.lerp(v0, v1, k * k * (3 - 2 * k));
+    };
+    if (localT < 0.04) return seg(0.0, 0.04, 1.0, 0.35);
+    if (localT < 0.14) return 0.35;
+    if (localT < 0.18) return seg(0.14, 0.18, 0.35, 0.9);
+    if (localT < 0.34) return 0.9;
+    if (localT < 0.38) return seg(0.34, 0.38, 0.9, 0.15);
+    if (localT < 0.5) return 0.15;
+    if (localT < 0.54) return seg(0.5, 0.54, 0.15, 0.7);
+    if (localT < 0.66) return 0.7;
+    if (localT < 0.7) return seg(0.66, 0.7, 0.7, 0.03);
+    if (localT < 1.08) return 0.03; // Pitch-dark blackout trough: swap occurs at 0.80 s
+    if (localT < 1.12) return seg(1.08, 1.12, 0.03, 0.5);
+    if (localT < 1.2) return 0.5;
+    if (localT < 1.24) return seg(1.2, 1.24, 0.5, 0.12);
+    if (localT < 1.3) return 0.12;
+    if (localT < 1.6) return seg(1.3, 1.6, 0.12, 1.0);
     return 1.0;
   }
 
@@ -536,73 +599,137 @@ export class TitleScene {
     level1.updateSpores(dt, this.elapsed, 0.2);
     level1.setWaterOpacity(0.38);
 
-    // 2. Reflection swap & flicker sequence
+    // 2. Reflection swap & 1.6 s scene-wide flicker sequence
     let lampFactor = 1.0;
+    let inFlicker = false;
+    let localT = 0;
+    let eyeOverride: number | null = null;
+    let heartOverride: number | null = null;
+    let bodyLitFactor = 1.0;
     this.lightsFlickering = false;
 
     if (reducedMotion) {
       this.showingDemon = this.demonReady;
+      this.activeFlickerWindow = 0;
+      this.activeFlickerKind = 'none';
       this.lookDownTimer = 0;
+      this.startleTimer = 0;
       this.applyReflectionVisibility();
+      audio.setTitleFlickerState(false, 1.0, false);
     } else {
       this.cycleTime += dt;
       if (this.cycleTime >= this.cycleTotal) {
         this.cycleTime -= this.cycleTotal;
         this.flicker1Swapped = false;
         this.flicker2Swapped = false;
-        this.flicker1BuzzPlayed = false;
-        this.flicker2BuzzPlayed = false;
+        this.activeFlickerWindow = 0;
+        this.activeFlickerKind = 'none';
       }
 
       const f1Start = this.demonDuration; // 7.0 s
-      const f1End = f1Start + this.flickerDuration; // 7.65 s
-      const f2Start = f1End + this.catDuration; // 11.65 s
-      const f2End = this.cycleTotal; // 12.3 s
+      const f1End = f1Start + this.flickerDuration; // 8.6 s
+      const f2Start = f1End + this.catDuration; // 12.6 s
+      const f2End = this.cycleTotal; // 14.2 s
 
-      if (this.cycleTime >= f1Start && this.cycleTime < f1End) {
-        const localT = this.cycleTime - f1Start;
-        lampFactor = this.evaluateFlickerEnvelope(localT);
-        this.lightsFlickering = lampFactor < 0.55;
-        if (!this.flicker1BuzzPlayed) {
-          this.flicker1BuzzPlayed = true;
-          audio.playFlickerBuzz(0.36);
-        }
-        if (!this.flicker1Swapped && localT >= 0.34) {
-          this.flicker1Swapped = true;
+      const win: 0 | 1 | 2 =
+        this.cycleTime >= f1Start && this.cycleTime < f1End
+          ? 1
+          : this.cycleTime >= f2Start && this.cycleTime < f2End
+            ? 2
+            : 0;
+
+      if (win !== 0) {
+        inFlicker = true;
+        localT = this.cycleTime - (win === 1 ? f1Start : f2Start);
+        if (this.activeFlickerWindow !== win) {
+          this.activeFlickerWindow = win;
+          this.powerCutClickPlayed = false;
+          this.revealThumpPlayed = false;
           if (!this.demonReady) {
-            this.showingDemon = false;
-          } else if (!this.waitingDemonSwapDone) {
-            // Demon finished loading while showing cat: reveal demon on this first flicker!
-            this.waitingDemonSwapDone = true;
-            this.showingDemon = true;
-            this.lookDownTimer = 3.2;
+            this.activeFlickerKind = 'none';
+          } else if (win === 1 && !this.waitingDemonSwapDone) {
+            this.activeFlickerKind = 'to_demon';
           } else {
-            this.showingDemon = false;
+            this.activeFlickerKind = this.showingDemon ? 'to_cat' : 'to_demon';
           }
-          this.applyReflectionVisibility();
         }
-      } else if (this.cycleTime >= f2Start && this.cycleTime < f2End) {
-        const localT = this.cycleTime - f2Start;
+
         lampFactor = this.evaluateFlickerEnvelope(localT);
-        this.lightsFlickering = lampFactor < 0.55;
-        if (!this.flicker2BuzzPlayed) {
-          this.flicker2BuzzPlayed = true;
-          audio.playFlickerBuzz(0.44);
+        this.lightsFlickering = lampFactor < 0.72;
+
+        // Dry electrical snap right as power cuts out at 0.66 s
+        if (!this.powerCutClickPlayed && localT >= 0.66) {
+          this.powerCutClickPlayed = true;
+          audio.playPowerCutClick();
         }
-        if (!this.flicker2Swapped && localT >= 0.34) {
-          this.flicker2Swapped = true;
-          if (this.demonReady) {
+
+        // Exact reflection swap at 0.80 s in total blackout (never visible)
+        const alreadySwapped = win === 1 ? this.flicker1Swapped : this.flicker2Swapped;
+        if (!alreadySwapped && localT >= 0.8) {
+          if (win === 1) this.flicker1Swapped = true;
+          else this.flicker2Swapped = true;
+
+          if (this.activeFlickerKind === 'to_demon') {
             this.waitingDemonSwapDone = true;
             this.showingDemon = true;
-            this.lookDownTimer = 3.2;
+          } else if (this.activeFlickerKind === 'to_cat') {
+            this.showingDemon = false;
           } else {
             this.showingDemon = false;
           }
           this.applyReflectionVisibility();
         }
+
+        // Staggered eyes/heart reveal & hide around the blackout
+        if (this.activeFlickerKind === 'to_demon') {
+          if (localT < 0.8) {
+            bodyLitFactor = lampFactor;
+          } else if (localT < 0.86) {
+            // Pitch dark right after swap: everything hidden
+            bodyLitFactor = 0.0;
+            eyeOverride = 0.0;
+            heartOverride = 0.0;
+          } else if (localT < 1.08) {
+            // Still pitch dark: ONLY the two red eyes ignite (~0.2 s)
+            bodyLitFactor = 0.0;
+            eyeOverride = 1.95;
+            heartOverride = 0.0;
+          } else {
+            // Light returns at 1.08 s -> body appears, soft low thump + cat startle!
+            if (!this.revealThumpPlayed) {
+              this.revealThumpPlayed = true;
+              this.startleTimer = 0.44;
+              this.lookDownTimer = 3.6;
+              audio.playDemonRevealThump();
+            }
+            bodyLitFactor = lampFactor;
+            eyeOverride = 1.95;
+            // Heart ignites LAST (1.24 -> 1.55 s)
+            heartOverride = THREE.MathUtils.clamp((localT - 1.24) / 0.31, 0, 1);
+          }
+        } else if (this.activeFlickerKind === 'to_cat') {
+          if (localT < 0.8) {
+            // Heart fades out FIRST (by 0.34 s)
+            heartOverride = 1.0 - THREE.MathUtils.clamp((localT - 0.08) / 0.26, 0, 1);
+            // Eyes stay lit as the VERY LAST element until 0.74 s
+            eyeOverride = localT < 0.74 ? Math.max(0.75, 1.95 * (0.4 + 0.6 * lampFactor)) : 0.0;
+            bodyLitFactor = lampFactor;
+          } else {
+            // Cat reflection visible (no reveal thump)
+            bodyLitFactor = lampFactor;
+          }
+        }
+
+        const inDarkness = localT >= 0.68 && localT < 1.08 && lampFactor <= 0.08;
+        audio.setTitleFlickerState(true, lampFactor, inDarkness);
+      } else {
+        this.activeFlickerWindow = 0;
+        this.activeFlickerKind = 'none';
+        audio.setTitleFlickerState(false, 1.0, false);
       }
     }
 
+    this.currentLampFactor = lampFactor;
     const demonActive = this.showingDemon && this.demonReady;
     audio.setTitleDemonVisible(demonActive);
 
@@ -610,20 +737,29 @@ export class TitleScene {
     level1.setAllLamps(0, 0);
     level1.setUnderwaterLight(0);
     level1.setEmergencyLight(0, 0);
+    level1.setTitleCoverLampFactor(lampFactor);
 
-    // Subtle blue living-room TV flicker visible through casa_piscina window
+    // Subtle blue living-room TV flicker visible through casa_piscina window (follows lampFactor)
     const tvNoise = reducedMotion
       ? 0.62
       : 0.5 +
         Math.sin(this.elapsed * 4.3) * 0.14 +
         Math.sin(this.elapsed * 11.7) * 0.08 +
         Math.sin(this.elapsed * 23.1) * 0.06;
-    level1.setTitleHouseTvGlow(Math.max(0.24, tvNoise * (0.45 + 0.55 * lampFactor)));
+    level1.setTitleHouseTvGlow(Math.max(0.02, tvNoise * lampFactor));
 
-    // Cold moonlight rim on cat + fill & cool-blue rim light on the submerged demon silhouette
-    this.coldBackRim.intensity = 22 * (0.28 + 0.72 * lampFactor);
-    this.reflectionFill.intensity = (demonActive ? 8.0 : 4.0) * lampFactor;
-    this.demonRimLight.intensity = demonActive ? 7.5 * lampFactor : 0;
+    // Porch lantern: gentle < 5% tremble outside flickers, follows lampFactor during flickers
+    const lanternTremble = reducedMotion
+      ? 1.0
+      : 1.0 - 0.042 * (0.5 + 0.5 * Math.sin(this.elapsed * 6.7) * Math.sin(this.elapsed * 16.3 + 0.4));
+    this.porchLanternLight.intensity = 4.2 * lampFactor * lanternTremble;
+    this.porchLanternBulbMat.emissiveIntensity = 1.05 * lampFactor * lanternTremble;
+
+    // Scene-wide key/rim lights following the flicker curve (coldBackRim dips to 6% silhouette)
+    this.coldBackRim.intensity = 22 * (0.06 + 0.94 * lampFactor);
+    const fillScale = inFlicker && this.activeFlickerKind === 'to_demon' ? bodyLitFactor : lampFactor;
+    this.reflectionFill.intensity = (demonActive ? 8.0 : 4.0) * fillScale;
+    this.demonRimLight.intensity = demonActive ? 7.5 * fillScale : 0;
 
     // Demon reflection animation ('reposo') & controlled crimson heartbeat glow (avoids bloom blob)
     if (this.demonMixer && !reducedMotion) {
@@ -632,8 +768,16 @@ export class TitleScene {
     const heartPulse = reducedMotion
       ? 1.45
       : 1.22 + Math.pow(Math.max(0, Math.sin(this.elapsed * 2.1)), 3) * 0.8;
-    const eyeGlow = demonActive ? 1.95 * lampFactor : 0;
-    const heartGlow = demonActive ? heartPulse * lampFactor : 0;
+    const eyeGlow = !demonActive
+      ? 0
+      : eyeOverride !== null
+        ? eyeOverride
+        : 1.95 * lampFactor;
+    const heartGlow = !demonActive
+      ? 0
+      : heartOverride !== null
+        ? heartPulse * heartOverride * (localT >= 1.08 ? 1.0 : lampFactor)
+        : heartPulse * lampFactor;
     for (let i = 0; i < this.demonEyeMats.length; i++) {
       this.demonEyeMats[i].emissiveIntensity = eyeGlow;
     }
@@ -641,7 +785,8 @@ export class TitleScene {
       this.demonHeartMats[i].emissiveIntensity = heartGlow;
     }
 
-    // 3. Slow drifting mist planes
+    // 3. Slow drifting mist planes (opacity also follows scene lampFactor)
+    const mistMul = 0.15 + 0.85 * lampFactor;
     for (const m of this.mistPlanes) {
       if (reducedMotion) {
         m.mesh.position.x = m.baseX;
@@ -649,13 +794,22 @@ export class TitleScene {
         m.mesh.position.x = m.baseX + Math.sin(this.elapsed * m.driftSpeed + m.phase) * m.driftAmp;
       }
       m.mesh.position.y = m.baseY;
+      m.mat.opacity = m.baseOpacity * mistMul;
     }
 
-    // 4. Animate diving-board cat (breathing, slow tail, attentive head + look down at demon)
+    // 4. Animate diving-board cat (breathing, slow tail, startle jolt when demon returns, then look down)
+    if (this.startleTimer > 0) {
+      this.startleTimer = Math.max(0, this.startleTimer - dt);
+    }
+    const startleEnv =
+      reducedMotion || this.startleTimer <= 0
+        ? 0
+        : Math.sin((this.startleTimer / 0.44) * Math.PI);
+
     if (this.lookDownTimer > 0) {
       this.lookDownTimer = Math.max(0, this.lookDownTimer - dt);
     }
-    const targetLookDown = this.lookDownTimer > 0 ? 1 : 0;
+    const targetLookDown = this.lookDownTimer > 0 && this.startleTimer < 0.18 ? 1 : 0;
     const lookSmooth = reducedMotion ? 1 : Math.min(1, dt * 4.2);
     this.lookDownWeight += (targetLookDown - this.lookDownWeight) * lookSmooth;
 
@@ -664,15 +818,25 @@ export class TitleScene {
     const rest = this.catRig.rest;
 
     const breathY = Math.sin(t * 1.85) * 0.014 * motion;
-    const tailY = Math.sin(t * 1.25) * 0.22 * motion;
-    const tailX = 0.08 + Math.sin(t * 0.85) * 0.04 * motion + this.lookDownWeight * 0.22;
+    const startleJumpY = startleEnv * 0.055;
+    const tailY = Math.sin(t * 1.25) * 0.22 * motion * (1 - startleEnv * 0.8);
+    // Tail shoots straight up during startle, then settles into attentive look-down
+    const tailX =
+      0.08 +
+      Math.sin(t * 0.85) * 0.04 * motion +
+      this.lookDownWeight * 0.22 +
+      startleEnv * 0.68;
     const idleHeadYaw = (Math.sin(t * 0.65) * 0.16 + Math.sin(t * 1.38) * 0.05) * motion;
-    const headYaw = idleHeadYaw * (1 - this.lookDownWeight * 0.85);
-    const headPitch = -0.04 * (1 - this.lookDownWeight) + 0.56 * this.lookDownWeight;
-    const bodyPitch = 0.04 + 0.12 * this.lookDownWeight;
-    const rightArmPitch = -0.82 - 0.14 * this.lookDownWeight;
+    const headYaw = idleHeadYaw * (1 - this.lookDownWeight * 0.85) * (1 - startleEnv * 0.9);
+    // Ears (part of head mesh) perk/snap upright with crisp upward recoil before looking down
+    const headPitch =
+      -0.04 * (1 - this.lookDownWeight) +
+      0.56 * this.lookDownWeight -
+      startleEnv * 0.34;
+    const bodyPitch = 0.04 + 0.12 * this.lookDownWeight - startleEnv * 0.16;
+    const rightArmPitch = -0.82 - 0.14 * this.lookDownWeight + startleEnv * 0.22;
 
-    this.catRig.body.position.y = rest.body.position.y + breathY;
+    this.catRig.body.position.y = rest.body.position.y + breathY + startleJumpY;
     this.catRig.body.rotation.set(rest.body.rotation.x + bodyPitch, rest.body.rotation.y, 0);
     this.catRig.head.rotation.set(rest.head.rotation.x + headPitch, rest.head.rotation.y + headYaw, 0);
     this.catRig.leftArm.rotation.set(rest.leftArm.rotation.x - 0.06, rest.leftArm.rotation.y, rest.leftArm.rotation.z + 0.06);
@@ -687,7 +851,7 @@ export class TitleScene {
 
     // Mirror exact pose onto inverted cat reflection
     const rRest = this.catReflectionRig.rest;
-    this.catReflectionRig.body.position.y = rRest.body.position.y + breathY;
+    this.catReflectionRig.body.position.y = rRest.body.position.y + breathY + startleJumpY;
     this.catReflectionRig.body.rotation.copy(this.catRig.body.rotation);
     this.catReflectionRig.head.rotation.copy(this.catRig.head.rotation);
     this.catReflectionRig.leftArm.rotation.copy(this.catRig.leftArm.rotation);
@@ -696,7 +860,7 @@ export class TitleScene {
     this.catReflectionRig.rightLeg.rotation.copy(this.catRig.rightLeg.rotation);
     this.catReflectionRig.tail.rotation.copy(this.catRig.tail.rotation);
 
-    // 5. Aim cat's dim flashlight slightly beside the reflection (zero glare/bloom on water)
+    // 5. Aim cat's dim flashlight slightly beside the reflection (follows lampFactor)
     this.catRig.root.updateMatrixWorld(true);
     if (this.catRig.flashlightTip) {
       this.catRig.flashlightTip.getWorldPosition(this._tipWorld);
@@ -706,10 +870,10 @@ export class TitleScene {
     this._beamGoal.set(0.88, -0.22, -5.85);
     this.catFlashlight.position.copy(this._tipWorld);
     this.catFlashlightTarget.position.copy(this._beamGoal);
-    this.catFlashlight.intensity = 2.8 * (0.25 + 0.75 * lampFactor);
+    this.catFlashlight.intensity = 2.8 * lampFactor;
     this.catBeamCone.position.copy(this._tipWorld);
     this.catBeamCone.lookAt(this._beamGoal);
-    setBeamMaterialOpacity(this.catBeamCone.material, 0.055 * (0.25 + 0.75 * lampFactor));
+    setBeamMaterialOpacity(this.catBeamCone.material, 0.055 * lampFactor);
 
     // 6. Pure camera composition (NO setViewOffset so house lines remain perfectly straight)
     const damp = 1 - Math.exp(-5.0 * dt);

@@ -97,21 +97,22 @@
   }
 }
 
-/* White cover title: brief subtle flicker synced with the 3D pool lamps */
+/* White cover title: follows the exact 3D scene flicker curve down to 25% (menu stays 100% legible) */
 .title-heading {
-  transition: opacity 70ms linear;
+  opacity: var(--title-lamp-opacity, 1);
+  transition: opacity 40ms linear;
 }
 
 html[data-title-flicker="true"] .title-heading {
-  opacity: 0.52;
   text-shadow:
     0 2px 14px rgba(2, 6, 16, 0.96),
-    0 0 18px rgba(186, 214, 255, 0.24);
+    0 0 18px rgba(186, 214, 255, 0.22);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .title-heading,
   html[data-title-flicker="true"] .title-heading {
-    opacity: 1;
+    opacity: 1 !important;
   }
 }
 

@@ -1281,9 +1281,15 @@ export class Level1PoolScene {
       this.tileWallMat.color.copy(this._colorWhite);
       this.waterMat.roughness = this.daylightActive ? 0.1 : 0.14;
       this.waterMat.metalness = this.daylightActive ? 0.08 : 0.25;
+      this.waterUniforms.uTitleLampFactor.value = 1.0;
       this.setWaterDarkness(this.waterDarkness);
     }
     void this.houseSceneRoot;
+  }
+
+  /** Drives cover water highlight/tint intensity from the title flicker curve (0..1). */
+  public setTitleCoverLampFactor(factor: number): void {
+    this.waterUniforms.uTitleLampFactor.value = THREE.MathUtils.clamp(factor, 0, 1);
   }
 
   /** Drives the blue TV flicker on the title-cloned `luz_tele` material only. */

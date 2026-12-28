@@ -47,6 +47,11 @@ export class RetroSynthAudio {
   private tvStaticSource: AudioBufferSourceNode | null = null;
   private tvStaticGain: GainNode | null = null;
 
+  // Continuous irregular buzz used exclusively during title cover flicker
+  private titleBuzzOsc: OscillatorNode | null = null;
+  private titleBuzzFilter: BiquadFilterNode | null = null;
+  private titleBuzzGain: GainNode | null = null;
+
   // Daytime summer cicada chorus bed (intro Shot 1 -> abrupt cut in Shot 2)
   private cicadaSource: AudioBufferSourceNode | null = null;
   private cicadaLfo: OscillatorNode | null = null;
@@ -69,6 +74,7 @@ export class RetroSynthAudio {
   private cricketTimer = 0.6;
   private waterLapTimer = 1.2;
   private titleDemonVisible = true;
+  private titleFlickerSilence = false;
 
   // Mix & runtime state
   private dangerLevel = 0;
@@ -206,6 +212,43 @@ export class RetroSynthAudio {
     this.titleDemonVisible = visible;
   }
 
+  /**
+   * Synchronizes the title cover flicker audio:
+   * - Irregular electrical buzz follows the light curve when lit and cuts off when dark
+   * - Complete silence (drone, wind, hum, TV static, water, crickets, pad) during blackout
+   */
+  public setTitleFlickerState(flickering: boolean, lampFactor: number, inDarkness: boolean): void {
+    const nextSilence = flickering && inDarkness;
+    const silenceChanged = this.titleFlickerSilence !== nextSilence;
+    this.titleFlickerSilence = nextSilence;
+    if (!this.ctx || !this.sfxGain) return;
+
+    const now = this.ctx.currentTime;
+    if (this.titleBuzzGain && this.titleBuzzOsc && this.titleBuzzFilter) {
+      if (this.muted || this.mode !== 'title' || !flickering || inDarkness || lampFactor <= 0.1) {
+        this.titleBuzzGain.gain.setTargetAtTime(0.0001, now, 0.012);
+      } else {
+        const irregular = 0.72 + 0.28 * Math.sin(now * 43.0) * Math.sin(now * 19.3 + 0.9);
+        const buzzAmp = Math.max(0.0001, Math.min(0.11, 0.095 * lampFactor * irregular));
+        this.titleBuzzOsc.frequency.setTargetAtTime(116 + (1 - lampFactor) * 18 + Math.sin(now * 31) * 5, now, 0.015);
+        this.titleBuzzFilter.frequency.setTargetAtTime(280 + lampFactor * 520, now, 0.015);
+        this.titleBuzzGain.gain.setTargetAtTime(buzzAmp, now, 0.012);
+      }
+    }
+
+    if (silenceChanged) {
+      if (nextSilence) {
+        if (this.musicGain) this.musicGain.gain.setTargetAtTime(0.0001, now, 0.015);
+        if (this.droneGain) this.droneGain.gain.setTargetAtTime(0.0001, now, 0.015);
+        if (this.windGain) this.windGain.gain.setTargetAtTime(0.0001, now, 0.015);
+        if (this.humGain) this.humGain.gain.setTargetAtTime(0.0001, now, 0.012);
+        if (this.tvStaticGain) this.tvStaticGain.gain.setTargetAtTime(0.0001, now, 0.012);
+      } else if (this.musicGain && !this.silenced) {
+        this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(), now, 0.09);
+      }
+    }
+  }
+
   public setSilence(silent: boolean): void {
     if (this.silenced === silent) return;
     this.silenced = silent;
@@ -222,6 +265,12 @@ export class RetroSynthAudio {
 
   public setMode(mode: 'title' | 'pool' | 'pool_day' | 'forest' | 'paused'): void {
     this.mode = mode;
+    if (mode !== 'title') {
+      this.titleFlickerSilence = false;
+      if (this.ctx && this.titleBuzzGain) {
+        this.titleBuzzGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.015);
+      }
+    }
     if (mode !== 'forest') {
       this.isChasing = false;
     }
@@ -329,11 +378,12 @@ export class RetroSynthAudio {
     if (!this.ctx || !this.droneFilter || !this.droneGain || this.muted) return;
 
     const now = this.ctx.currentTime;
-    if (this.silenced) {
-      this.droneGain.gain.setTargetAtTime(0.0001, now, 0.12);
-      if (this.windGain) this.windGain.gain.setTargetAtTime(0.0001, now, 0.12);
-      if (this.humGain) this.humGain.gain.setTargetAtTime(0.0001, now, 0.12);
-      if (this.tvStaticGain) this.tvStaticGain.gain.setTargetAtTime(0.0001, now, 0.12);
+    if (this.silenced || (this.mode === 'title' && this.titleFlickerSilence)) {
+      const tc = this.mode === 'title' && this.titleFlickerSilence ? 0.015 : 0.12;
+      this.droneGain.gain.setTargetAtTime(0.0001, now, tc);
+      if (this.windGain) this.windGain.gain.setTargetAtTime(0.0001, now, tc);
+      if (this.humGain) this.humGain.gain.setTargetAtTime(0.0001, now, tc);
+      if (this.tvStaticGain) this.tvStaticGain.gain.setTargetAtTime(0.0001, now, tc);
       return;
     }
 
@@ -516,6 +566,26 @@ export class RetroSynthAudio {
     this.tvStaticGain.connect(this.musicGain);
     this.tvStaticSource.start();
 
+    // Irregular electrical buzz bed exclusively for title cover flicker (routed through sfxGain)
+    if (this.sfxGain) {
+      this.titleBuzzOsc = this.ctx.createOscillator();
+      this.titleBuzzOsc.type = 'sawtooth';
+      this.titleBuzzOsc.frequency.value = 120;
+
+      this.titleBuzzFilter = this.ctx.createBiquadFilter();
+      this.titleBuzzFilter.type = 'bandpass';
+      this.titleBuzzFilter.frequency.value = 520;
+      this.titleBuzzFilter.Q.value = 2.4;
+
+      this.titleBuzzGain = this.ctx.createGain();
+      this.titleBuzzGain.gain.value = 0.0001;
+
+      this.titleBuzzOsc.connect(this.titleBuzzFilter);
+      this.titleBuzzFilter.connect(this.titleBuzzGain);
+      this.titleBuzzGain.connect(this.sfxGain);
+      this.titleBuzzOsc.start();
+    }
+
     // Summer afternoon cicada chorus (high resonant bandpass noise + 14 Hz wing-buzz AM)
     if (this.sfxGain) {
       this.cicadaSource = this.ctx.createBufferSource();
@@ -607,7 +677,7 @@ export class RetroSynthAudio {
 
     // 1. Title screen: let crickets, water & hum breathe; only a lonely haunting note every 24 steps
     if (this.mode === 'title') {
-      if (step % 24 === 0) {
+      if (!this.titleFlickerSilence && step % 24 === 0) {
         const note = step % 48 === 0 ? 146.83 : 130.81;
         this.scheduleSoftPadTone(time, note, 1.9, 0.055);
       }
@@ -1246,6 +1316,60 @@ export class RetroSynthAudio {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  /** Dry electrical relay snap played right when the cover lights drop to blackout. */
+  public playPowerCutClick(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.018);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.026);
+
+    if (this.noiseBuffer) {
+      const snap = this.ctx.createBufferSource();
+      snap.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1850, now);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.12, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+      snap.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.sfxGain);
+      snap.start(now, Math.random() * 1.1, 0.022);
+    }
+  }
+
+  /** Soft deep sub-bass thump played when the light returns and reveals the demon reflection. */
+  public playDemonRevealThump(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const lp = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(84, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.58);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(140, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.032);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.68);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.72);
   }
 
   public playWaterSplash(heavy = false): void {
@@ -2371,6 +2495,8 @@ export class RetroSynthAudio {
       this.droneOsc2?.stop();
       this.windSource?.stop();
       this.humOsc?.stop();
+      this.tvStaticSource?.stop();
+      this.titleBuzzOsc?.stop();
       this.cicadaSource?.stop();
       this.cicadaLfo?.stop();
     } catch {

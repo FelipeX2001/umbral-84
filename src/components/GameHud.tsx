@@ -44,6 +44,35 @@ const POSTURE_LABELS: Record<Postura, string> = {
   acostado: 'Acostado',
 };
 
+const VoiceLevelBars: React.FC<{ nivel: 0 | 1 | 2 | 3 }> = ({ nivel }) => {
+  const activeClass =
+    nivel === 3
+      ? 'bg-red-400'
+      : nivel === 2
+        ? 'bg-amber-300'
+        : nivel === 1
+          ? 'bg-emerald-300'
+          : 'bg-current/25';
+  return (
+    <span
+      className="inline-flex items-end gap-[2px] h-3.5 shrink-0"
+      aria-label={
+        nivel === 3
+          ? 'Nivel de voz: grito'
+          : nivel === 2
+            ? 'Nivel de voz: normal'
+            : nivel === 1
+              ? 'Nivel de voz: susurro'
+              : 'Nivel de voz: silencio'
+      }
+    >
+      <span className={`w-[3px] h-[5px] rounded-[1px] ${nivel >= 1 ? activeClass : 'bg-current/25'}`} />
+      <span className={`w-[3px] h-[9px] rounded-[1px] ${nivel >= 2 ? activeClass : 'bg-current/25'}`} />
+      <span className={`w-[3px] h-[13px] rounded-[1px] ${nivel >= 3 ? activeClass : 'bg-current/25'}`} />
+    </span>
+  );
+};
+
 const PostureSilhouetteIcon: React.FC<{ postura: Postura; className?: string }> = ({
   postura,
   className = 'w-4 h-4',
@@ -156,6 +185,91 @@ export const GameHud: React.FC<GameHudProps> = ({
       chatEndRef.current?.scrollIntoView({ behavior: hud.reducedMotion ? 'auto' : 'smooth' });
     }
   }, [chatMessages.length, chatExpanded, canUseChat, hud.reducedMotion]);
+
+  const [shoutBorder, setShoutBorder] = useState(false);
+  const [voiceWarningText, setVoiceWarningText] = useState<string | null>(null);
+  const shoutTimerRef = useRef<number | null>(null);
+  const voiceWarningTimerRef = useRef<number | null>(null);
+  const voiceWarningShownMatchRef = useRef<string | null>(null);
+
+  const mpHud = hud.multiplayer;
+  const showVoiceBars = Boolean(
+    hud.screen === 'playing' && mpHud && mpHud.vozAtraeMonstruos && mpHud.voiceMicActive,
+  );
+  const voiceNivel: 0 | 1 | 2 | 3 = mpHud?.nivelVoz ?? 0;
+
+  useEffect(() => {
+    return () => {
+      if (shoutTimerRef.current !== null) {
+        window.clearTimeout(shoutTimerRef.current);
+        shoutTimerRef.current = null;
+      }
+      if (voiceWarningTimerRef.current !== null) {
+        window.clearTimeout(voiceWarningTimerRef.current);
+        voiceWarningTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showVoiceBars) {
+      if (shoutTimerRef.current !== null) {
+        window.clearTimeout(shoutTimerRef.current);
+        shoutTimerRef.current = null;
+      }
+      setShoutBorder(false);
+      return;
+    }
+    if (voiceNivel === 3) {
+      setShoutBorder(true);
+      if (shoutTimerRef.current !== null) {
+        window.clearTimeout(shoutTimerRef.current);
+      }
+      shoutTimerRef.current = window.setTimeout(() => {
+        shoutTimerRef.current = null;
+        setShoutBorder(false);
+      }, 600);
+    }
+  }, [showVoiceBars, voiceNivel]);
+
+  useEffect(() => {
+    if (!mpHud || mpHud.isIntro) {
+      voiceWarningShownMatchRef.current = null;
+      if (voiceWarningTimerRef.current !== null) {
+        window.clearTimeout(voiceWarningTimerRef.current);
+        voiceWarningTimerRef.current = null;
+      }
+      setVoiceWarningText(null);
+      return;
+    }
+    if (hud.screen !== 'playing') {
+      return;
+    }
+    if (
+      !mpHud.vozAtraeMonstruos ||
+      !mpHud.voiceMicActive ||
+      !mpHud.voiceTransmitting ||
+      mpHud.isPrologo
+    ) {
+      return;
+    }
+    if (voiceWarningShownMatchRef.current === mpHud.roomCode) {
+      return;
+    }
+    voiceWarningShownMatchRef.current = mpHud.roomCode;
+    setVoiceWarningText(
+      mpHud.role === 'capturado'
+        ? 'Tu voz sale por su radio. Si gritas, lo delatas.'
+        : 'Aquí te oyen. Habla bajito.',
+    );
+    if (voiceWarningTimerRef.current !== null) {
+      window.clearTimeout(voiceWarningTimerRef.current);
+    }
+    voiceWarningTimerRef.current = window.setTimeout(() => {
+      voiceWarningTimerRef.current = null;
+      setVoiceWarningText(null);
+    }, 4000);
+  }, [hud.screen, mpHud]);
 
   useEffect(() => {
     if (matchVictory && typeof document !== 'undefined' && document.pointerLockElement) {
@@ -350,6 +464,23 @@ export const GameHud: React.FC<GameHudProps> = ({
       : hud.multiplayer.hasVotedSkipIntro;
     return (
       <div className="fixed inset-0 pointer-events-none z-20">
+        {shoutBorder && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none fixed inset-0 z-10 border-[4px] border-red-500/85 ${
+              hud.reducedMotion ? 'transition-none' : 'shadow-[inset_0_0_24px_rgba(239,68,68,0.4)]'
+            }`}
+          />
+        )}
+        {voiceWarningText && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-30 max-w-[92vw] px-3.5 py-2 rounded-lg bg-[#190909]/92 border border-red-500/65 text-xs font-semibold text-red-100 text-center shadow-lg"
+          >
+            {voiceWarningText}
+          </div>
+        )}
         {/* Minimal Control Room Top Bar: clock & hearts (hidden in prologue/intro), objective/skip in prologue, connection warning, mute & pause */}
         <header
           data-ui-control="true"
@@ -438,7 +569,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
             {hud.multiplayer.voiceMicActive && (
               <span
-                className={`inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
                   hud.multiplayer.voiceSpeakingLocal || hud.multiplayer.voiceTransmitting
                     ? 'bg-emerald-950/95 border-emerald-400/80 text-emerald-200'
                     : 'bg-[#04160b]/90 border-emerald-500/35 text-emerald-300/80'
@@ -454,6 +585,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 ) : (
                   <MicOff className="w-3.5 h-3.5 shrink-0" />
                 )}
+                {showVoiceBars && <VoiceLevelBars nivel={voiceNivel} />}
                 {hud.settings.voiceMode === 'ptt' && <span className="hidden sm:inline">G</span>}
               </span>
             )}
@@ -828,6 +960,23 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="fixed inset-0 pointer-events-none z-20">
+      {shoutBorder && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed inset-0 z-10 border-[4px] border-red-500/85 ${
+            hud.reducedMotion ? 'transition-none' : 'shadow-[inset_0_0_24px_rgba(239,68,68,0.4)]'
+          }`}
+        />
+      )}
+      {voiceWarningText && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-30 max-w-[92vw] px-3.5 py-2 rounded-lg bg-[#190909]/92 border border-red-500/65 text-xs font-semibold text-red-100 text-center shadow-lg"
+        >
+          {voiceWarningText}
+        </div>
+      )}
       {/* Prologue Portal Closing Countdown Banner */}
       {isPrologo && prologoClosingSec !== null && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-lg bg-sky-950/92 border border-sky-400/80 text-sky-100 text-xs sm:text-sm font-semibold font-mono-tabular shadow-xl whitespace-nowrap">
@@ -1184,7 +1333,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
           {hud.multiplayer?.voiceMicActive && (
             <span
-              className={`inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
                 hud.multiplayer.voiceSpeakingLocal || hud.multiplayer.voiceTransmitting
                   ? 'bg-emerald-950/95 border-emerald-400/80 text-emerald-200'
                   : 'bg-slate-900/90 border-slate-700/70 text-slate-300'
@@ -1196,6 +1345,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               }
             >
               <Mic className="w-3.5 h-3.5 shrink-0" />
+              {showVoiceBars && <VoiceLevelBars nivel={voiceNivel} />}
               {hud.settings.voiceMode === 'ptt' && <span className="hidden sm:inline">G</span>}
             </span>
           )}

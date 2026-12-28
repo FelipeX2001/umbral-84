@@ -174,6 +174,9 @@ export interface MultiplayerHudInfo {
   voiceFailedNames: string[];
   voiceError: string | null;
   voiceNotice: string | null;
+  nivelVoz: 0 | 1 | 2 | 3;
+  vozCalibrada: boolean;
+  vozAtraeMonstruos: boolean;
 }
 
 export interface GameHudState {

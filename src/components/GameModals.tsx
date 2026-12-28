@@ -16,6 +16,8 @@ import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
 import { CameraViewMode, GameHudState, GameSettings, QualityLevel, VoiceMode } from '../game/types';
 import { RoomPlayerInfo } from '../shared/protocol';
+import type { MedidaVoz, ResultadoCalibracion } from '../game/net/voiceChat';
+import { CalibrarVoz } from './CalibrarVoz';
 import LogoNoMaulles from './LogoNoMaulles';
 import { FraseOyen, TextoJugar } from './TextosNoMaulles';
 
@@ -50,6 +52,10 @@ interface GameModalsProps {
   onEnableVoice?: () => void;
   onDisableVoice?: () => void;
   onToggleMutePeer?: (peerId: string) => void;
+  voiceCalibrada?: boolean;
+  onCalibrarVoz?: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
+  onProbarVoz?: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
+  onCancelarPruebaVoz?: () => void;
   titleStep?: 'poster' | 'menu';
   onTitleStepChange?: (step: 'poster' | 'menu') => void;
   onUnlockAudio?: () => void;
@@ -378,6 +384,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onEnableVoice,
   onDisableVoice,
   onToggleMutePeer,
+  voiceCalibrada = false,
+  onCalibrarVoz,
+  onProbarVoz,
+  onCancelarPruebaVoz,
   titleStep = 'poster',
   onTitleStepChange,
   onUnlockAudio,
@@ -1230,6 +1240,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <p className="text-[11px] text-amber-300/90 leading-snug">
                   Sin voz con {voiceFailedNames.join(', ')}
                 </p>
+              )}
+
+              {onCalibrarVoz && onProbarVoz && onCancelarPruebaVoz && (
+                <CalibrarVoz
+                  calibrada={voiceCalibrada}
+                  onCalibrar={onCalibrarVoz}
+                  onProbar={onProbarVoz}
+                  onCancelar={onCancelarPruebaVoz}
+                  compact
+                />
               )}
 
               {multiplayerPlayers.filter((p) => p.id !== myPlayerId && p.connected).length > 0 && (

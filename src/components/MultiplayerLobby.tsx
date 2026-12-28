@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { MultiplayerClient, MultiplayerClientState } from '../game/net/multiplayerClient';
+import type { MedidaVoz, ResultadoCalibracion } from '../game/net/voiceChat';
 import {
   DIFFICULTY_PRESETS,
   DifficultyId,
@@ -25,6 +26,7 @@ import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
 } from '../shared/protocol';
+import { CalibrarVoz } from './CalibrarVoz';
 
 const NAME_STORAGE_KEY = 'umbral84_mp_player_name';
 
@@ -71,6 +73,10 @@ interface MultiplayerLobbyProps {
   onDisableVoice: () => void;
   onToggleMutePeer: (peerId: string) => void;
   onClearVoiceError: () => void;
+  voiceCalibrada: boolean;
+  onCalibrarVoz: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
+  onProbarVoz: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
+  onCancelarPruebaVoz: () => void;
 }
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
@@ -100,6 +106,10 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onDisableVoice,
   onToggleMutePeer,
   onClearVoiceError,
+  voiceCalibrada,
+  onCalibrarVoz,
+  onProbarVoz,
+  onCancelarPruebaVoz,
 }) => {
   const [view, setView] = useState<'menu' | 'join'>(initialMode);
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
@@ -860,6 +870,13 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   Sin voz con {voiceFailedNames.join(', ')}
                 </p>
               )}
+
+              <CalibrarVoz
+                calibrada={voiceCalibrada}
+                onCalibrar={onCalibrarVoz}
+                onProbar={onProbarVoz}
+                onCancelar={onCancelarPruebaVoz}
+              />
             </div>
 
             {/* Footer actions */}

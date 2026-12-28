@@ -76,7 +76,12 @@ import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { prefetchTownBuffers, TownStage } from './levels/townStage';
 import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient } from './net/multiplayerClient';
-import { VoiceChatManager, VoiceUiSnapshot } from './net/voiceChat';
+import {
+  MedidaVoz,
+  ResultadoCalibracion,
+  VoiceChatManager,
+  VoiceUiSnapshot,
+} from './net/voiceChat';
 import {
   AccionPrologo,
   AccionPueblo,
@@ -294,6 +299,8 @@ export class GameEngine {
     failedNames: [],
     error: null,
     notice: null,
+    nivelVoz: 0,
+    vozCalibrada: false,
   };
   private voicePttKeyHeld = false;
   private voicePttTouchHeld = false;
@@ -652,6 +659,9 @@ export class GameEngine {
       },
       sendMicState: (activa) => {
         this.mpClient?.sendVozEstado(activa);
+      },
+      sendRuido: (nivel) => {
+        this.mpClient?.sendVozRuido(nivel);
       },
       onUiChange: (snap) => {
         this.voiceUi = snap;
@@ -7926,6 +7936,20 @@ export class GameEngine {
     this.voiceChat.disableMic();
   }
 
+  public async calibrarVoz(alMedir: (m: MedidaVoz) => void): Promise<ResultadoCalibracion> {
+    this.audio.unlock();
+    return this.voiceChat.calibrarVoz(alMedir);
+  }
+
+  public async probarVoz(alMedir: (m: MedidaVoz) => void): Promise<ResultadoCalibracion> {
+    this.audio.unlock();
+    return this.voiceChat.probarVoz(alMedir);
+  }
+
+  public cancelarPruebaVoz(): void {
+    this.voiceChat.cancelarPruebaVoz();
+  }
+
   public setVoiceTouchHold(held: boolean): void {
     this.voicePttTouchHeld = held;
   }
@@ -11288,6 +11312,9 @@ export class GameEngine {
           voiceFailedNames: this.voiceUi.failedNames,
           voiceError: this.voiceUi.error,
           voiceNotice: this.voiceUi.notice,
+          nivelVoz: this.voiceUi.nivelVoz ?? 0,
+          vozCalibrada: Boolean(this.voiceUi.vozCalibrada),
+          vozAtraeMonstruos: room.vozAtraeMonstruos,
         };
       })(),
       tornMapPanel: (() => {

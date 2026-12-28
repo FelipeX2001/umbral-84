@@ -42,6 +42,8 @@ const INITIAL_VOICE_UI: VoiceUiSnapshot = {
   failedNames: [],
   error: null,
   notice: null,
+  nivelVoz: 0,
+  vozCalibrada: false,
 };
 
 const INITIAL_HUD: GameHudState = {
@@ -759,6 +761,14 @@ export default function App() {
           onEnableVoice={() => void engineRef.current?.enableVoiceMic()}
           onDisableVoice={() => engineRef.current?.disableVoiceMic()}
           onToggleMutePeer={(peerId) => engineRef.current?.toggleVoiceMutePeer(peerId)}
+          voiceCalibrada={Boolean(voiceUi.vozCalibrada)}
+          onCalibrarVoz={(alMedir) =>
+            engineRef.current ? engineRef.current.calibrarVoz(alMedir) : Promise.resolve('sin_microfono')
+          }
+          onProbarVoz={(alMedir) =>
+            engineRef.current ? engineRef.current.probarVoz(alMedir) : Promise.resolve('sin_microfono')
+          }
+          onCancelarPruebaVoz={() => engineRef.current?.cancelarPruebaVoz()}
           titleStep={titleStep}
           onTitleStepChange={setTitleStep}
           onUnlockAudio={() => engineRef.current?.unlockAudio()}
@@ -800,6 +810,14 @@ export default function App() {
             onDisableVoice={() => engineRef.current?.disableVoiceMic()}
             onToggleMutePeer={(peerId) => engineRef.current?.toggleVoiceMutePeer(peerId)}
             onClearVoiceError={() => engineRef.current?.clearVoiceError()}
+            voiceCalibrada={Boolean(voiceUi.vozCalibrada)}
+            onCalibrarVoz={(alMedir) =>
+              engineRef.current ? engineRef.current.calibrarVoz(alMedir) : Promise.resolve('sin_microfono')
+            }
+            onProbarVoz={(alMedir) =>
+              engineRef.current ? engineRef.current.probarVoz(alMedir) : Promise.resolve('sin_microfono')
+            }
+            onCancelarPruebaVoz={() => engineRef.current?.cancelarPruebaVoz()}
           />
         )}
     </main>

@@ -8,6 +8,18 @@ import {
   VoiceSignalData,
 } from '../../shared/protocol';
 import { VoiceMode } from '../types';
+import {
+  CalibracionVoz,
+  MEDIR_CADA_MS,
+  MedidorVoz,
+  NivelVoz,
+  SIN_CALIBRAR,
+  calcularCalibracion,
+  cargarCalibracion,
+  clasificarVoz,
+  decibeles,
+  guardarCalibracion,
+} from './vozNivel';
 
 /** Single place to configure ICE servers (ready to append TURN entries later). */
 export const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -19,6 +31,10 @@ const WALL_CHECK_INTERVAL_MS = 250; // 4 Hz
 const GAIN_RAMP_SEC = 0.08; // 80 ms smooth fade
 const SPEAKING_RMS_THRESHOLD = 0.026;
 const SPEAKING_HOLD_MS = 280;
+/** Un voz_ruido como maximo cada tanto, con el nivel mas alto de ese rato. */
+const RUIDO_CADA_MS = 500;
+const CALIBRAR_SILENCIO_MS = 1500;
+const CALIBRAR_HABLA_MS = 3500;
 const RADIO_CLICK_END_HOLD_MS = 380;
 const SPATIAL_REF_DIST = 3.0;
 const SPATIAL_MAX_DIST = 18.0;
@@ -57,6 +73,20 @@ export interface VoiceUiSnapshot {
   failedNames: string[];
   error: string | null;
   notice: string | null;
+  /** 0 callado, 1 susurro, 2 normal, 3 grito. Solo mientras transmite. */
+  nivelVoz?: NivelVoz;
+  vozCalibrada?: boolean;
+}
+
+export type ResultadoCalibracion = 'ok' | 'poca_voz' | 'cancelada' | 'sin_microfono';
+
+/** Lo que oye el microfono en una prueba: nada de esto sale hacia los demas. */
+export interface MedidaVoz {
+  paso: 'silencio' | 'habla' | 'prueba';
+  /** 0 a 1 dentro del paso; en la prueba siempre 0 */
+  avance: number;
+  db: number;
+  nivel: NivelVoz;
 }
 
 type VoiceRouteMode = 'silent' | 'clean' | 'spatial' | 'radio';
@@ -129,6 +159,7 @@ export class VoiceChatManager {
   private readonly sendSignal: (toId: string, datos: VoiceSignalData) => void;
   private readonly sendMicState: (activa: boolean) => void;
   private readonly onUiChange?: (snapshot: VoiceUiSnapshot) => void;
+  private readonly sendRuido?: (nivel: 1 | 2 | 3) => void;
 
   private readonly peers = new Map<string, PeerEntry>();
   private readonly mutedIds = new Set<string>();
@@ -138,7 +169,22 @@ export class VoiceChatManager {
   private localTrack: MediaStreamTrack | null = null;
   private localSource: MediaStreamAudioSourceNode | null = null;
   private localAnalyser: AnalyserNode | null = null;
-  private localRmsBuf: Uint8Array<ArrayBuffer> | null = null;
+  private localBuf: Float32Array<ArrayBuffer> | null = null;
+  private localCompressor: DynamicsCompressorNode | null = null;
+  private localDest: MediaStreamAudioDestinationNode | null = null;
+  /** Copia sin comprimir, para cuando el audio del juego no esta corriendo */
+  private localClon: MediaStreamTrack | null = null;
+  /** Lo que de verdad reciben los demas: la comprimida o el clon */
+  private sendTrack: MediaStreamTrack | null = null;
+  private localCtx: AudioContext | null = null;
+  private readonly medidor = new MedidorVoz();
+  private calibracion: CalibracionVoz | null = cargarCalibracion();
+  private nivelVoz: NivelVoz = 0;
+  private nivelPendiente: NivelVoz = 0;
+  private lastMedidaMs = 0;
+  private lastRuidoMs = 0;
+  /** Prueba o calibracion en curso; mientras exista no se transmite */
+  private pararPrueba: ((r: ResultadoCalibracion) => void) | null = null;
   private lastLocalSpeakingMs = 0;
   private speakingLocal = false;
 
@@ -165,11 +211,14 @@ export class VoiceChatManager {
     sendSignal: (toId: string, datos: VoiceSignalData) => void;
     sendMicState: (activa: boolean) => void;
     onUiChange?: (snapshot: VoiceUiSnapshot) => void;
+    /** Voz real como ruido del juego. Se llama solo en partida y con la opcion de sala activa. */
+    sendRuido?: (nivel: 1 | 2 | 3) => void;
   }) {
     this.audio = options.audio;
     this.sendSignal = options.sendSignal;
     this.sendMicState = options.sendMicState;
     this.onUiChange = options.onUiChange;
+    this.sendRuido = options.sendRuido;
   }
 
   public isWebRtcSupported(): boolean {
@@ -200,6 +249,8 @@ export class VoiceChatManager {
       failedNames,
       error: this.voiceError,
       notice: this.voiceNotice,
+      nivelVoz: this.nivelVoz,
+      vozCalibrada: this.calibracion !== null,
     };
   }
 
@@ -251,7 +302,8 @@ export class VoiceChatManager {
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          // Con ganancia automatica un susurro y un grito miden lo mismo; el volumen lo empareja el compresor
+          autoGainControl: false,
         },
         video: false,
       });
@@ -280,11 +332,14 @@ export class VoiceChatManager {
       this.localStream = stream;
       this.localTrack = track;
       this.micActive = true;
-      this.setupLocalAnalyser(stream);
+      this.localClon = track.clone();
+      this.localClon.enabled = false;
+      this.setupLocalAudio(stream);
+      this.sendTrack = this.elegirPistaEnvio();
       this.sendMicState(true);
 
       // Attach local track to all active peer connections without dropping anyone
-      await this.attachLocalTrackToAllPeers(track);
+      await this.attachLocalTrackToAllPeers(this.sendTrack);
       this.emitIfChanged(true);
       return true;
     } catch (err) {
@@ -310,6 +365,7 @@ export class VoiceChatManager {
   }
 
   public disableMic(notice?: string): void {
+    this.pararPrueba?.('sin_microfono');
     this.micActive = false;
     this.transmitting = false;
     this.speakingLocal = false;
@@ -331,16 +387,12 @@ export class VoiceChatManager {
       }
       this.localStream = null;
     }
-    if (this.localSource) {
-      try {
-        this.localSource.disconnect();
-      } catch {
-        // Ignore
-      }
-      this.localSource = null;
-    }
-    this.localAnalyser = null;
-    this.localRmsBuf = null;
+    this.localClon?.stop();
+    this.localClon = null;
+    this.sendTrack = null;
+    this.soltarGrafoLocal();
+    this.nivelVoz = 0;
+    this.nivelPendiente = 0;
 
     for (const entry of this.peers.values()) {
       try {
@@ -357,24 +409,167 @@ export class VoiceChatManager {
     this.emitIfChanged(true);
   }
 
-  private setupLocalAnalyser(stream: MediaStream): void {
+  /** microfono -> medidor, y microfono -> compresor -> lo que oyen los demas. Se mide antes de comprimir. */
+  private setupLocalAudio(stream: MediaStream): void {
+    this.soltarGrafoLocal();
     const ctx = this.audio.getAudioContext();
     if (!ctx) return;
     try {
-      if (this.localSource) this.localSource.disconnect();
       this.localSource = ctx.createMediaStreamSource(stream);
       this.localAnalyser = ctx.createAnalyser();
-      this.localAnalyser.fftSize = 256;
+      this.localAnalyser.fftSize = 2048;
+      this.localBuf = new Float32Array(new ArrayBuffer(this.localAnalyser.fftSize * 4));
       this.localSource.connect(this.localAnalyser);
-      this.localRmsBuf = new Uint8Array(new ArrayBuffer(this.localAnalyser.fftSize));
+      // El compresor del navegador ya trae su propia ganancia de compensacion
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -32;
+      comp.knee.value = 18;
+      comp.ratio.value = 5;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.2;
+      this.localCompressor = comp;
+      this.localDest = ctx.createMediaStreamDestination();
+      this.localSource.connect(comp);
+      comp.connect(this.localDest);
+      for (const t of this.localDest.stream.getAudioTracks()) t.enabled = false;
+      this.localCtx = ctx;
+      ctx.addEventListener('statechange', this.revisarPistaEnvio);
     } catch {
-      this.localSource = null;
-      this.localAnalyser = null;
-      this.localRmsBuf = null;
+      this.soltarGrafoLocal();
     }
   }
 
-  private async attachLocalTrackToAllPeers(track: MediaStreamTrack): Promise<void> {
+  private soltarGrafoLocal(): void {
+    this.localCtx?.removeEventListener('statechange', this.revisarPistaEnvio);
+    this.localCtx = null;
+    for (const nodo of [this.localSource, this.localCompressor, this.localAnalyser]) {
+      try {
+        nodo?.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    for (const t of this.localDest?.stream.getTracks() ?? []) t.stop();
+    this.localSource = null;
+    this.localCompressor = null;
+    this.localAnalyser = null;
+    this.localDest = null;
+    this.localBuf = null;
+    this.medidor.reiniciar();
+  }
+
+  /** Con el audio del juego detenido la pista comprimida sale muda: ahi se usa el clon. */
+  private elegirPistaEnvio(): MediaStreamTrack | null {
+    const comprimida = this.localDest?.stream.getAudioTracks()[0];
+    return comprimida && this.localCtx?.state === 'running' ? comprimida : this.localClon;
+  }
+
+  private readonly revisarPistaEnvio = (): void => {
+    if (!this.micActive || !this.localTrack) return;
+    const nueva = this.elegirPistaEnvio();
+    if (!nueva || nueva === this.sendTrack) return;
+    if (this.sendTrack) {
+      nueva.enabled = this.sendTrack.enabled;
+      this.sendTrack.enabled = false;
+    }
+    this.sendTrack = nueva;
+    void this.attachLocalTrackToAllPeers(nueva);
+  };
+
+  private medirDb(): number | null {
+    if (!this.localAnalyser || !this.localBuf || this.localCtx?.state !== 'running') return null;
+    this.localAnalyser.getFloatTimeDomainData(this.localBuf);
+    return decibeles(this.localBuf);
+  }
+
+  private abrirMicrofono(transmite: boolean): void {
+    // La pista original se apaga de verdad cuando nadie la necesita; la de envio, tambien durante una prueba
+    const original = transmite || this.pararPrueba !== null;
+    const envio = transmite && this.pararPrueba === null;
+    if (this.localTrack && this.localTrack.enabled !== original) this.localTrack.enabled = original;
+    if (this.sendTrack && this.sendTrack.enabled !== envio) this.sendTrack.enabled = envio;
+  }
+
+  /**
+   * 1.5 s de silencio y 3.5 s leyendo en voz normal. Mientras tanto nadie mas oye el microfono.
+   * Pide el permiso si hace falta, asi que debe llamarse desde un clic.
+   */
+  public async calibrarVoz(alMedir: (m: MedidaVoz) => void): Promise<ResultadoCalibracion> {
+    if (!(await this.enableMic())) return 'sin_microfono';
+    const silencio: number[] = [];
+    const habla: number[] = [];
+    const total = CALIBRAR_SILENCIO_MS + CALIBRAR_HABLA_MS;
+    const r = await this.probar((db, ms) => {
+      const callado = ms < CALIBRAR_SILENCIO_MS;
+      // Los primeros 400 ms no cuentan: todavia suena el clic del boton
+      if (callado) {
+        if (ms > 400) silencio.push(db);
+      } else {
+        habla.push(db);
+      }
+      alMedir({
+        paso: callado ? 'silencio' : 'habla',
+        avance: Math.min(1, callado ? ms / CALIBRAR_SILENCIO_MS : (ms - CALIBRAR_SILENCIO_MS) / CALIBRAR_HABLA_MS),
+        db,
+        nivel: 0,
+      });
+      return ms >= total;
+    });
+    if (r !== 'ok') return r;
+    if (silencio.length < 5) return 'sin_microfono';
+    const c = calcularCalibracion(silencio, habla);
+    if (!c) return 'poca_voz';
+    this.calibracion = c;
+    guardarCalibracion(c);
+    this.emitIfChanged(true);
+    return 'ok';
+  }
+
+  /** Barra en vivo para ensayar susurro, voz normal y grito. Termina con cancelarPruebaVoz(). */
+  public async probarVoz(alMedir: (m: MedidaVoz) => void): Promise<ResultadoCalibracion> {
+    if (!(await this.enableMic())) return 'sin_microfono';
+    return this.probar((db) => {
+      const { piso, normal } = this.calibracion ?? SIN_CALIBRAR;
+      alMedir({ paso: 'prueba', avance: 0, db, nivel: clasificarVoz(db, piso, normal) });
+      return false;
+    });
+  }
+
+  /** Corta la calibracion o la prueba. No hace nada si no hay ninguna. */
+  public cancelarPruebaVoz(): void {
+    this.pararPrueba?.('cancelada');
+  }
+
+  private probar(cada: (db: number, ms: number) => boolean): Promise<ResultadoCalibracion> {
+    this.pararPrueba?.('cancelada');
+    return new Promise((resolver) => {
+      const medidor = new MedidorVoz();
+      const inicio = performance.now();
+      let ultimaMedida = inicio;
+      const reloj = window.setInterval(() => {
+        const ahora = performance.now();
+        const crudo = this.medirDb();
+        if (crudo === null) {
+          if (ahora - ultimaMedida > 2000) terminar('sin_microfono');
+          return;
+        }
+        ultimaMedida = ahora;
+        const db = medidor.agregar(crudo);
+        if (db !== null && cada(db, ahora - inicio)) terminar('ok');
+      }, MEDIR_CADA_MS);
+      const terminar = (r: ResultadoCalibracion): void => {
+        window.clearInterval(reloj);
+        this.pararPrueba = null;
+        this.medidor.reiniciar();
+        this.abrirMicrofono(false); // update() lo vuelve a abrir en el siguiente cuadro si corresponde
+        resolver(r);
+      };
+      this.pararPrueba = terminar;
+      this.abrirMicrofono(false);
+    });
+  }
+
+  private async attachLocalTrackToAllPeers(track: MediaStreamTrack | null): Promise<void> {
     const tasks: Promise<void>[] = [];
     for (const entry of this.peers.values()) {
       tasks.push(this.attachLocalTrackToPeer(entry, track));
@@ -382,7 +577,7 @@ export class VoiceChatManager {
     await Promise.allSettled(tasks);
   }
 
-  private async attachLocalTrackToPeer(entry: PeerEntry, track: MediaStreamTrack): Promise<void> {
+  private async attachLocalTrackToPeer(entry: PeerEntry, track: MediaStreamTrack | null): Promise<void> {
     if (entry.pc.signalingState === 'closed') return;
     try {
       await entry.transceiver?.sender.replaceTrack(track);
@@ -493,7 +688,7 @@ export class VoiceChatManager {
     // replaceTrack(), with no renegotiation. The answering side must NOT add its own transceiver:
     // browsers do not reuse it for the incoming offer and that player would stay mute.
     const transceiver = initiator
-      ? pc.addTransceiver(this.localTrack ?? 'audio', { direction: 'sendrecv' })
+      ? pc.addTransceiver(this.sendTrack ?? 'audio', { direction: 'sendrecv' })
       : null;
 
     const audioEl = document.createElement('audio');
@@ -696,7 +891,7 @@ export class VoiceChatManager {
           entry.transceiver = pc.getTransceivers()[0] ?? null;
           if (entry.transceiver) entry.transceiver.direction = 'sendrecv';
         }
-        await entry.transceiver?.sender.replaceTrack(this.localTrack);
+        await entry.transceiver?.sender.replaceTrack(this.sendTrack);
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -932,25 +1127,40 @@ export class VoiceChatManager {
       frame.windowFocused &&
       !frame.docHidden;
     const wantsTransmit = frame.voiceMode === 'open' || frame.pttHeld;
-    const transmittingNow = canTransmitNow && wantsTransmit;
+    const transmittingNow = canTransmitNow && wantsTransmit && this.pararPrueba === null;
 
     this.canTransmit = canTransmitNow;
     this.transmitting = transmittingNow;
-    if (this.localTrack && this.localTrack.enabled !== transmittingNow) {
-      this.localTrack.enabled = transmittingNow;
-    }
+    this.abrirMicrofono(transmittingNow);
 
-    // Local speaking level
+    // Local speaking level (20 Hz)
     let anySpeaking = false;
-    if (transmittingNow && this.localAnalyser && this.localRmsBuf) {
-      const rms = computeRmsFromTimeDomain(this.localAnalyser, this.localRmsBuf);
-      if (rms >= SPEAKING_RMS_THRESHOLD) {
-        this.lastLocalSpeakingMs = nowMs;
+    if (!transmittingNow) {
+      this.medidor.reiniciar();
+      this.nivelVoz = 0;
+      this.speakingLocal = false;
+    } else {
+      if (nowMs - this.lastMedidaMs >= MEDIR_CADA_MS) {
+        this.lastMedidaMs = nowMs;
+        const crudo = this.medirDb();
+        const db = crudo === null ? null : this.medidor.agregar(crudo);
+        const { piso, normal } = this.calibracion ?? SIN_CALIBRAR;
+        this.nivelVoz = db === null ? 0 : clasificarVoz(db, piso, normal);
+        if (this.nivelVoz > 0) this.lastLocalSpeakingMs = nowMs;
+        if (this.nivelVoz > this.nivelPendiente) this.nivelPendiente = this.nivelVoz;
       }
       this.speakingLocal = nowMs - this.lastLocalSpeakingMs <= SPEAKING_HOLD_MS;
       if (this.speakingLocal) anySpeaking = true;
-    } else {
-      this.speakingLocal = false;
+    }
+
+    // La voz como ruido del juego: el servidor pone la posicion y decide quien la oye
+    if (phase !== 'playing' || !room?.vozAtraeMonstruos) {
+      this.nivelPendiente = 0;
+    } else if (this.nivelPendiente > 0 && nowMs - this.lastRuidoMs >= RUIDO_CADA_MS) {
+      this.lastRuidoMs = nowMs;
+      const nivel = this.nivelPendiente as 1 | 2 | 3;
+      this.nivelPendiente = 0;
+      this.sendRuido?.(nivel);
     }
 
     // 2. Update remote peer routing, 3D panner, wall muffling (4 Hz), and radio clicks

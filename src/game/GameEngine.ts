@@ -15,7 +15,18 @@ import {
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
 import { INICIO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
 import { WorldCollision } from './assets/forest3d/worldCollision';
-import { crearColisionesPrologo, PISCINA, vaciar } from './assets/prologue3d/prologoLayout';
+import {
+  crearColisionesPrologo,
+  PISCINA,
+  PORTAL_FONDO,
+  PUNTO_PUERTA,
+  PUNTO_TABLERO,
+  PUNTO_TELE,
+  PUNTO_VALVULA,
+  TELE,
+  vaciar,
+} from './assets/prologue3d/prologoLayout';
+import { ALCANCE, ALCANCE_VALVULA, RADIO_TELE } from './assets/prologue3d/prologo';
 import { getOpenZones, hasAnyFragment, isHojaPointVisible, TornMapTextureManager } from './assets/tornMapCanvas';
 import {
   createWalkieInstance,
@@ -63,6 +74,7 @@ import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient } from './net/multiplayerClient';
 import {
+  AccionPrologo,
   ClockId,
   DoorSyncState,
   EstadoPrologo,
@@ -305,7 +317,7 @@ export class GameEngine {
   private readonly _mpWakeFlashTip = new THREE.Vector3();
   private readonly _mpWakeFlashDir = new THREE.Vector3();
 
-  // Multiplayer playable prologue state (Part 1)
+  // Multiplayer playable prologue state (Parts 1 & 2)
   private prologueShadersWarmed = false;
   private prologueWarmPromise: Promise<void> | null = null;
   private prologoActive = false;
@@ -317,7 +329,34 @@ export class GameEngine {
   private prologoCasetaDoorSynced = false;
   private prologoWaterDrainedSynced = false;
   private prologoCurrentVaciado = 0;
+  private prologoEstado: EstadoPrologo | null = null;
+  private prologoInterpVaciado = 0;
+  private prologoPortalLightIntensity = 0;
+  private prologoActiveValve: 'a' | 'b' | null = null;
+  private prologoInteractHoldKey = false;
+  private prologoInteractHoldTouch = false;
+  private prologoInteractTarget: {
+    kind: 'llave' | 'puerta' | 'tablero' | 'valvula_a' | 'valvula_b';
+    label: string;
+  } | null = null;
+  private prologoNearTv = false;
+  private prologoLatestCapturedMsg: string | null = null;
+  private prologoSinking = false;
+  private prologoSinkTimer = 0;
+  private prologoSinkStartY = 0;
+  private prologoCrossed = false;
+  private prologoCicadaLastGain = -1;
   private readonly _prologueBulbWorldPos = new THREE.Vector3();
+  private readonly _daySkyColor = new THREE.Color(0x74c0f0);
+  private readonly _overcastSkyColor = new THREE.Color(0x5b6774);
+  private readonly _dayFogColor = new THREE.Color(0xa8d7f5);
+  private readonly _overcastFogColor = new THREE.Color(0x687584);
+  private readonly _dayHemiSkyColor = new THREE.Color(0xb4dcf8);
+  private readonly _overcastHemiSkyColor = new THREE.Color(0x98a6b5);
+  private readonly _dayHemiGroundColor = new THREE.Color(0x4b6b3e);
+  private readonly _overcastHemiGroundColor = new THREE.Color(0x3a434c);
+  private readonly _daySunColor = new THREE.Color(0xffe9c2);
+  private readonly _overcastSunColor = new THREE.Color(0xbac6d3);
 
   // Runtime state
   private screen: GameScreen = 'title';
@@ -1976,17 +2015,33 @@ export class GameEngine {
 
       onPrologoEstado: ({ estado }) => {
         if (!this.isMultiplayer || !this.prologoActive) return;
+        this.prologoEstado = estado;
         this.syncPrologueCollisions(estado);
+        this.prologueStage.syncFromEstado(estado, false);
+        if (estado.cruzaron.length > 0) {
+          this.remotePlayers.removeActorsByIds(estado.cruzaron);
+        }
+        const myId = client.getState().playerId;
+        if (myId && estado.cruzaron.includes(myId) && !this.prologoCrossed && !this.prologoSinking) {
+          this.releasePrologueValveHold();
+          this.prologoCrossed = true;
+          this.cinematicFade = 1;
+        }
+        if (
+          this.prologoActiveValve &&
+          (estado.vaciado > 0 ||
+            estado.corriente ||
+            (this.prologoActiveValve === 'a' ? estado.a >= 1 : estado.b >= 1))
+        ) {
+          this.releasePrologueValveHold();
+        }
         this.syncCapturedPrologueScreen(estado);
         this.emitHud();
       },
 
       onPrologoEvento: ({ evento }) => {
         if (!this.isMultiplayer || !this.prologoActive) return;
-        if (evento.tipo === 'pista') {
-          this.showSubtitle({ speaker: 'Pista', text: evento.texto, tone: 'system' }, 4.6);
-          this.emitHud();
-        }
+        this.handlePrologueEvent(evento);
       },
 
       onRejoinedPrologo: ({ room }) => {
@@ -2011,11 +2066,7 @@ export class GameEngine {
         const forestReady =
           curState.myRole === 'capturado'
             ? Boolean(this.controlRoom?.isLoaded || this.controlRoomFallback)
-            : Boolean(
-                this.level2OtherSide?.isLoaded &&
-                  this.prologueStage.isLoaded &&
-                  (this.prologueShadersWarmed || this.isSoftwareGl),
-              );
+            : Boolean(this.level2OtherSide?.isLoaded && this.prologueStage.isLoaded);
 
         if (meInfo?.loaded && introReady && forestReady) {
           const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
@@ -2106,10 +2157,11 @@ export class GameEngine {
         this.mpRemainingSec = remainingSec;
         const st = client.getState();
         if (st.myRole !== 'capturado') {
-          this.remotePlayers.syncFromSnapshot(players, st.playerId, serverTime);
           if (this.prologoActive) {
+            this.syncPrologueRemotePlayers(players, st.playerId, serverTime);
             return;
           }
+          this.remotePlayers.syncFromSnapshot(players, st.playerId, serverTime);
           const pState = st.puzzleState;
           if (pState && this.level2OtherSide?.isLoaded) {
             this.remotePlayers.syncCarriedPieces(pState, (pid) =>
@@ -2437,6 +2489,9 @@ export class GameEngine {
 
       onChatMessage: (message) => {
         if (!this.isMultiplayer) return;
+        if (message.senderRole === 'capturado') {
+          this.prologoLatestCapturedMsg = message.text;
+        }
         const st = client.getState();
         if (message.senderId !== st.playerId) {
           this.walkieSignalTimer = WALKIE_SIGNAL_DURATION_SEC;
@@ -2502,7 +2557,13 @@ export class GameEngine {
           this.showSubtitle({ speaker: 'Puerta', text: message, tone: 'system' }, 2.6);
           this.emitHud();
         } else if (code === 'ACTION_TOO_FAR' || code === 'ACTION_INVALID' || code === 'WRONG_ROLE') {
-          this.showSubtitle({ speaker: 'Acción', text: message, tone: 'system' }, 2.4);
+          if (this.prologoActive) {
+            this.releasePrologueValveHold();
+          }
+          this.showSubtitle(
+            { speaker: 'Acción', text: message, tone: 'system' },
+            this.prologoActive ? 4.0 : 2.4,
+          );
           this.emitHud();
         } else if (code === 'HIDING_OCCUPIED' || code === 'HIDING_TOO_FAR') {
           if (this.hidingState !== 'none') {
@@ -2512,6 +2573,11 @@ export class GameEngine {
           }
           this.showSubtitle({ speaker: 'Escondite', text: message, tone: 'system' }, 2.2);
           this.emitHud();
+        } else if (code === 'CHAT_OUT_OF_RANGE') {
+          if (this.prologoActive) {
+            this.showSubtitle({ speaker: 'Tele', text: message, tone: 'system' }, 3.2);
+            this.emitHud();
+          }
         } else if (code === 'RECONNECT_EXPIRED' || code === 'ROOM_NOT_FOUND') {
           this.exitMultiplayerMatch(true);
           this.showSubtitle({ speaker: 'Conexión', text: message, tone: 'warning' }, 4.5);
@@ -2904,11 +2970,7 @@ export class GameEngine {
     if (role === 'capturado') {
       return Boolean(this.controlRoom?.isLoaded || this.controlRoomFallback);
     }
-    return (
-      this.level1Scene.isIntroAssetsLoaded() &&
-      this.prologueStage.isLoaded &&
-      (this.prologueShadersWarmed || this.isSoftwareGl)
-    );
+    return this.level1Scene.isIntroAssetsLoaded() && this.prologueStage.isLoaded;
   }
 
   private warmUpPrologueStageShaders(): Promise<void> {
@@ -2928,26 +2990,45 @@ export class GameEngine {
           };
 
     this.prologueWarmPromise = (async () => {
-      if (this.disposed || this.isWarmingShaders) return;
-      const savedL1Vis = this.level1Scene.group.visible;
-      const savedL2Vis = this.level2Scene.group.visible;
-      const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
-      const savedActorsVis = this.gameplayActorsGroup.visible;
-      const savedSelectVis = this.characterSelectGroup.visible;
-      const savedTitleVis = this.titleScene.group.visible;
-      const savedTitleCover = this.level1Scene.isTitleCoverMode();
-      const savedWaterDarkness = this.level1Scene.getWaterDarkness();
-      const savedWaterOpacity = this.level1Scene.waterMat.opacity;
-      const savedIntroActorsVis = this.level1Scene.introActorsGroup.visible;
-      const savedDemonVis = this.level1Scene.demonRoot.visible;
-      const savedDaylight = this.level1Scene.isDaylight();
-      const savedPrologueVis = this.prologueStage.group.visible;
-      const savedCamPos = this.camera.position.clone();
-      const savedCamQuat = this.camera.quaternion.clone();
-      const savedCamFov = this.camera.fov;
+      let enteredWarm = false;
+      let savedL1Vis = false;
+      let savedL2Vis = false;
+      let savedOtherVis = false;
+      let savedActorsVis = false;
+      let savedSelectVis = false;
+      let savedTitleVis = false;
+      let savedTitleCover = false;
+      let savedWaterDarkness = 0;
+      let savedWaterOpacity = 0.82;
+      let savedIntroActorsVis = false;
+      let savedDemonVis = false;
+      let savedDaylight = false;
+      let savedPrologueVis = false;
+      let savedCamPos: THREE.Vector3 | null = null;
+      let savedCamQuat: THREE.Quaternion | null = null;
+      let savedCamFov = this.camera.fov;
 
-      this.isWarmingShaders = true;
       try {
+        if (this.disposed || this.isWarmingShaders) return;
+        enteredWarm = true;
+        savedL1Vis = this.level1Scene.group.visible;
+        savedL2Vis = this.level2Scene.group.visible;
+        savedOtherVis = this.level2OtherSide?.group.visible ?? false;
+        savedActorsVis = this.gameplayActorsGroup.visible;
+        savedSelectVis = this.characterSelectGroup.visible;
+        savedTitleVis = this.titleScene.group.visible;
+        savedTitleCover = this.level1Scene.isTitleCoverMode();
+        savedWaterDarkness = this.level1Scene.getWaterDarkness();
+        savedWaterOpacity = this.level1Scene.waterMat.opacity;
+        savedIntroActorsVis = this.level1Scene.introActorsGroup.visible;
+        savedDemonVis = this.level1Scene.demonRoot.visible;
+        savedDaylight = this.level1Scene.isDaylight();
+        savedPrologueVis = this.prologueStage.group.visible;
+        savedCamPos = this.camera.position.clone();
+        savedCamQuat = this.camera.quaternion.clone();
+        savedCamFov = this.camera.fov;
+
+        this.isWarmingShaders = true;
         this.level1Scene.group.visible = true;
         this.level2Scene.group.visible = false;
         if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
@@ -2969,29 +3050,31 @@ export class GameEngine {
       } catch {
         // Non-fatal fallback
       } finally {
-        this.prologueStage.setVisible(savedPrologueVis);
-        this.titleScene.group.visible = savedTitleVis;
-        this.level1Scene.group.visible = savedL1Vis;
-        this.level2Scene.group.visible = savedL2Vis;
-        if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
-        this.gameplayActorsGroup.visible = savedActorsVis;
-        this.characterSelectGroup.visible = savedSelectVis;
-        this.level1Scene.setDaylight(savedDaylight);
-        this.level1Scene.introActorsGroup.visible = savedIntroActorsVis;
-        this.level1Scene.demonRoot.visible = savedDemonVis;
-        if (savedTitleCover && this.screen === 'title' && !this.titleToSelectActive) {
-          this.level1Scene.setWaterDarkness(savedWaterDarkness);
-          this.level1Scene.setTitleCoverMode(true);
-          this.level1Scene.setAllLamps(0, 0);
-          this.level1Scene.setUnderwaterLight(0);
-          this.level1Scene.setEmergencyLight(0, 0);
-          this.level1Scene.setWaterOpacity(savedWaterOpacity);
+        if (enteredWarm) {
+          this.prologueStage.setVisible(savedPrologueVis);
+          this.titleScene.group.visible = savedTitleVis;
+          this.level1Scene.group.visible = savedL1Vis;
+          this.level2Scene.group.visible = savedL2Vis;
+          if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
+          this.gameplayActorsGroup.visible = savedActorsVis;
+          this.characterSelectGroup.visible = savedSelectVis;
+          this.level1Scene.setDaylight(savedDaylight);
+          this.level1Scene.introActorsGroup.visible = savedIntroActorsVis;
+          this.level1Scene.demonRoot.visible = savedDemonVis;
+          if (savedTitleCover && this.screen === 'title' && !this.titleToSelectActive) {
+            this.level1Scene.setWaterDarkness(savedWaterDarkness);
+            this.level1Scene.setTitleCoverMode(true);
+            this.level1Scene.setAllLamps(0, 0);
+            this.level1Scene.setUnderwaterLight(0);
+            this.level1Scene.setEmergencyLight(0, 0);
+            this.level1Scene.setWaterOpacity(savedWaterOpacity);
+          }
+          if (savedCamPos) this.camera.position.copy(savedCamPos);
+          if (savedCamQuat) this.camera.quaternion.copy(savedCamQuat);
+          this.camera.fov = savedCamFov;
+          this.camera.updateProjectionMatrix();
+          this.isWarmingShaders = false;
         }
-        this.camera.position.copy(savedCamPos);
-        this.camera.quaternion.copy(savedCamQuat);
-        this.camera.fov = savedCamFov;
-        this.camera.updateProjectionMatrix();
-        this.isWarmingShaders = false;
         this.prologueWarmPromise = null;
       }
     })();
@@ -3061,8 +3144,8 @@ export class GameEngine {
       return;
     }
 
-    // 2b. Rescuers load the playable prologue stage GLB once & compile its shaders
-    if (!this.prologueStage.isLoaded || (!this.prologueShadersWarmed && !this.isSoftwareGl)) {
+    // 2b. Rescuers load the playable prologue stage GLB once & optionally compile its shaders
+    if (!this.prologueStage.isLoaded) {
       this.mapLoadingProgress = 0.24;
       this.mapLoadingLabel = 'Cargando escenario del prólogo...';
       this.emitHud();
@@ -3177,6 +3260,235 @@ export class GameEngine {
     this.controlRoom.setMainScreenText(text);
   }
 
+  private syncPrologueRemotePlayers(
+    players: Record<string, RemotePlayerSnapshot>,
+    localPlayerId: string | null,
+    serverTime: number,
+  ): void {
+    const crossed = this.prologoEstado?.cruzaron;
+    if (!crossed || crossed.length === 0) {
+      this.remotePlayers.syncFromSnapshot(players, localPlayerId, serverTime);
+      return;
+    }
+    const crossedSet = new Set(crossed);
+    const filtered: Record<string, RemotePlayerSnapshot> = {};
+    for (const [pid, snap] of Object.entries(players)) {
+      if (!crossedSet.has(pid)) {
+        filtered[pid] = snap;
+      }
+    }
+    this.remotePlayers.syncFromSnapshot(filtered, localPlayerId, serverTime);
+  }
+
+  private getPrologueCapturedCatId(): CatModelId {
+    const room = this.mpClient?.getState().room;
+    const cap = room?.players.find((p) => p.role === 'capturado');
+    return cap?.catId ?? this.allyCatId;
+  }
+
+  private computePrologueInteractTarget(): {
+    kind: 'llave' | 'puerta' | 'tablero' | 'valvula_a' | 'valvula_b';
+    label: string;
+  } | null {
+    if (!this.prologoActive || !this.prologoEstado || this.prologoCrossed || this.prologoSinking) {
+      return null;
+    }
+    const estado = this.prologoEstado;
+    const px = this.playerPos.x;
+    const py = this.playerPos.y;
+    const pz = this.playerPos.z;
+
+    type PrologueInteractKind = 'llave' | 'puerta' | 'tablero' | 'valvula_a' | 'valvula_b';
+    const candidates: Array<{
+      kind: PrologueInteractKind;
+      label: string;
+      pt: { x: number; y: number; z: number };
+      reach: number;
+    }> = [];
+
+    if (estado.llavePos && !estado.llave) {
+      candidates.push({ kind: 'llave', label: 'Tomar la llave', pt: estado.llavePos, reach: ALCANCE });
+    }
+    if (!estado.casetaAbierta) {
+      candidates.push({ kind: 'puerta', label: 'Abrir la caseta', pt: PUNTO_PUERTA, reach: ALCANCE });
+    }
+    if (estado.corriente) {
+      candidates.push({ kind: 'tablero', label: 'Cortar la corriente', pt: PUNTO_TABLERO, reach: ALCANCE });
+    }
+    if (estado.casetaAbierta && estado.vaciado === 0) {
+      if (estado.a < 1) {
+        candidates.push({
+          kind: 'valvula_a',
+          label: 'Mantén para girar',
+          pt: PUNTO_VALVULA.a,
+          reach: ALCANCE_VALVULA,
+        });
+      }
+      if (estado.b < 1) {
+        candidates.push({
+          kind: 'valvula_b',
+          label: 'Mantén para girar',
+          pt: PUNTO_VALVULA.b,
+          reach: ALCANCE_VALVULA,
+        });
+      }
+    }
+
+    let bestKind: PrologueInteractKind | null = null;
+    let bestLabel = '';
+    let bestDist = Infinity;
+
+    for (const c of candidates) {
+      if (Math.abs(py - c.pt.y) >= 1.6) continue;
+      const dist = Math.hypot(px - c.pt.x, pz - c.pt.z);
+      if (dist <= c.reach && dist < bestDist) {
+        bestDist = dist;
+        bestKind = c.kind;
+        bestLabel = c.label;
+      }
+    }
+
+    return bestKind ? { kind: bestKind, label: bestLabel } : null;
+  }
+
+  private handlePrologueInteractStart(): void {
+    if (!this.prologoActive || !this.mpClient || this.prologoCrossed || this.prologoSinking) return;
+    if (this.mpClient.getState().myRole === 'capturado') return;
+    const target = this.computePrologueInteractTarget();
+    this.prologoInteractTarget = target;
+    if (!target) return;
+
+    if (target.kind === 'llave') {
+      this.mpClient.sendPrologoAccion({ accion: 'recoger_llave' });
+      return;
+    }
+    if (target.kind === 'puerta') {
+      this.mpClient.sendPrologoAccion({ accion: 'abrir_caseta' });
+      return;
+    }
+    if (target.kind === 'tablero') {
+      this.mpClient.sendPrologoAccion({ accion: 'cortar_corriente' });
+      return;
+    }
+
+    const valvula: 'a' | 'b' = target.kind === 'valvula_a' ? 'a' : 'b';
+    if (this.prologoActiveValve === valvula) return;
+    if (this.prologoActiveValve !== null) {
+      this.releasePrologueValveHold();
+    }
+    const payload: AccionPrologo = { accion: 'girar', valvula, activo: true };
+    this.mpClient.sendPrologoAccion(payload);
+    // Only lock walking / display ring when power is cut; otherwise server replies with the hint message
+    if (this.prologoEstado && !this.prologoEstado.corriente && this.prologoEstado.vaciado === 0) {
+      this.prologoActiveValve = valvula;
+      this.emitHud();
+    }
+  }
+
+  private releasePrologueValveHold(): void {
+    this.prologoInteractHoldKey = false;
+    this.prologoInteractHoldTouch = false;
+    if (this.prologoActiveValve === null) return;
+    const prev = this.prologoActiveValve;
+    this.prologoActiveValve = null;
+    this.mpClient?.sendPrologoAccion({ accion: 'girar', valvula: prev, activo: false });
+    if (this.prologoActive) {
+      this.emitHud();
+    }
+  }
+
+  private handlePrologueEvent(evento: EventoPrologo): void {
+    const st = this.mpClient?.getState();
+    const myId = st?.playerId ?? null;
+    const isCaptured = st?.myRole === 'capturado';
+
+    switch (evento.tipo) {
+      case 'llave':
+        if (!isCaptured && evento.jugadorId === myId) {
+          this.audio.playItemPickup();
+        }
+        break;
+      case 'caseta_abierta':
+        if (!isCaptured) {
+          this.audio.playPrologueDoorOpen(PUNTO_PUERTA);
+        }
+        break;
+      case 'corriente_cortada':
+        if (isCaptured) {
+          this.controlRoomStaticBurst = 1.0;
+          this.audio.playCrtBootStatic();
+        } else {
+          this.prologueStage.triggerBlackoutFlicker(this.reducedMotion);
+          this.audio.playProloguePowerCut(PUNTO_TABLERO);
+        }
+        break;
+      case 'valvula_lista':
+        if (!isCaptured) {
+          this.audio.playPrologueValveComplete(PUNTO_VALVULA[evento.valvula]);
+          if (this.prologoActiveValve === evento.valvula) {
+            this.releasePrologueValveHold();
+          }
+        }
+        break;
+      case 'vaciando':
+        this.releasePrologueValveHold();
+        break;
+      case 'piscina_seca':
+        break;
+      case 'cruzo':
+        if (!isCaptured && evento.jugadorId === myId) {
+          if (!this.prologoCrossed && !this.prologoSinking) {
+            this.releasePrologueValveHold();
+            this.prologoSinking = true;
+            this.prologoSinkTimer = 0;
+            this.prologoSinkStartY = this.playerPos.y;
+            this.audio.playProloguePortalCross();
+            if (this.reducedMotion) {
+              this.prologoSinking = false;
+              this.prologoCrossed = true;
+              this.cinematicFade = 1;
+            }
+            this.emitHud();
+          }
+        } else {
+          this.remotePlayers.removeActorsByIds([evento.jugadorId]);
+        }
+        break;
+      case 'pista':
+        this.showSubtitle({ speaker: 'Pista', text: evento.texto, tone: 'system' }, 4.6);
+        this.emitHud();
+        break;
+      case 'fin':
+        this.releasePrologueValveHold();
+        break;
+    }
+  }
+
+  private applyPrologueSkyAndWater(vac: number): void {
+    const t = THREE.MathUtils.clamp(vac, 0, 1);
+    const waterY = THREE.MathUtils.lerp(this.level1Scene.waterSurfaceY, -2.36, t);
+    const waterVisible = t < 0.998;
+    this.level1Scene.setWaterLevel(waterY, waterVisible);
+    this.level1Scene.setWaterDarkness(1 - 0.7 * t);
+
+    // Cold overcast gray transition as the pool drains; sun drops to 35% while staying clear to walk
+    this.sceneBgColor.lerpColors(this._daySkyColor, this._overcastSkyColor, t);
+    this.sceneFog.color.lerpColors(this._dayFogColor, this._overcastFogColor, t);
+    this.sceneFog.density = THREE.MathUtils.lerp(0.0056, 0.0112, t);
+    this.hemiLight.color.lerpColors(this._dayHemiSkyColor, this._overcastHemiSkyColor, t);
+    this.hemiLight.groundColor.lerpColors(this._dayHemiGroundColor, this._overcastHemiGroundColor, t);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(1.05, 0.88, t);
+    this.moonLight.color.lerpColors(this._daySunColor, this._overcastSunColor, t);
+    this.moonLight.intensity = THREE.MathUtils.lerp(2.05, 2.05 * 0.35, t);
+
+    // Cicadas fade down and stop once draining takes hold
+    const cicadaGain = t >= 0.35 ? 0 : 0.045 * (1 - t / 0.35);
+    if (Math.abs(cicadaGain - this.prologoCicadaLastGain) > 0.003 || (cicadaGain === 0 && this.prologoCicadaLastGain > 0)) {
+      this.prologoCicadaLastGain = cicadaGain;
+      this.audio.setCicadasActive(cicadaGain > 0.002, false, Math.max(0.005, cicadaGain));
+    }
+  }
+
   private enterPrologue(
     room: RoomSnapshot,
     posiciones: Record<string, { x: number; y: number; z: number; yaw: number }>,
@@ -3200,11 +3512,22 @@ export class GameEngine {
     this.resetMultiplayerIntroState();
     this.isMultiplayer = true;
     this.mpRemainingSec = room.remainingSec;
+    this.prologoEstado = estado;
     this.clearInputs();
     this.exitPointerLockSafely();
     this.audio.unlock();
     this.audio.setSilence(false);
     this.audio.setUnderwaterFilter(false);
+
+    // Restore latest captured player chat message for TV (supports reconnect)
+    const msgs = st?.chatMessages ?? [];
+    this.prologoLatestCapturedMsg = null;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].senderRole === 'capturado') {
+        this.prologoLatestCapturedMsg = msgs[i].text;
+        break;
+      }
+    }
 
     // Captured player plays the prologue inside the 3D control room (or CRT fallback)
     if (role === 'capturado') {
@@ -3215,6 +3538,7 @@ export class GameEngine {
       this.cinematicFade = 0;
       this.introDaylightActive = false;
       this.audio.stopIntroSummerAudio();
+      this.audio.stopPrologueAudio();
       this.level1Scene.setDaylight(false);
       this.level1Scene.group.visible = false;
       this.prologueStage.setVisible(false);
@@ -3239,8 +3563,19 @@ export class GameEngine {
     // Rescuer enters the daytime pool yard + prologue stage (idempotent if prologo_inicio arrives twice)
     const alreadyInPrologo =
       this.prologoActive && this.levelId === 'level1_pool' && !this.controlRoomActive;
+    const alreadyCrossed = Boolean(myId && estado.cruzaron.includes(myId));
     this.prologoActive = true;
-    if (!alreadyInPrologo) {
+    this.prologoActiveValve = null;
+    this.prologoInteractHoldKey = false;
+    this.prologoInteractHoldTouch = false;
+    this.prologoSinking = false;
+    this.prologoSinkTimer = 0;
+    this.prologoCrossed = alreadyCrossed;
+
+    if (alreadyCrossed) {
+      this.prologoFadeTimer = 0;
+      this.cinematicFade = 1.0;
+    } else if (!alreadyInPrologo) {
       this.prologoFadeTimer = 0.6;
       this.cinematicFade = 1.0;
     }
@@ -3249,15 +3584,34 @@ export class GameEngine {
     this.level1Scene.setCastVisible(false);
     this.level1Scene.setDemonVisible(false);
     this.level1Scene.setAbyssStain(0, 0);
-    this.level1Scene.setWaterDarkness(1);
     this.level1Scene.setWaterStill(true);
     this.level1Scene.setOldShackMeshesVisible(false);
     this.level1Scene.setHouseDoorsOpenForPrologue(true);
+    this.level1Scene.setProloguePortalFloorHole(true);
+
+    if (!alreadyInPrologo) {
+      this.prologueStage.reset();
+    }
     this.prologueStage.setVisible(true);
+    this.prologueStage.syncFromEstado(estado, true);
+
     this.level1Scene.group.updateMatrixWorld(true);
     if (this.prologueStage.getPumpBulbWorldPos(this._prologueBulbWorldPos)) {
       this.level1Scene.configureEmergencyLightForPrologue(this._prologueBulbWorldPos);
     }
+    const powerFactor = estado.corriente ? 1 : 0;
+    this.level1Scene.setPrologueHouseLights(estado.corriente, powerFactor);
+    this.level1Scene.setPrologueEmergencyIntensity(1.5 * powerFactor);
+
+    this.prologoInterpVaciado = estado.vaciado;
+    this.prologoPortalLightIntensity = estado.portal
+      ? 6
+      : estado.vaciado > 0.75
+        ? ((estado.vaciado - 0.75) / 0.25) * 2.4
+        : 0;
+    this.level1Scene.configurePortalLightForPrologue(this.prologoPortalLightIntensity);
+    this.prologoCicadaLastGain = -1;
+    this.applyPrologueSkyAndWater(this.prologoInterpVaciado);
 
     this.gameplayActorsGroup.visible = true;
     this.playerRig.root.visible = true;
@@ -3290,9 +3644,11 @@ export class GameEngine {
 
     // Subtle summer ambient audio (no laughter, no upbeat pop radio)
     this.audio.stopIntroSummerAudio();
+    this.audio.stopPrologueAudio();
     this.audio.setMode('pool_day');
     this.audio.setRadioMusicState('off');
-    this.audio.setCicadasActive(true, false, 0.045);
+    this.prologoCicadaLastGain = -1;
+    this.applyPrologueSkyAndWater(this.prologoInterpVaciado);
 
     if (!alreadyInPrologo || !this.prologoPlayerCollision || !this.prologoCamCollision) {
       this.prologoPlayerCollision = crearColisionesPrologo();
@@ -3361,8 +3717,31 @@ export class GameEngine {
       this.remotePlayers.clear();
     }
 
+    // Immediate stage visual sync for current drained/portal state on reconnect
+    const waterY = THREE.MathUtils.lerp(this.level1Scene.waterSurfaceY, -2.36, this.prologoInterpVaciado);
+    this.prologueStage.update(
+      0,
+      this.elapsed,
+      waterY,
+      this.prologoInterpVaciado,
+      this.camera.position,
+      this.getPrologueCapturedCatId(),
+      this.prologoLatestCapturedMsg,
+      this.reducedMotion,
+    );
+
     this.remotePlayers.applyQuality(this.activeQuality);
-    this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
+    this.syncPrologueRemotePlayers(playersState, myId, serverTime);
+    if (estado.cruzaron.length > 0) {
+      this.remotePlayers.removeActorsByIds(estado.cruzaron);
+    }
+    this.prologoInteractTarget = this.computePrologueInteractTarget();
+    this.prologoNearTv = Boolean(
+      estado.corriente &&
+        !this.prologoCrossed &&
+        Math.abs(this.playerPos.y - PUNTO_TELE.y) < 1.5 &&
+        Math.hypot(this.playerPos.x - PUNTO_TELE.x, this.playerPos.z - PUNTO_TELE.z) < RADIO_TELE,
+    );
     this.mpSendAccum = 0;
     this.dangerLevel = 0;
     this.damageFlash = 0;
@@ -3372,8 +3751,9 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private exitPrologue(): void {
+  private exitPrologue(keepBlackFade = false): void {
     const wasActive = this.prologoActive;
+    this.releasePrologueValveHold();
     this.prologoActive = false;
     this.prologoFadeTimer = 0;
     this.prologoPlayerCollision = null;
@@ -3383,16 +3763,33 @@ export class GameEngine {
     this.prologoCasetaDoorSynced = false;
     this.prologoWaterDrainedSynced = false;
     this.prologoCurrentVaciado = 0;
+    this.prologoEstado = null;
+    this.prologoInterpVaciado = 0;
+    this.prologoPortalLightIntensity = 0;
+    this.prologoInteractTarget = null;
+    this.prologoNearTv = false;
+    this.prologoLatestCapturedMsg = null;
+    this.prologoSinking = false;
+    this.prologoSinkTimer = 0;
+    this.prologoCrossed = false;
+    this.prologoCicadaLastGain = -1;
 
+    this.prologueStage.reset();
     this.prologueStage.setVisible(false);
+    this.audio.stopPrologueAudio();
+
     if (wasActive) {
       this.level1Scene.setOldShackMeshesVisible(true);
       this.level1Scene.setHouseDoorsOpenForPrologue(false);
       this.level1Scene.restoreEmergencyLight();
+      this.level1Scene.restoreUnderwaterLight();
+      this.level1Scene.setProloguePortalFloorHole(false);
+      this.level1Scene.setWaterLevel(this.level1Scene.waterSurfaceY, true);
       this.level1Scene.setWaterStill(false);
       this.level1Scene.setWaterDarkness(0);
       this.level1Scene.setCastVisible(true);
       this.level1Scene.setDaylight(false);
+      this.level1Scene.applyHouseLightingState();
       this.introDaylightActive = false;
       this.audio.stopIntroSummerAudio();
       if (!this.controlRoomActive && this.playerRig.flashlightPivot) {
@@ -3400,7 +3797,7 @@ export class GameEngine {
       }
       this.controlRoom?.setMainScreenText(null);
       this.remotePlayers.clear();
-      this.cinematicFade = 0;
+      this.cinematicFade = keepBlackFade ? 1 : 0;
     }
   }
 
@@ -3409,8 +3806,27 @@ export class GameEngine {
     const camWorld = this.prologoCamWorld;
     if (!world || !camWorld) return;
 
-    // 0.6 s fade from black when entering prologue
-    if (this.prologoFadeTimer > 0) {
+    const estado = this.prologoEstado;
+
+    // 1. Fade from black on entry, or sink-into-portal fade to black when crossing
+    if (this.prologoSinking) {
+      this.prologoSinkTimer += dt;
+      const u = THREE.MathUtils.clamp(this.prologoSinkTimer / 0.5, 0, 1);
+      this.playerPos.y = this.prologoSinkStartY - 1.45 * u * u;
+      this.playerRig.root.position.copy(this.playerPos);
+      this.cinematicFade = u;
+      if (u >= 1) {
+        this.prologoSinking = false;
+        this.prologoCrossed = true;
+        this.cinematicFade = 1;
+      }
+      this.emitHud();
+    } else if (this.prologoCrossed) {
+      if (this.cinematicFade !== 1) {
+        this.cinematicFade = 1;
+        this.emitHud();
+      }
+    } else if (this.prologoFadeTimer > 0) {
       const prevFade = this.cinematicFade;
       this.prologoFadeTimer = Math.max(0, this.prologoFadeTimer - dt);
       this.cinematicFade = smoothstep(0, 0.6, this.prologoFadeTimer);
@@ -3422,12 +3838,84 @@ export class GameEngine {
       this.emitHud();
     }
 
+    // 2. Smooth water draining, overcast sky, portal light & 3D stage animation
+    const targetVac = estado ? estado.vaciado : 0;
+    if (this.reducedMotion) {
+      this.prologoInterpVaciado = targetVac;
+    } else {
+      const follow = 1 - Math.exp(-7.5 * dt);
+      this.prologoInterpVaciado += (targetVac - this.prologoInterpVaciado) * follow;
+      if (Math.abs(targetVac - this.prologoInterpVaciado) < 0.0005) {
+        this.prologoInterpVaciado = targetVac;
+      }
+    }
+    this.applyPrologueSkyAndWater(this.prologoInterpVaciado);
+
+    const waterY = THREE.MathUtils.lerp(
+      this.level1Scene.waterSurfaceY,
+      -2.36,
+      this.prologoInterpVaciado,
+    );
+    this.prologueStage.update(
+      dt,
+      this.elapsed,
+      waterY,
+      this.prologoInterpVaciado,
+      this.camera.position,
+      this.getPrologueCapturedCatId(),
+      this.prologoLatestCapturedMsg,
+      this.reducedMotion,
+    );
+
+    const powerFactor = this.prologueStage.getPowerLightFactor();
+    this.level1Scene.setPrologueHouseLights(powerFactor > 0.01, powerFactor);
+    this.level1Scene.setPrologueEmergencyIntensity(1.5 * powerFactor);
+
+    const targetPortalLight = estado?.portal
+      ? 6.0
+      : this.prologoInterpVaciado > 0.75
+        ? ((this.prologoInterpVaciado - 0.75) / 0.25) * 2.4
+        : 0;
+    this.prologoPortalLightIntensity +=
+      (targetPortalLight - this.prologoPortalLightIntensity) * (1 - Math.exp(-5.0 * dt));
+    this.level1Scene.configurePortalLightForPrologue(this.prologoPortalLightIntensity);
+
+    // Spatial prologue audio beds
+    this.audio.updatePrologueTvStatic(
+      powerFactor > 0.02 && !this.prologoCrossed,
+      TELE,
+      powerFactor,
+    );
+    this.audio.setPrologueDrainActive(
+      this.prologoInterpVaciado > 0.002 && this.prologoInterpVaciado < 0.995 && !this.prologoCrossed,
+      this.prologoInterpVaciado,
+    );
+    this.audio.updateProloguePortalHum(Boolean(estado?.portal) && !this.prologoCrossed, PORTAL_FONDO);
+
     // Keep flashlight strictly off & animate clouds/wind while water stays still
     this.flashlight.intensity = 0;
     this.flashlightBeamCone.visible = false;
     this.level1Scene.updateWater(this.elapsed, 0);
 
-    const input = pausedOverlay ? null : this.collectInput();
+    // Validate active valve hold range/state each frame
+    if (this.prologoActiveValve !== null) {
+      const vp = PUNTO_VALVULA[this.prologoActiveValve];
+      const outOfRange =
+        Math.abs(this.playerPos.y - vp.y) >= 1.6 ||
+        Math.hypot(this.playerPos.x - vp.x, this.playerPos.z - vp.z) > ALCANCE_VALVULA;
+      const doneOrInvalid =
+        !estado ||
+        estado.corriente ||
+        estado.vaciado > 0 ||
+        (this.prologoActiveValve === 'a' ? estado.a >= 1 : estado.b >= 1);
+      if (pausedOverlay || outOfRange || doneOrInvalid || this.prologoSinking || this.prologoCrossed) {
+        this.releasePrologueValveHold();
+      }
+    }
+
+    const canControl = !pausedOverlay && !this.prologoSinking && !this.prologoCrossed;
+    const isTurningValve = this.prologoActiveValve !== null;
+    const input = canControl ? this.collectInput() : null;
 
     let moveMag = 0;
     let isSprinting = false;
@@ -3451,111 +3939,115 @@ export class GameEngine {
       );
 
       this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
-      if (input.crouchTogglePressed) {
-        const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
-        if (
-          world.canChangePosture(
-            targetPostura,
+      if (!isTurningValve) {
+        if (input.crouchTogglePressed) {
+          const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
+          if (
+            world.canChangePosture(
+              targetPostura,
+              this.playerPos.x,
+              this.playerPos.z,
+              this.playerPos.y,
+              PLAYER_BALANCE.actorRadius,
+            )
+          ) {
+            this.postura = targetPostura;
+          } else if (this.postureBlockedCueCooldown <= 0) {
+            this.postureBlockedCueCooldown = 1.2;
+            this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+            this.emitHud();
+          }
+        }
+        if (input.proneTogglePressed) {
+          const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
+          if (
+            world.canChangePosture(
+              targetPostura,
+              this.playerPos.x,
+              this.playerPos.z,
+              this.playerPos.y,
+              PLAYER_BALANCE.actorRadius,
+            )
+          ) {
+            this.postura = targetPostura;
+          } else if (this.postureBlockedCueCooldown <= 0) {
+            this.postureBlockedCueCooldown = 1.2;
+            this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+            this.emitHud();
+          }
+        }
+
+        this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+        this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+        this._moveVec
+          .set(0, 0, 0)
+          .addScaledVector(this._forward, input.moveY)
+          .addScaledVector(this._right, input.moveX);
+
+        const rawMoveMag = Math.min(1, this._moveVec.length());
+        moveMag = rawMoveMag;
+        const isMoving = rawMoveMag > 0.04;
+        isSprinting = input.sprint && isMoving && this.postura === 'de_pie';
+
+        const prevX = this.playerPos.x;
+        const prevZ = this.playerPos.z;
+        if (isMoving) {
+          this._moveVec.normalize();
+          const moveSpeed = isSprinting
+            ? PLAYER_BALANCE.sprintSpeed
+            : this.postura === 'acostado'
+              ? PLAYER_BALANCE.proneSpeed
+              : this.postura === 'agachado'
+                ? PLAYER_BALANCE.crouchSpeed
+                : PLAYER_BALANCE.walkSpeed;
+          const resolved = world.moveActor(
             this.playerPos.x,
             this.playerPos.z,
             this.playerPos.y,
+            this._moveVec.x * moveSpeed * moveMag * dt,
+            this._moveVec.z * moveSpeed * moveMag * dt,
             PLAYER_BALANCE.actorRadius,
-          )
-        ) {
-          this.postura = targetPostura;
-        } else if (this.postureBlockedCueCooldown <= 0) {
-          this.postureBlockedCueCooldown = 1.2;
-          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
-          this.emitHud();
+            postureHeight,
+          );
+          this.playerPos.x = resolved.x;
+          this.playerPos.z = resolved.z;
+          targetFloorY = resolved.y;
+
+          const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
+          const diff = normalizeAngle(moveYaw - this.playerYaw);
+          this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * 12));
         }
-      }
-      if (input.proneTogglePressed) {
-        const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
-        if (
-          world.canChangePosture(
-            targetPostura,
-            this.playerPos.x,
-            this.playerPos.z,
-            this.playerPos.y,
-            PLAYER_BALANCE.actorRadius,
-          )
-        ) {
-          this.postura = targetPostura;
-        } else if (this.postureBlockedCueCooldown <= 0) {
-          this.postureBlockedCueCooldown = 1.2;
-          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
-          this.emitHud();
-        }
-      }
 
-      this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
-      this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
-      this._moveVec
-        .set(0, 0, 0)
-        .addScaledVector(this._forward, input.moveY)
-        .addScaledVector(this._right, input.moveX);
-
-      const rawMoveMag = Math.min(1, this._moveVec.length());
-      moveMag = rawMoveMag;
-      const isMoving = rawMoveMag > 0.04;
-      isSprinting = input.sprint && isMoving && this.postura === 'de_pie';
-
-      const prevX = this.playerPos.x;
-      const prevZ = this.playerPos.z;
-      if (isMoving) {
-        this._moveVec.normalize();
-        const moveSpeed = isSprinting
-          ? PLAYER_BALANCE.sprintSpeed
-          : this.postura === 'acostado'
-            ? PLAYER_BALANCE.proneSpeed
-            : this.postura === 'agachado'
-              ? PLAYER_BALANCE.crouchSpeed
-              : PLAYER_BALANCE.walkSpeed;
-        const resolved = world.moveActor(
-          this.playerPos.x,
-          this.playerPos.z,
-          this.playerPos.y,
-          this._moveVec.x * moveSpeed * moveMag * dt,
-          this._moveVec.z * moveSpeed * moveMag * dt,
+        this.remotePlayers.applySoftSeparation(
+          this.playerPos,
+          world,
           PLAYER_BALANCE.actorRadius,
           postureHeight,
+          dt,
         );
-        this.playerPos.x = resolved.x;
-        this.playerPos.z = resolved.z;
-        targetFloorY = resolved.y;
-
-        const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
-        const diff = normalizeAngle(moveYaw - this.playerYaw);
-        this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * 12));
+        movedHorizDist = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
       }
-
-      this.remotePlayers.applySoftSeparation(
-        this.playerPos,
-        world,
-        PLAYER_BALANCE.actorRadius,
-        postureHeight,
-        dt,
-      );
-      movedHorizDist = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
     }
 
-    // Vertical resolution: smooth ramps/steps + gravity fall (matches El Otro Lado)
-    if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
-      this.playerVelY -= 18.0 * dt;
-      const nextY = this.playerPos.y + this.playerVelY * dt;
-      if (nextY <= targetFloorY) {
-        this.playerPos.y = targetFloorY;
+    // Vertical resolution (skipped while sinking/crossed into the portal)
+    if (!this.prologoSinking && !this.prologoCrossed) {
+      if (targetFloorY < this.playerPos.y - 0.4 || this.playerVelY < 0) {
+        this.playerVelY -= 18.0 * dt;
+        const nextY = this.playerPos.y + this.playerVelY * dt;
+        if (nextY <= targetFloorY) {
+          this.playerPos.y = targetFloorY;
+          this.playerVelY = 0;
+        } else {
+          this.playerPos.y = nextY;
+        }
+      } else {
         this.playerVelY = 0;
-      } else {
-        this.playerPos.y = nextY;
-      }
-    } else {
-      this.playerVelY = 0;
-      const dy = targetFloorY - this.playerPos.y;
-      if (Math.abs(dy) < 0.002 || this.reducedMotion) {
-        this.playerPos.y = targetFloorY;
-      } else {
-        this.playerPos.y += dy * (1 - Math.exp(-24 * dt));
+        const dy = targetFloorY - this.playerPos.y;
+        if (Math.abs(dy) < 0.002 || this.reducedMotion) {
+          this.playerPos.y = targetFloorY;
+        } else {
+          this.playerPos.y += dy * (1 - Math.exp(-24 * dt));
+        }
       }
     }
 
@@ -3636,6 +4128,26 @@ export class GameEngine {
       aimPitch: 0,
     });
 
+    // Recompute nearest interaction prompt & TV chat reach; emit HUD only on change
+    const nextTarget = this.computePrologueInteractTarget();
+    const prevTarget = this.prologoInteractTarget;
+    const targetChanged =
+      nextTarget?.kind !== prevTarget?.kind || nextTarget?.label !== prevTarget?.label;
+    this.prologoInteractTarget = nextTarget;
+
+    const nextNearTv = Boolean(
+      estado?.corriente &&
+        !this.prologoCrossed &&
+        !this.prologoSinking &&
+        Math.abs(this.playerPos.y - PUNTO_TELE.y) < 1.5 &&
+        Math.hypot(this.playerPos.x - PUNTO_TELE.x, this.playerPos.z - PUNTO_TELE.z) < RADIO_TELE,
+    );
+    const nearTvChanged = nextNearTv !== this.prologoNearTv;
+    this.prologoNearTv = nextNearTv;
+    if (targetChanged || nearTvChanged) {
+      this.emitHud();
+    }
+
     // Third-person chase camera ONLY, using prologoCamWorld (water wall disabled)
     const catH = this.playerRig.height;
     const postureDrop =
@@ -3685,6 +4197,7 @@ export class GameEngine {
     }
 
     const clampCameraOverWater = (pos: THREE.Vector3) => {
+      if (this.prologoSinking || this.prologoCrossed) return;
       const floorMinY = world.floorHeightAt(pos.x, pos.z, this.playerPos.y) + 0.34;
       if (pos.y < floorMinY) {
         pos.y = floorMinY;
@@ -3711,7 +4224,7 @@ export class GameEngine {
     this.camera.lookAt(this.cameraLookAtCurrent);
     this.camera.updateMatrixWorld(true);
 
-    // Remote rescuers & 15 Hz state broadcast (never halted by pause overlay)
+    // Remote rescuers & 15 Hz state broadcast (stopped once player sinks/crosses into portal)
     const estServerTime = this.mpClient ? this.mpClient.getEstimatedServerTime() : Date.now();
     this.remotePlayers.update(
       dt,
@@ -3722,7 +4235,7 @@ export class GameEngine {
       this.audio,
     );
 
-    if (this.mpClient && !document.hidden) {
+    if (this.mpClient && !document.hidden && !this.prologoSinking && !this.prologoCrossed) {
       this.mpSendAccum += dt;
       const sendInterval = 1 / SNAPSHOT_HZ;
       if (this.mpSendAccum >= sendInterval) {
@@ -3792,8 +4305,11 @@ export class GameEngine {
       return;
     }
 
-    // Leave prologue cleanly before playing wake-up intro (rescuers) or fresh pool intro
-    this.exitPrologue();
+    // Leave prologue cleanly before playing wake-up intro (keep black fade so daytime garden never flashes)
+    this.exitPrologue(!isPoolPhase);
+    if (!isPoolPhase) {
+      this.level1Scene.group.visible = false;
+    }
 
     this.mpLoadSeq += 1;
     this.mpLoadingActive = false;
@@ -3860,9 +4376,9 @@ export class GameEngine {
 
     this.isMultiplayer = true;
     this.mpIntroActive = true;
-    this.cinematicFade = 0;
+    this.cinematicFade = isPoolPhase ? 0 : 1;
     this.cinematicProgress = 0;
-    this.cinematicPhaseLabel = 'Valdeluna · Verano de 1984';
+    this.cinematicPhaseLabel = isPoolPhase ? 'Valdeluna · Verano de 1984' : 'El Otro Lado · La Piscina';
     this.subtitle = null;
     this.subtitleTimer = 0;
     this.dangerLevel = 0;
@@ -5515,6 +6031,7 @@ export class GameEngine {
     this.pendingProneToggle = false;
     this.pendingViewToggle = false;
     this.pendingInteract = false;
+    this.releasePrologueValveHold();
   }
 
   private exitPointerLockSafely(): void {
@@ -5809,7 +6326,35 @@ export class GameEngine {
 
   public triggerInteract(): void {
     this.audio.unlock();
+    if (this.prologoActive) {
+      const target = this.computePrologueInteractTarget();
+      if (target && target.kind !== 'valvula_a' && target.kind !== 'valvula_b') {
+        this.handlePrologueInteractStart();
+      }
+      return;
+    }
     this.pendingInteract = true;
+  }
+
+  public setPrologueInteractHold(held: boolean): void {
+    this.audio.unlock();
+    if (!this.prologoActive) return;
+    if (held) {
+      if (this.prologoInteractHoldTouch) return;
+      this.prologoInteractHoldTouch = true;
+      this.handlePrologueInteractStart();
+    } else {
+      this.prologoInteractHoldTouch = false;
+      if (!this.prologoInteractHoldKey) {
+        this.releasePrologueValveHold();
+      }
+    }
+  }
+
+  public notifyChatFocus(focused: boolean): void {
+    if (focused) {
+      this.clearInputs();
+    }
   }
 
   public triggerMeow(): void {
@@ -5938,6 +6483,10 @@ export class GameEngine {
       if (e.code === 'KeyX' && !e.repeat) {
         this.pendingProneToggle = true;
       }
+      if (e.code === 'KeyR' && !e.repeat) {
+        this.prologoInteractHoldKey = true;
+        this.handlePrologueInteractStart();
+      }
       return;
     }
 
@@ -5985,6 +6534,12 @@ export class GameEngine {
 
   private readonly onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code);
+    if (e.code === 'KeyR' && this.prologoActive) {
+      this.prologoInteractHoldKey = false;
+      if (!this.prologoInteractHoldTouch) {
+        this.releasePrologueValveHold();
+      }
+    }
   };
 
   private handlePointerLockError(): void {
@@ -8703,9 +9258,11 @@ export class GameEngine {
         ? this.controlRoomConsoleOpen
           ? null
           : this.controlRoomInteractPrompt
-        : isOtherSide
-          ? this.activeInteractPrompt
-          : null,
+        : this.prologoActive
+          ? this.prologoInteractTarget?.label ?? null
+          : isOtherSide
+            ? this.activeInteractPrompt
+            : null,
       hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
       debugStats:
@@ -8761,12 +9318,56 @@ export class GameEngine {
         const hasVotedSkipPrologo = Boolean(
           st.playerId && prologoSkip?.skipVoterIds.includes(st.playerId),
         );
+        const prologoState = this.prologoEstado ?? st.prologoState ?? null;
         const prologoCapturedHint =
           isPrologo && st.myRole === 'capturado'
-            ? st.prologoState?.corriente === false
+            ? prologoState?.corriente === false
               ? 'Se cortó la señal. Ya casi llegan'
-              : (st.prologoState?.pistaCapturado ?? 'Ayuda a tus amigos por el teléfono.')
+              : (prologoState?.pistaCapturado ?? 'Ayuda a tus amigos por el teléfono.')
             : null;
+        const activeRescuerCount = room.players.filter(
+          (p) =>
+            p.role === 'rescatador' &&
+            p.connected &&
+            !(prologoState?.cruzaron?.includes(p.id) ?? false),
+        ).length;
+        const prologoValveTurning = isPrologo && st.myRole !== 'capturado' ? this.prologoActiveValve : null;
+        const prologoValveProgress =
+          prologoValveTurning && prologoState
+            ? prologoValveTurning === 'a'
+              ? prologoState.a
+              : prologoState.b
+            : 0;
+        const otherValveTurning =
+          prologoValveTurning === 'a'
+            ? Boolean(prologoState?.girandoB)
+            : prologoValveTurning === 'b'
+              ? Boolean(prologoState?.girandoA)
+              : false;
+        const otherValveDone =
+          prologoValveTurning === 'a'
+            ? (prologoState?.b ?? 0) >= 1
+            : prologoValveTurning === 'b'
+              ? (prologoState?.a ?? 0) >= 1
+              : false;
+        const prologoValveNeedPartner = Boolean(
+          prologoValveTurning && activeRescuerCount >= 2 && !otherValveTurning && !otherValveDone,
+        );
+        const prologoInteractIsHold = Boolean(
+          isPrologo &&
+            (this.prologoInteractTarget?.kind === 'valvula_a' ||
+              this.prologoInteractTarget?.kind === 'valvula_b'),
+        );
+        const prologoWaitingOthers = Boolean(
+          isPrologo && st.myRole !== 'capturado' && this.prologoCrossed,
+        );
+        const prologoClosingSec = isPrologo ? (prologoState?.cierre ?? null) : null;
+        const canUseChat = isPrologo
+          ? st.myRole === 'capturado'
+            ? Boolean(prologoState?.corriente ?? true)
+            : this.prologoNearTv && Boolean(prologoState?.corriente)
+          : st.myRole === 'capturado' || hasWalkie || this.mpNearPhonePost;
+
         return {
           roomCode: room.code,
           remainingSec: this.mpRemainingSec,
@@ -8782,7 +9383,7 @@ export class GameEngine {
           hasWalkie,
           hasKey: Boolean(ps?.keyCollected),
           nearPhonePost: this.mpNearPhonePost,
-          canUseChat: st.myRole === 'capturado' || hasWalkie || this.mpNearPhonePost,
+          canUseChat,
           radioPowered: Boolean(ps?.radioPowered),
           lakeDrained: Boolean(ps?.lakeDrained),
           clocksSolved: Boolean(ps?.clocksSolved),
@@ -8800,6 +9401,12 @@ export class GameEngine {
           prologoSkipEligible,
           hasVotedSkipPrologo,
           prologoCapturedHint,
+          prologoValveTurning,
+          prologoValveProgress,
+          prologoValveNeedPartner,
+          prologoInteractIsHold,
+          prologoWaitingOthers,
+          prologoClosingSec,
           capturedIntroBootSec:
             isIntro && this.mpIntroActive ? this.mpIntroCapturedBootSec : null,
           controlRoomActive: this.controlRoomActive,

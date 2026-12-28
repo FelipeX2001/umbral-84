@@ -253,6 +253,9 @@ export class Level1PoolScene {
   private readonly tileWallMat: THREE.MeshStandardMaterial;
   private readonly poolFloorMat: THREE.MeshStandardMaterial;
   private readonly poolFloorMesh: THREE.Mesh;
+  private readonly defaultPoolFloorGeo: THREE.PlaneGeometry;
+  private prologuePoolFloorHoleGeo: THREE.ShapeGeometry | null = null;
+  private prologuePortalHoleActive = false;
   private readonly abyssBoxGroup = new THREE.Group();
   private readonly abyssStainMesh: THREE.Mesh;
   private readonly abyssStainMat: THREE.MeshBasicMaterial;
@@ -269,6 +272,14 @@ export class Level1PoolScene {
     position: new THREE.Vector3(2.1, 2.35, 0.6),
     distance: 18,
     intensity: 0.2,
+    decay: 1.5,
+  };
+  private readonly savedUnderwaterLight = {
+    saved: false,
+    color: new THREE.Color(0x22d3ee),
+    position: new THREE.Vector3(0, -1.4, -2),
+    distance: 16,
+    intensity: 5.5,
     decay: 1.5,
   };
   private readonly houseDoorBaseRotY = new Map<string, number>();
@@ -414,7 +425,8 @@ export class Level1PoolScene {
     this.wallCausticUniforms = enhancePoolCausticsMaterial(this.tileWallMat, 'umbral84_pool_wall_caustics_v1');
     this.floorCausticUniforms = enhancePoolCausticsMaterial(this.poolFloorMat, 'umbral84_pool_floor_caustics_v1');
 
-    this.poolFloorMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 16), this.poolFloorMat);
+    this.defaultPoolFloorGeo = new THREE.PlaneGeometry(10, 16);
+    this.poolFloorMesh = new THREE.Mesh(this.defaultPoolFloorGeo, this.poolFloorMat);
     this.poolFloorMesh.rotation.x = -Math.PI / 2;
     this.poolFloorMesh.position.y = -2.4;
     this.poolFloorMesh.receiveShadow = true;
@@ -835,7 +847,7 @@ export class Level1PoolScene {
     }
   }
 
-  private applyHouseLightingState(): void {
+  public applyHouseLightingState(): void {
     if (this.daylightActive) {
       for (const m of this.houseWarmLightMats) {
         m.emissiveIntensity = 0;
@@ -859,6 +871,21 @@ export class Level1PoolScene {
         m.emissive.copy(this._colorWindowNightEmissive);
         m.emissiveIntensity = 0.45;
       }
+    }
+  }
+
+  /**
+   * Softly illuminates ONLY the original casa_piscina interior materials (luz_sala, luz_cocina,
+   * luz_cuartos, luz_tele) during the multiplayer prologue without triggering bloom (< 1.15)
+   * and without ever touching the title-cover cloned material sets.
+   */
+  public setPrologueHouseLights(powered: boolean, multiplier = 1): void {
+    const f = powered ? THREE.MathUtils.clamp(multiplier, 0, 1) : 0;
+    for (const m of this.houseWarmLightMats) {
+      m.emissiveIntensity = 0.62 * f;
+    }
+    for (const m of this.houseTvLightMats) {
+      m.emissiveIntensity = 0.48 * f;
     }
   }
 
@@ -1765,6 +1792,12 @@ export class Level1PoolScene {
     this.waterUniforms.uEmergencyIntensity.value = 0;
   }
 
+  public setPrologueEmergencyIntensity(intensity: number): void {
+    if (!this.savedEmergencyLight.saved) return;
+    this.emergencyLight.intensity = Math.max(0, intensity);
+    this.waterUniforms.uEmergencyIntensity.value = 0;
+  }
+
   public restoreEmergencyLight(): void {
     if (!this.savedEmergencyLight.saved) return;
     this.emergencyLight.color.copy(this.savedEmergencyLight.color);
@@ -1774,6 +1807,106 @@ export class Level1PoolScene {
     this.emergencyLight.decay = this.savedEmergencyLight.decay;
     this.waterUniforms.uEmergencyIntensity.value = this.emergencyLight.intensity;
     this.savedEmergencyLight.saved = false;
+  }
+
+  /**
+   * Reuses the existing underWaterLight as the prologue portal glow at (0, -1.9, 0.45)
+   * without adding any new lights to the scene.
+   */
+  public configurePortalLightForPrologue(intensity: number): void {
+    if (!this.savedUnderwaterLight.saved) {
+      this.savedUnderwaterLight.color.copy(this.underWaterLight.color);
+      this.savedUnderwaterLight.position.copy(this.underWaterLight.position);
+      this.savedUnderwaterLight.distance = this.underWaterLight.distance;
+      this.savedUnderwaterLight.intensity = this.underWaterLight.intensity;
+      this.savedUnderwaterLight.decay = this.underWaterLight.decay;
+      this.savedUnderwaterLight.saved = true;
+    }
+    this.underWaterLight.color.setHex(0x38bdf8);
+    this.underWaterLight.position.set(0, -1.9, 0.45);
+    this.underWaterLight.distance = 7;
+    this.underWaterLight.decay = 1.5;
+    this.underWaterLight.intensity = THREE.MathUtils.clamp(intensity, 0, 6);
+  }
+
+  public restoreUnderwaterLight(): void {
+    if (!this.savedUnderwaterLight.saved) return;
+    this.underWaterLight.color.copy(this.savedUnderwaterLight.color);
+    this.underWaterLight.position.copy(this.savedUnderwaterLight.position);
+    this.underWaterLight.distance = this.savedUnderwaterLight.distance;
+    this.underWaterLight.intensity = this.savedUnderwaterLight.intensity;
+    this.underWaterLight.decay = this.savedUnderwaterLight.decay;
+    this.savedUnderwaterLight.saved = false;
+  }
+
+  private getOrCreateProloguePortalFloorGeo(): THREE.ShapeGeometry {
+    if (this.prologuePoolFloorHoleGeo) {
+      return this.prologuePoolFloorHoleGeo;
+    }
+    // Outer pool floor rectangle 10 x 16 (x: -5..5, yForma: -8..8 -> world z = -yForma)
+    const shape = new THREE.Shape();
+    shape.moveTo(-5, -8);
+    shape.lineTo(5, -8);
+    shape.lineTo(5, 8);
+    shape.lineTo(-5, 8);
+    shape.closePath();
+
+    // 30-point organic portal opening centered at world (0, -2.4, 0.45) -> shape (x, -z)
+    const hole = new THREE.Path();
+    const segments = 30;
+    for (let i = 0; i < segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
+      const r =
+        1.42 +
+        0.16 * Math.sin(3 * a + 0.6) +
+        0.11 * Math.sin(7 * a + 2) +
+        0.05 * Math.sin(13 * a);
+      const x = r * Math.cos(a);
+      const z = 0.45 + r * Math.sin(a);
+      const yForma = -z;
+      if (i === 0) {
+        hole.moveTo(x, yForma);
+      } else {
+        hole.lineTo(x, yForma);
+      }
+    }
+    hole.closePath();
+    shape.holes.push(hole);
+
+    const geo = new THREE.ShapeGeometry(shape);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const yForma = pos.getY(i);
+      uv.setXY(i, (x + 5) / 10, (yForma + 8) / 16);
+    }
+    uv.needsUpdate = true;
+    geo.computeVertexNormals();
+    this.prologuePoolFloorHoleGeo = geo;
+    return geo;
+  }
+
+  /**
+   * Swaps poolFloorMesh between its original PlaneGeometry and a cached ShapeGeometry with
+   * the 30-point portal hole. Keeps abyssBoxGroup visible underneath while active so no sky leaks.
+   */
+  public setProloguePortalFloorHole(enabled: boolean): void {
+    if (enabled === this.prologuePortalHoleActive) return;
+    this.prologuePortalHoleActive = enabled;
+    if (enabled) {
+      this.poolFloorMesh.geometry = this.getOrCreateProloguePortalFloorGeo();
+      this.poolFloorMesh.visible = true;
+      this.abyssBoxGroup.visible = true;
+    } else {
+      this.poolFloorMesh.geometry = this.defaultPoolFloorGeo;
+      this.abyssBoxGroup.visible = !this.poolFloorMesh.visible;
+    }
+  }
+
+  public setWaterLevel(y: number, visible = true): void {
+    this.waterMesh.position.y = y;
+    this.waterMesh.visible = visible;
   }
 
   /**
@@ -1952,8 +2085,12 @@ export class Level1PoolScene {
     // Restore prologue mutations if any remained active
     this.setOldShackMeshesVisible(true);
     this.restoreEmergencyLight();
+    this.restoreUnderwaterLight();
+    this.setProloguePortalFloorHole(false);
+    this.setWaterLevel(this.waterSurfaceY, true);
     this.setHouseDoorsOpenForPrologue(false);
     this.setWaterStill(false);
+    this.applyHouseLightingState();
 
     // Restore pool lights, underwater light position/intensity, and red emergency lamp
     this.setAllLamps(7.5, 2.6);

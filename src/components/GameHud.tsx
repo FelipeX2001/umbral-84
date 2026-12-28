@@ -20,6 +20,7 @@ import {
   Radio,
   RotateCcw,
   Send,
+  Tv,
   Users,
   Volume2,
   VolumeX,
@@ -84,6 +85,8 @@ interface GameHudProps {
   onSkipIntro: () => void;
   onAllyDistract: () => void;
   onInteract: () => void;
+  onInteractHoldChange?: (held: boolean) => void;
+  onChatFocusChange?: (focused: boolean) => void;
   chatMessages?: ChatMessage[];
   myPlayerId?: string | null;
   isMultiplayerHost?: boolean;
@@ -103,6 +106,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSkipIntro,
   onAllyDistract,
   onInteract,
+  onInteractHoldChange,
+  onChatFocusChange,
   chatMessages = [],
   myPlayerId = null,
   isMultiplayerHost = false,
@@ -117,9 +122,24 @@ export const GameHud: React.FC<GameHudProps> = ({
   const [chatDraft, setChatDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const holdInteractPointerIdRef = useRef<number | null>(null);
 
   const canUseChat = Boolean(hud.multiplayer?.canUseChat);
   const matchVictory = Boolean(hud.multiplayer?.matchVictory || victory);
+  const isPrologoHoldInteract = Boolean(hud.multiplayer?.prologoInteractIsHold);
+
+  useEffect(() => {
+    if (!canUseChat || !chatExpanded) {
+      onChatFocusChange?.(false);
+    }
+  }, [canUseChat, chatExpanded, onChatFocusChange]);
+
+  useEffect(() => {
+    if (!isPrologoHoldInteract && holdInteractPointerIdRef.current !== null) {
+      holdInteractPointerIdRef.current = null;
+      onInteractHoldChange?.(false);
+    }
+  }, [isPrologoHoldInteract, onInteractHoldChange]);
 
   useEffect(() => {
     if (chatExpanded && canUseChat) {
@@ -429,6 +449,15 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </header>
 
+        {/* Portal Closing Countdown Banner inside Control Room during Prologue */}
+        {isCapturadoPrologo &&
+          hud.multiplayer.prologoClosingSec !== null &&
+          hud.multiplayer.prologoClosingSec !== undefined && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 rounded-lg bg-sky-950/92 border border-sky-400/75 text-sky-100 text-xs sm:text-sm font-semibold font-mono-tabular shadow-xl whitespace-nowrap">
+              El portal se cierra en {hud.multiplayer.prologoClosingSec} s
+            </div>
+          )}
+
         {/* Contextual Interact Button (Desktop, walking only) */}
         {!showTouchControls && !activeStation && hud.interactPrompt && (
           <button
@@ -554,9 +583,73 @@ export const GameHud: React.FC<GameHudProps> = ({
   const batteryPct = Math.max(0, Math.min(100, (hud.battery / hud.maxBattery) * 100));
   const distractReady = hud.allyDistractCooldown <= 0.1;
   const isPrologo = Boolean(hud.multiplayer?.isPrologo);
+  const prologoWaitingOthers = Boolean(hud.multiplayer?.prologoWaitingOthers);
+  const prologoClosingSec = hud.multiplayer?.prologoClosingSec ?? null;
+  const prologoValveTurning = hud.multiplayer?.prologoValveTurning ?? null;
+  const prologoValveProgress = hud.multiplayer?.prologoValveProgress ?? 0;
+  const prologoValveNeedPartner = Boolean(hud.multiplayer?.prologoValveNeedPartner);
 
   return (
     <div className="fixed inset-0 pointer-events-none z-20">
+      {/* Prologue Portal Closing Countdown Banner */}
+      {isPrologo && prologoClosingSec !== null && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-lg bg-sky-950/92 border border-sky-400/80 text-sky-100 text-xs sm:text-sm font-semibold font-mono-tabular shadow-xl whitespace-nowrap">
+          El portal se cierra en {prologoClosingSec} s
+        </div>
+      )}
+
+      {/* Prologue Waiting For Others Overlay (shown over black fade after crossing) */}
+      {isPrologo && prologoWaitingOthers && (
+        <div className="fixed inset-0 pointer-events-none z-20 flex flex-col items-center justify-center px-6 text-center">
+          <p className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-slate-100 drop-shadow">
+            Esperando a los demás
+          </p>
+        </div>
+      )}
+
+      {/* Prologue Valve Turning Circular Progress Ring */}
+      {isPrologo && !prologoWaitingOthers && prologoValveTurning && (
+        <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col items-center gap-2.5">
+          <div className="relative w-24 h-24 flex items-center justify-center rounded-full bg-[#050b16]/85 border border-sky-400/40 shadow-2xl">
+            <svg viewBox="0 0 88 88" className="w-20 h-20 -rotate-90" aria-hidden="true">
+              <circle
+                cx="44"
+                cy="44"
+                r="36"
+                fill="none"
+                stroke="rgba(148,163,184,0.22)"
+                strokeWidth="7"
+              />
+              <circle
+                cx="44"
+                cy="44"
+                r="36"
+                fill="none"
+                stroke={prologoValveNeedPartner ? '#fbbf24' : '#38bdf8'}
+                strokeWidth="7"
+                strokeLinecap="round"
+                strokeDasharray={2 * Math.PI * 36}
+                strokeDashoffset={
+                  2 * Math.PI * 36 * (1 - Math.max(0, Math.min(1, prologoValveProgress)))
+                }
+              />
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <span className="font-mono-tabular text-base font-bold text-slate-50 leading-none">
+                {Math.round(Math.max(0, Math.min(1, prologoValveProgress)) * 100)}%
+              </span>
+              <span className="text-[10px] uppercase tracking-wider text-sky-300 mt-0.5">
+                Válvula {prologoValveTurning.toUpperCase()}
+              </span>
+            </div>
+          </div>
+          {prologoValveNeedPartner && (
+            <div className="px-3.5 py-1.5 rounded-lg bg-amber-950/92 border border-amber-400/75 text-amber-100 text-xs font-semibold shadow-lg whitespace-nowrap">
+              Falta alguien en la otra válvula
+            </div>
+          )}
+        </div>
+      )}
       {/* Wardrobe Slats ("rendijas") Framing Overlay when peeking out from inside a wardrobe */}
       {hud.hidingMode === 'wardrobe' && (
         <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden" aria-hidden="true">
@@ -935,8 +1028,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Rescuer Short Text Chat (ONLY visible & usable when holding walkie or < 3 m of a telefono_poste) */}
-      {hud.multiplayer && canUseChat && !matchVictory && (
+      {/* Rescuer Short Text Chat (walkie, forest phone, or living-room TV in prologue) */}
+      {hud.multiplayer && canUseChat && !matchVictory && !prologoWaitingOthers && (
         <div
           data-ui-control="true"
           className={`pointer-events-auto fixed left-3 sm:left-5 z-20 ${
@@ -954,13 +1047,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className="px-3 py-2 rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-lg transition-colors"
             >
-              {hud.multiplayer.hasWalkie ? (
+              {isPrologo ? (
+                <Tv className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : hud.multiplayer.hasWalkie ? (
                 <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
                 <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               )}
               <span>
-                {hud.multiplayer.hasWalkie ? 'Chat (Walkie)' : 'Chat (Teléfono)'}
+                {isPrologo
+                  ? 'Chat (Tele)'
+                  : hud.multiplayer.hasWalkie
+                    ? 'Chat (Walkie)'
+                    : 'Chat (Teléfono)'}
               </span>
               {chatMessages.length > 0 && (
                 <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100">
@@ -972,18 +1071,27 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="rounded-lg bg-[#040d0a]/92 border border-emerald-500/50 shadow-xl overflow-hidden flex flex-col">
               <div className="px-3 py-2 bg-[#061811] border-b border-emerald-500/30 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200 truncate">
-                  {hud.multiplayer.hasWalkie ? (
+                  {isPrologo ? (
+                    <Tv className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : hud.multiplayer.hasWalkie ? (
                     <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   ) : (
                     <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   )}
                   <span className="truncate">
-                    {hud.multiplayer.hasWalkie ? 'Canal Walkie' : 'Teléfono del bosque'}
+                    {isPrologo
+                      ? 'Chat (Tele)'
+                      : hud.multiplayer.hasWalkie
+                        ? 'Canal Walkie'
+                        : 'Teléfono del bosque'}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setChatExpanded(false)}
+                  onClick={() => {
+                    onChatFocusChange?.(false);
+                    setChatExpanded(false);
+                  }}
                   className="text-[11px] text-emerald-400/80 hover:text-emerald-200 flex items-center gap-0.5 shrink-0"
                   aria-label="Minimizar chat"
                 >
@@ -1038,6 +1146,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     if (typeof document !== 'undefined' && document.pointerLockElement) {
                       document.exitPointerLock?.();
                     }
+                    onChatFocusChange?.(true);
+                  }}
+                  onBlur={() => {
+                    onChatFocusChange?.(false);
                   }}
                   onKeyDown={(e) => {
                     e.stopPropagation();
@@ -1084,15 +1196,66 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Single Large Contextual Action Button (Desktop: R key or click) */}
-      {!showTouchControls && hud.interactPrompt && (
+      {/* Single Large Contextual Action Button (Desktop: R key or click / hold for valves) */}
+      {!showTouchControls && !prologoWaitingOthers && hud.interactPrompt && (
         <button
           type="button"
           data-ui-control="true"
-          onClick={onInteract}
-          className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-36 z-20 min-h-12 px-5 py-2.5 rounded-xl bg-[#071122]/94 hover:bg-[#0c1c36] border-2 border-sky-400/80 text-slate-50 text-sm font-semibold flex items-center gap-3 shadow-xl transition-colors"
+          onClick={isPrologoHoldInteract ? undefined : onInteract}
+          onPointerDown={
+            isPrologoHoldInteract
+              ? (e) => {
+                  e.stopPropagation();
+                  if (holdInteractPointerIdRef.current !== null) return;
+                  holdInteractPointerIdRef.current = e.pointerId;
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  onInteractHoldChange?.(true);
+                }
+              : undefined
+          }
+          onPointerUp={
+            isPrologoHoldInteract
+              ? (e) => {
+                  e.stopPropagation();
+                  if (e.pointerId !== holdInteractPointerIdRef.current) return;
+                  holdInteractPointerIdRef.current = null;
+                  onInteractHoldChange?.(false);
+                }
+              : undefined
+          }
+          onPointerCancel={
+            isPrologoHoldInteract
+              ? (e) => {
+                  e.stopPropagation();
+                  if (e.pointerId !== holdInteractPointerIdRef.current) return;
+                  holdInteractPointerIdRef.current = null;
+                  onInteractHoldChange?.(false);
+                }
+              : undefined
+          }
+          onLostPointerCapture={
+            isPrologoHoldInteract
+              ? (e) => {
+                  e.stopPropagation();
+                  if (e.pointerId !== holdInteractPointerIdRef.current) return;
+                  holdInteractPointerIdRef.current = null;
+                  onInteractHoldChange?.(false);
+                }
+              : undefined
+          }
+          className={`pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-36 z-20 min-h-12 px-5 py-2.5 rounded-xl border-2 text-sm font-semibold flex items-center gap-3 shadow-xl transition-colors select-none ${
+            prologoValveTurning
+              ? 'bg-sky-600/95 border-sky-200 text-slate-950'
+              : 'bg-[#071122]/94 hover:bg-[#0c1c36] border-sky-400/80 text-slate-50'
+          }`}
         >
-          <kbd className="min-w-7 h-7 px-2 rounded-md bg-sky-500/20 border border-sky-300/80 text-sky-200 font-bold text-xs flex items-center justify-center">
+          <kbd
+            className={`min-w-7 h-7 px-2 rounded-md border font-bold text-xs flex items-center justify-center ${
+              prologoValveTurning
+                ? 'bg-slate-950/20 border-slate-900/50 text-slate-950'
+                : 'bg-sky-500/20 border-sky-300/80 text-sky-200'
+            }`}
+          >
             R
           </kbd>
           <span className="whitespace-nowrap tracking-wide">{hud.interactPrompt}</span>
@@ -1122,7 +1285,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* Collapsible Bottom Control Dock (Desktop / non-touch mode) */}
-      {!showTouchControls && (
+      {!showTouchControls && !prologoWaitingOthers && (
         <div
           data-ui-control="true"
           className="pointer-events-auto fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(860px,94vw)]"

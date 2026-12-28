@@ -55,10 +55,10 @@ const _gameplayBeamDir = new THREE.Vector3();
 
 // Edge positions around the concrete pool border for up to 4 surviving companions (2-5 total cats)
 const EDGE_SPOTS: { x: number; z: number; faceYaw: number }[] = [
-  { x: 5.35, z: 0.75, faceYaw: -Math.PI * 0.5 }, // East edge (diver / ally)
-  { x: -5.35, z: 0.55, faceYaw: Math.PI * 0.5 }, // West edge (floatie rider)
-  { x: 3.1, z: 8.35, faceYaw: Math.PI }, // South-east edge (4th cat)
-  { x: -2.9, z: 8.35, faceYaw: Math.PI }, // South-west edge (5th cat)
+  { x: 6.2, z: 0.75, faceYaw: -Math.PI * 0.5 }, // East edge (diver / ally)
+  { x: -6.2, z: 1.6, faceYaw: Math.PI * 0.5 }, // West edge (floatie rider)
+  { x: 3.1, z: 9.2, faceYaw: Math.PI }, // South-east edge (4th cat)
+  { x: -2.9, z: 9.2, faceYaw: Math.PI }, // South-west edge (5th cat)
 ];
 
 function aimSharedFlashlight(
@@ -764,32 +764,56 @@ export function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
         const { captured, companions } = getCast(ctx);
         const startDemonY = waterY - ctx.level1.demonMaxLocalY - 0.24;
 
-        // Companions flee urgently to the pool edges and climb onto the concrete border
+        // Companions flee to the pool wall, leap onto the concrete edge, and turn back to watch
         for (let i = 0; i < companions.length; i++) {
           const comp = companions[i];
           const start = getCompanionStartPos(i);
           const edge = EDGE_SPOTS[i % EDGE_SPOTS.length];
-          const fleeU = easeOutCubic(Math.min(1, t / 3.4));
-          const climbU = smoothstep(2.65, 4.1, t);
-
-          const cx = THREE.MathUtils.lerp(start.x, edge.x, fleeU);
-          const cz = THREE.MathUtils.lerp(start.z, edge.z, fleeU);
-          const cy = THREE.MathUtils.lerp(waterY - 0.14, 0, climbU);
-          const swimYaw = Math.atan2(edge.x - start.x, edge.z - start.z);
+          const dx = edge.x - start.x;
+          const dz = edge.z - start.z;
+          const dist = Math.hypot(dx, dz) || 1;
+          const dirX = dx / dist;
+          const dirZ = dz / dist;
+          const swimYaw = Math.atan2(dirX, dirZ);
           const lookBackYaw = Math.atan2(0 - edge.x, 0.45 - edge.z);
 
+          const kx = Math.abs(dirX) > 1e-4 ? ((dirX > 0 ? 5 : -5) - start.x) / dirX : Infinity;
+          const kz = Math.abs(dirZ) > 1e-4 ? ((dirZ > 0 ? 8 : -8) - start.z) / dirZ : Infinity;
+          const k = Math.max(0, Math.min(kx, kz) - comp.rig.height - 0.35);
+          const paredX = start.x + dirX * k;
+          const paredZ = start.z + dirZ * k;
+
           comp.container.rotation.order = 'YXZ';
-          if (climbU < 0.85) {
-            comp.container.position.set(cx, cy, cz);
+          if (t < 2.0) {
+            const swimU = easeOutCubic(Math.max(0, t) / 2.0);
+            comp.container.position.set(
+              THREE.MathUtils.lerp(start.x, paredX, swimU),
+              waterY - 0.14,
+              THREE.MathUtils.lerp(start.z, paredZ, swimU),
+            );
+            comp.container.rotation.set(Math.PI * 0.44, swimYaw, 0);
+            animateHorizontalSwim(comp.rig, globalTime + i, 8.2);
+          } else if (t < 2.95) {
+            const u = (t - 2.0) / 0.95;
+            comp.container.position.set(
+              THREE.MathUtils.lerp(paredX, edge.x, u),
+              THREE.MathUtils.lerp(waterY - 0.14, 0, u) + Math.sin(Math.PI * u) * 1.15,
+              THREE.MathUtils.lerp(paredZ, edge.z, u),
+            );
             comp.container.rotation.set(
-              THREE.MathUtils.lerp(Math.PI * 0.44, 0, climbU),
-              THREE.MathUtils.lerp(swimYaw, lookBackYaw, climbU),
+              THREE.MathUtils.lerp(Math.PI * 0.44, 0, smoothstep(0, 0.35, u)),
+              swimYaw,
               0,
             );
-            animateHorizontalSwim(comp.rig, globalTime + i, 8.2);
+            animateJumpPose(comp.rig, u);
           } else {
+            const turnU = smoothstep(0, 0.35, t - 2.95);
+            const yawDiff = Math.atan2(
+              Math.sin(lookBackYaw - swimYaw),
+              Math.cos(lookBackYaw - swimYaw),
+            );
             comp.container.position.set(edge.x, 0, edge.z);
-            comp.container.rotation.set(0, lookBackYaw, 0);
+            comp.container.rotation.set(0, swimYaw + yawDiff * turnU, 0);
             animateCatRig(comp.rig, {
               dt,
               elapsed: globalTime,

@@ -475,6 +475,8 @@ export default function App() {
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
           onInteract={() => engineRef.current?.triggerInteract()}
+          onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
+          onChatFocusChange={(focused) => engineRef.current?.notifyChatFocus(focused)}
           chatMessages={mpState.chatMessages}
           myPlayerId={mpState.playerId}
           isMultiplayerHost={isMultiplayerHost}
@@ -486,11 +488,12 @@ export default function App() {
         />
       )}
 
-      {/* Mobile-first Touch Controls (minimal mode inside 3D control room; hidden when console overlay or lock panel is open) */}
+      {/* Mobile-first Touch Controls (minimal mode inside 3D control room; hidden when console overlay, lock panel, or waiting screen is open) */}
       {loadState.status === 'ready' &&
         hud.screen === 'playing' &&
         showTouchControls &&
         !hud.tornMapPanel &&
+        !hud.multiplayer?.prologoWaitingOthers &&
         (!isCapturedRole ||
           (Boolean(hud.multiplayer?.controlRoomActive) &&
             !hud.multiplayer?.controlRoomConsoleOpen)) && (
@@ -507,6 +510,7 @@ export default function App() {
             onBatAttack={() => engineRef.current?.triggerBatAttack()}
             onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
             onInteract={() => engineRef.current?.triggerInteract()}
+            onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
             onMeow={() => engineRef.current?.triggerMeow()}
             onToggleMap={() => engineRef.current?.triggerToggleMap()}
           />

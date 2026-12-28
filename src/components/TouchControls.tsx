@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { DoorOpen, Eye, Flashlight, Footprints, Map as MapIcon, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
 
@@ -44,6 +44,7 @@ interface TouchControlsProps {
   onBatAttack: () => void;
   onAllyDistract: () => void;
   onInteract: () => void;
+  onInteractHoldChange?: (held: boolean) => void;
   onMeow?: () => void;
   onToggleMap?: () => void;
 }
@@ -61,6 +62,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onBatAttack,
   onAllyDistract,
   onInteract,
+  onInteractHoldChange,
   onMeow,
   onToggleMap,
 }) => {
@@ -69,12 +71,32 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const lookPointerId = useRef<number | null>(null);
   const focusPointerId = useRef<number | null>(null);
   const sprintPointerId = useRef<number | null>(null);
+  const interactHoldPointerId = useRef<number | null>(null);
   const stickSprintRef = useRef(false);
   const buttonSprintRef = useRef(false);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [stickEdgeSprint, setStickEdgeSprint] = useState(false);
   const [buttonSprintActive, setButtonSprintActive] = useState(false);
+
+  const isPrologoHoldInteract = Boolean(hud.multiplayer?.prologoInteractIsHold);
+  const isTurningValve = Boolean(hud.multiplayer?.prologoValveTurning);
+
+  useEffect(() => {
+    if (!isPrologoHoldInteract && interactHoldPointerId.current !== null) {
+      interactHoldPointerId.current = null;
+      onInteractHoldChange?.(false);
+    }
+  }, [isPrologoHoldInteract, onInteractHoldChange]);
+
+  useEffect(() => {
+    return () => {
+      if (interactHoldPointerId.current !== null) {
+        interactHoldPointerId.current = null;
+        onInteractHoldChange?.(false);
+      }
+    };
+  }, [onInteractHoldChange]);
 
   const maxRadius = 38;
   const edgeSprintThreshold = maxRadius * 0.88;
@@ -244,12 +266,46 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             type="button"
             onPointerDown={(e) => {
               e.stopPropagation();
-              onInteract();
+              if (isPrologoHoldInteract) {
+                if (interactHoldPointerId.current !== null) return;
+                interactHoldPointerId.current = e.pointerId;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                onInteractHoldChange?.(true);
+              } else {
+                onInteract();
+              }
             }}
-            className="min-h-14 px-5 rounded-xl bg-sky-950/95 border-2 border-sky-400/85 text-sky-50 text-sm font-bold flex items-center gap-2.5 active:bg-sky-700/90 whitespace-nowrap shrink-0 shadow-xl"
+            onPointerUp={(e) => {
+              if (!isPrologoHoldInteract) return;
+              e.stopPropagation();
+              if (e.pointerId !== interactHoldPointerId.current) return;
+              interactHoldPointerId.current = null;
+              onInteractHoldChange?.(false);
+            }}
+            onPointerCancel={(e) => {
+              if (!isPrologoHoldInteract) return;
+              e.stopPropagation();
+              if (e.pointerId !== interactHoldPointerId.current) return;
+              interactHoldPointerId.current = null;
+              onInteractHoldChange?.(false);
+            }}
+            onLostPointerCapture={(e) => {
+              if (!isPrologoHoldInteract) return;
+              e.stopPropagation();
+              if (e.pointerId !== interactHoldPointerId.current) return;
+              interactHoldPointerId.current = null;
+              onInteractHoldChange?.(false);
+            }}
+            className={`min-h-14 px-5 rounded-xl border-2 text-sm font-bold flex items-center gap-2.5 whitespace-nowrap shrink-0 shadow-xl select-none transition-colors ${
+              isTurningValve
+                ? 'bg-sky-500 border-sky-200 text-slate-950'
+                : 'bg-sky-950/95 border-sky-400/85 text-sky-50 active:bg-sky-700/90'
+            }`}
             aria-label={hud.interactPrompt}
           >
-            <DoorOpen className="w-5 h-5 text-sky-300 shrink-0" />
+            <DoorOpen
+              className={`w-5 h-5 shrink-0 ${isTurningValve ? 'text-slate-950' : 'text-sky-300'}`}
+            />
             <span>{hud.interactPrompt}</span>
           </button>
         )}

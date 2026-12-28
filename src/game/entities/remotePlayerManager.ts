@@ -247,6 +247,14 @@ export class RemotePlayerManager {
     }
   }
 
+  public removeActorsByIds(ids: Iterable<string>): void {
+    for (const pid of ids) {
+      if (this.actors.has(pid)) {
+        this.removeActor(pid);
+      }
+    }
+  }
+
   private createActor(
     id: string,
     snap: RemotePlayerSnapshot,

@@ -60,6 +60,20 @@ export class RetroSynthAudio {
   private radioMusicState: 'off' | 'happy' | 'distorted' = 'off';
   private radioDistortElapsed = 0;
 
+  // Continuous prologue spatial beds (pre-allocated once on unlock, zero per-frame allocation)
+  private prologueTvSource: AudioBufferSourceNode | null = null;
+  private prologueTvGain: GainNode | null = null;
+  private prologueTvPanner: PannerNode | null = null;
+
+  private prologueDrainSource: AudioBufferSourceNode | null = null;
+  private prologueDrainOsc: OscillatorNode | null = null;
+  private prologueDrainGain: GainNode | null = null;
+
+  private prologuePortalOsc1: OscillatorNode | null = null;
+  private prologuePortalOsc2: OscillatorNode | null = null;
+  private prologuePortalGain: GainNode | null = null;
+  private prologuePortalPanner: PannerNode | null = null;
+
   // Shared 2s white noise buffer (zero per-event buffer allocation)
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -307,6 +321,50 @@ export class RetroSynthAudio {
     this.setCicadasActive(false, true);
     this.radioMusicState = 'off';
     this.radioDistortElapsed = 0;
+  }
+
+  public updatePrologueTvStatic(active: boolean, pos: AudioPos, gainScale = 1): void {
+    if (!this.ctx || !this.prologueTvGain || !this.prologueTvPanner) return;
+    const now = this.ctx.currentTime;
+    if (this.prologueTvPanner.positionX) {
+      this.prologueTvPanner.positionX.setValueAtTime(pos.x, now);
+      this.prologueTvPanner.positionY.setValueAtTime(pos.y, now);
+      this.prologueTvPanner.positionZ.setValueAtTime(pos.z, now);
+    } else {
+      this.prologueTvPanner.setPosition(pos.x, pos.y, pos.z);
+    }
+    const target = active && !this.muted ? Math.max(0.0001, 0.11 * THREE.MathUtils.clamp(gainScale, 0, 1)) : 0.0001;
+    this.prologueTvGain.gain.setTargetAtTime(target, now, active ? 0.06 : 0.04);
+  }
+
+  public setPrologueDrainActive(active: boolean, progress = 0): void {
+    if (!this.ctx || !this.prologueDrainGain) return;
+    const now = this.ctx.currentTime;
+    const edgeEnv = active ? Math.sin(Math.min(1, Math.max(0.08, progress)) * Math.PI * 0.85 + 0.25) : 0;
+    const target = active && !this.muted ? Math.max(0.0001, 0.19 * Math.max(0.55, edgeEnv)) : 0.0001;
+    this.prologueDrainGain.gain.setTargetAtTime(target, now, active ? 0.18 : 0.22);
+  }
+
+  public updateProloguePortalHum(active: boolean, pos: AudioPos): void {
+    if (!this.ctx || !this.prologuePortalGain || !this.prologuePortalPanner) return;
+    const now = this.ctx.currentTime;
+    if (this.prologuePortalPanner.positionX) {
+      this.prologuePortalPanner.positionX.setValueAtTime(pos.x, now);
+      this.prologuePortalPanner.positionY.setValueAtTime(pos.y, now);
+      this.prologuePortalPanner.positionZ.setValueAtTime(pos.z, now);
+    } else {
+      this.prologuePortalPanner.setPosition(pos.x, pos.y, pos.z);
+    }
+    const target = active && !this.muted ? 0.28 : 0.0001;
+    this.prologuePortalGain.gain.setTargetAtTime(target, now, active ? 0.15 : 0.12);
+  }
+
+  public stopPrologueAudio(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.prologueTvGain?.gain.setTargetAtTime(0.0001, now, 0.03);
+    this.prologueDrainGain?.gain.setTargetAtTime(0.0001, now, 0.04);
+    this.prologuePortalGain?.gain.setTargetAtTime(0.0001, now, 0.04);
   }
 
   /**
@@ -598,6 +656,8 @@ export class RetroSynthAudio {
       cicadaBand.Q.value = 4.2;
 
       const cicadaAmGain = this.ctx.createGain();
+      // Also pre-allocate spatial prologue beds routed through sfxGain
+      this.startPrologueBeds();
       cicadaAmGain.gain.value = 0.55;
 
       this.cicadaLfo = this.ctx.createOscillator();
@@ -2485,6 +2545,259 @@ export class RetroSynthAudio {
     osc.stop(now + dur + 0.03);
   }
 
+  private startPrologueBeds(): void {
+    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
+
+    // 1. Spatial living-room TV static bed (audible near house, silenced on power cut)
+    this.prologueTvSource = this.ctx.createBufferSource();
+    this.prologueTvSource.buffer = this.noiseBuffer;
+    this.prologueTvSource.loop = true;
+
+    const tvBp = this.ctx.createBiquadFilter();
+    tvBp.type = 'bandpass';
+    tvBp.frequency.value = 2750;
+    tvBp.Q.value = 1.15;
+
+    this.prologueTvGain = this.ctx.createGain();
+    this.prologueTvGain.gain.value = 0.0001;
+
+    this.prologueTvPanner = this.ctx.createPanner();
+    this.prologueTvPanner.panningModel = 'HRTF';
+    this.prologueTvPanner.distanceModel = 'inverse';
+    this.prologueTvPanner.refDistance = 2.4;
+    this.prologueTvPanner.maxDistance = 18;
+    this.prologueTvPanner.rolloffFactor = 1.35;
+
+    this.prologueTvSource.connect(tvBp);
+    tvBp.connect(this.prologueTvGain);
+    this.prologueTvGain.connect(this.prologueTvPanner);
+    this.prologueTvPanner.connect(this.sfxGain);
+    this.prologueTvSource.start();
+
+    // 2. Deep low-frequency pipe draining rumble bed
+    this.prologueDrainSource = this.ctx.createBufferSource();
+    this.prologueDrainSource.buffer = this.noiseBuffer;
+    this.prologueDrainSource.loop = true;
+
+    const drainNoiseLp = this.ctx.createBiquadFilter();
+    drainNoiseLp.type = 'lowpass';
+    drainNoiseLp.frequency.value = 145;
+    drainNoiseLp.Q.value = 2.8;
+
+    this.prologueDrainOsc = this.ctx.createOscillator();
+    this.prologueDrainOsc.type = 'sawtooth';
+    this.prologueDrainOsc.frequency.value = 48;
+
+    const drainOscLp = this.ctx.createBiquadFilter();
+    drainOscLp.type = 'lowpass';
+    drainOscLp.frequency.value = 105;
+
+    const drainOscMix = this.ctx.createGain();
+    drainOscMix.gain.value = 0.32;
+
+    this.prologueDrainGain = this.ctx.createGain();
+    this.prologueDrainGain.gain.value = 0.0001;
+
+    this.prologueDrainSource.connect(drainNoiseLp);
+    drainNoiseLp.connect(this.prologueDrainGain);
+    this.prologueDrainOsc.connect(drainOscLp);
+    drainOscLp.connect(drainOscMix);
+    drainOscMix.connect(this.prologueDrainGain);
+    this.prologueDrainGain.connect(this.sfxGain);
+    this.prologueDrainSource.start();
+    this.prologueDrainOsc.start();
+
+    // 3. Spatial deep portal hum emanating from PORTAL_FONDO
+    this.prologuePortalOsc1 = this.ctx.createOscillator();
+    this.prologuePortalOsc1.type = 'sine';
+    this.prologuePortalOsc1.frequency.value = 56;
+
+    this.prologuePortalOsc2 = this.ctx.createOscillator();
+    this.prologuePortalOsc2.type = 'triangle';
+    this.prologuePortalOsc2.frequency.value = 84.5;
+
+    const portalLp = this.ctx.createBiquadFilter();
+    portalLp.type = 'lowpass';
+    portalLp.frequency.value = 195;
+    portalLp.Q.value = 2.2;
+
+    this.prologuePortalGain = this.ctx.createGain();
+    this.prologuePortalGain.gain.value = 0.0001;
+
+    this.prologuePortalPanner = this.ctx.createPanner();
+    this.prologuePortalPanner.panningModel = 'HRTF';
+    this.prologuePortalPanner.distanceModel = 'inverse';
+    this.prologuePortalPanner.refDistance = 2.2;
+    this.prologuePortalPanner.maxDistance = 22;
+    this.prologuePortalPanner.rolloffFactor = 1.25;
+
+    this.prologuePortalOsc1.connect(portalLp);
+    this.prologuePortalOsc2.connect(portalLp);
+    portalLp.connect(this.prologuePortalGain);
+    this.prologuePortalGain.connect(this.prologuePortalPanner);
+    this.prologuePortalPanner.connect(this.sfxGain);
+    this.prologuePortalOsc1.start();
+    this.prologuePortalOsc2.start();
+  }
+
+  /**
+   * Sharp electrical breaker cut thump + brief power-down drop for the prologue kitchen panel.
+   */
+  public playProloguePowerCut(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+
+    // Heavy mechanical breaker clunk
+    const thump = this.ctx.createOscillator();
+    const tGain = this.ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(140, now);
+    thump.frequency.exponentialRampToValueAtTime(34, now + 0.18);
+    tGain.gain.setValueAtTime(0.001, now);
+    tGain.gain.linearRampToValueAtTime(0.36, now + 0.006);
+    tGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+    thump.connect(tGain);
+    tGain.connect(dest);
+    thump.start(now);
+    thump.stop(now + 0.26);
+
+    // Sharp metallic snap burst
+    const snap = this.ctx.createBufferSource();
+    snap.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    bp.Q.value = 1.6;
+    const sGain = this.ctx.createGain();
+    sGain.gain.setValueAtTime(0.28, now);
+    sGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
+    snap.connect(bp);
+    bp.connect(sGain);
+    sGain.connect(dest);
+    snap.start(now, 0.1, 0.09);
+
+    // Brief electrical hum dying out
+    const sag = this.ctx.createOscillator();
+    const sagGain = this.ctx.createGain();
+    sag.type = 'sawtooth';
+    sag.frequency.setValueAtTime(120, now + 0.04);
+    sag.frequency.exponentialRampToValueAtTime(36, now + 0.65);
+    const sagLp = this.ctx.createBiquadFilter();
+    sagLp.type = 'lowpass';
+    sagLp.frequency.setValueAtTime(380, now + 0.04);
+    sagLp.frequency.exponentialRampToValueAtTime(90, now + 0.65);
+    sagGain.gain.setValueAtTime(0.14, now + 0.04);
+    sagGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.68);
+    sag.connect(sagLp);
+    sagLp.connect(sagGain);
+    sagGain.connect(dest);
+    sag.start(now + 0.04);
+    sag.stop(now + 0.7);
+  }
+
+  /**
+   * Metallic pump-shed door unlock & swing creak.
+   */
+  public playPrologueDoorOpen(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+
+    // Metallic latch click
+    const click = this.ctx.createOscillator();
+    const cGain = this.ctx.createGain();
+    click.type = 'square';
+    click.frequency.setValueAtTime(760, now);
+    click.frequency.exponentialRampToValueAtTime(280, now + 0.06);
+    cGain.gain.setValueAtTime(0.14, now);
+    cGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
+    click.connect(cGain);
+    cGain.connect(dest);
+    click.start(now);
+    click.stop(now + 0.09);
+
+    // Heavy hinge creak
+    const creak = this.ctx.createOscillator();
+    creak.type = 'sawtooth';
+    creak.frequency.setValueAtTime(210, now + 0.07);
+    creak.frequency.linearRampToValueAtTime(155, now + 0.52);
+    creak.frequency.linearRampToValueAtTime(182, now + 0.72);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(540, now + 0.07);
+    bp.Q.value = 3.8;
+    const kGain = this.ctx.createGain();
+    kGain.gain.setValueAtTime(0.0008, now + 0.07);
+    kGain.gain.linearRampToValueAtTime(0.12, now + 0.16);
+    kGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.76);
+    creak.connect(bp);
+    bp.connect(kGain);
+    kGain.connect(dest);
+    creak.start(now + 0.07);
+    creak.stop(now + 0.78);
+  }
+
+  /**
+   * Heavy valve wheel stop clunk + brief pipe pressure release.
+   */
+  public playPrologueValveComplete(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+
+    const clunk = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime(195, now);
+    clunk.frequency.exponentialRampToValueAtTime(62, now + 0.16);
+    g.gain.setValueAtTime(0.26, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.2);
+    clunk.connect(g);
+    g.connect(dest);
+    clunk.start(now);
+    clunk.stop(now + 0.22);
+
+    const hiss = this.ctx.createBufferSource();
+    hiss.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1100, now + 0.05);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.42);
+    bp.Q.value = 1.5;
+    const hGain = this.ctx.createGain();
+    hGain.gain.setValueAtTime(0.001, now + 0.05);
+    hGain.gain.linearRampToValueAtTime(0.14, now + 0.09);
+    hGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.45);
+    hiss.connect(bp);
+    bp.connect(hGain);
+    hGain.connect(dest);
+    hiss.start(now + 0.05, 0.4, 0.45);
+  }
+
+  /**
+   * Deep sub-bass abyss whoosh when the local cat sinks through the pool portal.
+   */
+  public playProloguePortalCross(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(32, now + 0.55);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.32, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.6);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.62);
+  }
+
   public dispose(): void {
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
@@ -2499,6 +2812,11 @@ export class RetroSynthAudio {
       this.titleBuzzOsc?.stop();
       this.cicadaSource?.stop();
       this.cicadaLfo?.stop();
+      this.prologueTvSource?.stop();
+      this.prologueDrainSource?.stop();
+      this.prologueDrainOsc?.stop();
+      this.prologuePortalOsc1?.stop();
+      this.prologuePortalOsc2?.stop();
     } catch {
       // Ignore already stopped nodes
     }

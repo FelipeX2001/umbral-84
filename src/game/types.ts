@@ -142,6 +142,12 @@ export interface MultiplayerHudInfo {
   prologoSkipEligible: number;
   hasVotedSkipPrologo: boolean;
   prologoCapturedHint: string | null;
+  prologoValveTurning: 'a' | 'b' | null;
+  prologoValveProgress: number;
+  prologoValveNeedPartner: boolean;
+  prologoInteractIsHold: boolean;
+  prologoWaitingOthers: boolean;
+  prologoClosingSec: number | null;
   capturedIntroBootSec: number | null;
   controlRoomActive: boolean;
   controlRoomConsoleOpen: boolean;

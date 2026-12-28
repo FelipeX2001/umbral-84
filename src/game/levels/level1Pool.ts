@@ -250,9 +250,18 @@ export class Level1PoolScene {
 
   // Real forest trees (InstancedMesh) & pool house (casa_piscina) behind pool
   private readonly forestEnvGroup = new THREE.Group();
+  private readonly titleObstructionGroup = new THREE.Group();
   private readonly houseWarmLightMats: THREE.MeshStandardMaterial[] = [];
   private readonly houseTvLightMats: THREE.MeshStandardMaterial[] = [];
   private readonly houseWindowMats: THREE.MeshStandardMaterial[] = [];
+  private houseSceneRoot: THREE.Object3D | null = null;
+  private readonly houseTitleMatPairs: Array<{
+    mesh: THREE.Mesh;
+    origMat: THREE.Material | THREE.Material[];
+    titleMat: THREE.Material | THREE.Material[];
+  }> = [];
+  private readonly houseTitleTvMats: THREE.MeshStandardMaterial[] = [];
+  private titleCoverMode = false;
   private forestAssetsLoaded = false;
   private forestAssetsPromise: Promise<void> | null = null;
   private introLoadProgress = 0;
@@ -282,6 +291,8 @@ export class Level1PoolScene {
   private readonly _colorWindowNightEmissive = new THREE.Color(0xffc878);
 
   // Animated intro demon (loaded via GLTFLoader + SkeletonUtils.clone + AnimationMixer)
+  private demonSourceScene: THREE.Object3D | null = null;
+  private demonSourceAnimations: THREE.AnimationClip[] = [];
   private demonModel: THREE.Object3D | null = null;
   private demonSkinnedMeshes: THREE.SkinnedMesh[] = [];
   private demonMixer: THREE.AnimationMixer | null = null;
@@ -292,6 +303,8 @@ export class Level1PoolScene {
   private demonHeartMats: THREE.MeshStandardMaterial[] = [];
   private readonly _demonTempBox = new THREE.Box3();
   private readonly _demonMeshBox = new THREE.Box3();
+  private readonly _colorTitleTvBlue = new THREE.Color(0x52a8ff);
+  private readonly _colorTitleWallDark = new THREE.Color(0x040914);
 
   constructor(
     textures: ProceduralTextureSet,
@@ -487,6 +500,9 @@ export class Level1PoolScene {
     divingGroup.add(dBase, dPlank, dRailL, dRailR);
     this.group.add(divingGroup);
 
+    // Container for obstacles hidden ONLY on the title cover (ladder, light poles, shack)
+    this.group.add(this.titleObstructionGroup);
+
     // Chrome ladder on west-north edge (x = -4.95, z = -4.6) — clear of all intro cameras
     const ladder = new THREE.Group();
     ladder.position.copy(this.ladderWorldPos);
@@ -502,7 +518,7 @@ export class Level1PoolScene {
       step.position.set(0.08, -0.35 - r * 0.35, 0);
       ladder.add(step);
     }
-    this.group.add(ladder);
+    this.titleObstructionGroup.add(ladder);
 
     // 4 Flickering 1980s pool lamp poles pushed to outer deck corners so no intro shot is blocked
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.72 });
@@ -533,7 +549,7 @@ export class Level1PoolScene {
       const pLight = new THREE.PointLight(0x93c5fd, 7.5, 22, 1.6);
       pLight.position.set(px < 0 ? 0.95 : -0.95, 4.75, 0);
       poleGroup.add(shaft, arm, hood, bulb, pLight);
-      this.group.add(poleGroup);
+      this.titleObstructionGroup.add(poleGroup);
       this.poolLights.push(pLight);
       this.poolBulbMats.push(bulbMat);
     });
@@ -561,7 +577,7 @@ export class Level1PoolScene {
     this.emergencyLight = new THREE.PointLight(0xdc2626, 0.2, 18, 1.5);
     this.emergencyLight.position.set(2.1, 2.35, 0.6);
     shackGroup.add(shackBody, shackRoof, emergFixture, this.emergencyLight);
-    this.group.add(shackGroup);
+    this.titleObstructionGroup.add(shackGroup);
 
     // Container for forest trees (InstancedMesh) + pool house behind pool (loaded async via loadIntroAssets)
     this.group.add(this.forestEnvGroup);
@@ -952,6 +968,8 @@ export class Level1PoolScene {
 
     this.emitIntroLoadProgress(0.84, 'Preparando animaciones...');
     if (demonGltf?.scene) {
+      this.demonSourceScene = demonGltf.scene;
+      this.demonSourceAnimations = demonGltf.animations || [];
       this.setupIntroDemon(demonGltf.scene, demonGltf.animations, aniso);
     }
 
@@ -959,15 +977,62 @@ export class Level1PoolScene {
       configureMaterials(houseGltf.scene);
       houseGltf.scene.position.set(0, 0, -23);
       houseGltf.scene.rotation.set(0, 0, 0);
+      this.houseSceneRoot = houseGltf.scene;
+      this.houseTitleMatPairs.length = 0;
+      this.houseTitleTvMats.length = 0;
+      const titleCloneCache = new Map<THREE.Material, THREE.Material>();
+      const getTitleClone = (mat: THREE.Material): THREE.Material => {
+        const hit = titleCloneCache.get(mat);
+        if (hit) return hit;
+        const mName = (mat.name || '').toLowerCase();
+        if (
+          mat instanceof THREE.MeshStandardMaterial &&
+          (mName === 'luz_sala' ||
+            mName === 'luz_cocina' ||
+            mName === 'luz_cuartos' ||
+            mName === 'luz_tele' ||
+            mName === 'vidrio')
+        ) {
+          const cloned = mat.clone();
+          if (mName === 'luz_tele') {
+            cloned.emissive.copy(this._colorTitleTvBlue);
+            cloned.emissiveIntensity = 0.72;
+            cloned.toneMapped = true;
+            this.houseTitleTvMats.push(cloned);
+          } else {
+            cloned.emissive.setHex(0x000000);
+            cloned.emissiveIntensity = 0;
+            if (mName === 'vidrio') {
+              cloned.color.setHex(0x07101f);
+            } else {
+              cloned.color.setHex(0x0a0d14);
+            }
+          }
+          titleCloneCache.set(mat, cloned);
+          return cloned;
+        }
+        return mat;
+      };
+
       const seenHouseMats = new Set<THREE.Material>();
       houseGltf.scene.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
         const mats = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
         let isGlass = false;
+        let hasTitleOverride = false;
         for (const mat of mats) {
+          const matName = (mat.name || '').toLowerCase();
+          if (
+            matName === 'luz_sala' ||
+            matName === 'luz_cocina' ||
+            matName === 'luz_cuartos' ||
+            matName === 'luz_tele' ||
+            matName === 'vidrio'
+          ) {
+            hasTitleOverride = true;
+          }
           if (mat instanceof THREE.MeshStandardMaterial && !seenHouseMats.has(mat)) {
             seenHouseMats.add(mat);
-            const matName = (mat.name || '').toLowerCase();
             if (matName === 'luz_sala' || matName === 'luz_cocina' || matName === 'luz_cuartos') {
               this.houseWarmLightMats.push(mat);
             } else if (matName === 'luz_tele') {
@@ -976,14 +1041,21 @@ export class Level1PoolScene {
               this.houseWindowMats.push(mat);
               isGlass = true;
             }
-          } else if ((mat.name || '').toLowerCase() === 'vidrio') {
+          } else if (matName === 'vidrio') {
             isGlass = true;
           }
+        }
+        if (hasTitleOverride) {
+          const titleMat = Array.isArray(child.material)
+            ? child.material.map(getTitleClone)
+            : getTitleClone(child.material);
+          this.houseTitleMatPairs.push({ mesh: child, origMat: child.material, titleMat });
         }
         child.castShadow = !isGlass;
         child.receiveShadow = true;
       });
       this.applyHouseLightingState();
+      this.applyTitleHouseMaterials();
       this.forestEnvGroup.add(houseGltf.scene);
     }
 
@@ -1164,12 +1236,63 @@ export class Level1PoolScene {
     }
 
     this.applyHouseLightingState();
+    if (activo && this.titleCoverMode) {
+      this.setTitleCoverMode(false);
+    }
 
     for (const actor of this.introCast) {
       setCharacterRigCastShadow(actor.rig, activo);
     }
 
     this.setWaterDarkness(this.waterDarkness);
+  }
+
+  private applyTitleHouseMaterials(): void {
+    const useTitle = this.titleCoverMode && !this.daylightActive;
+    for (const pair of this.houseTitleMatPairs) {
+      pair.mesh.material = useTitle ? pair.titleMat : pair.origMat;
+    }
+  }
+
+  /**
+   * Configures Level1PoolScene exclusively for the nocturnal title cover without altering
+   * how the daytime intro, character selector, or gameplay look.
+   */
+  public setTitleCoverMode(active: boolean): void {
+    this.titleCoverMode = active;
+    this.titleObstructionGroup.visible = !active;
+    this.waterUniforms.uTitleMode.value = active ? 1.0 : 0.0;
+    this.applyTitleHouseMaterials();
+    if (active) {
+      this.setPoolFloorVisible(false);
+      this.tileWallMat.color.copy(this._colorTitleWallDark);
+      this.waterMat.color.setHex(0x030916);
+      this.waterMat.roughness = 0.08;
+      this.waterMat.metalness = 0.32;
+      this.waterMat.emissive.setHex(0x000000);
+      this.waterMat.emissiveIntensity = 0;
+    } else {
+      this.setPoolFloorVisible(true);
+      this.tileWallMat.color.copy(this._colorWhite);
+      this.waterMat.roughness = this.daylightActive ? 0.1 : 0.14;
+      this.waterMat.metalness = this.daylightActive ? 0.08 : 0.25;
+      this.setWaterDarkness(this.waterDarkness);
+    }
+    void this.houseSceneRoot;
+  }
+
+  /** Drives the blue TV flicker on the title-cloned `luz_tele` material only. */
+  public setTitleHouseTvGlow(intensity: number): void {
+    const clamped = THREE.MathUtils.clamp(intensity, 0, 1.05);
+    for (const mat of this.houseTitleTvMats) {
+      mat.emissiveIntensity = clamped;
+    }
+  }
+
+  /** Returns the already-loaded demonio GLTF source & clips so TitleScene reuses them without double loading. */
+  public getLoadedDemonSource(): { scene: THREE.Object3D; animations: THREE.AnimationClip[] } | null {
+    if (!this.demonSourceScene) return null;
+    return { scene: this.demonSourceScene, animations: this.demonSourceAnimations };
   }
 
   /**
@@ -1635,8 +1758,10 @@ export class Level1PoolScene {
     }
 
     const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
-    const amp = Math.max(this.daylightActive ? 0.22 : 0.08, churn) * (this.daylightActive ? 1.42 : 1.0);
-    const speed = Math.min(2.2, Math.max(0.75, churn));
+    const amp = this.titleCoverMode
+      ? Math.max(0.015, churn * 0.06)
+      : Math.max(this.daylightActive ? 0.22 : 0.08, churn) * (this.daylightActive ? 1.42 : 1.0);
+    const speed = this.titleCoverMode ? 0.18 : Math.min(2.2, Math.max(0.75, churn));
     for (let i = 0; i < pos.count; i++) {
       const bx = this.waterBasePositions[i * 3];
       const bz = this.waterBasePositions[i * 3 + 2];
@@ -1693,6 +1818,7 @@ export class Level1PoolScene {
 
   public reset(): void {
     // Default back to classic night mode (title & character select stay at night)
+    this.setTitleCoverMode(false);
     this.setDaylight(false);
     this.setAbyssStain(0, 0);
     this.resetSummerProps();

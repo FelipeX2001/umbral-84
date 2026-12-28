@@ -196,6 +196,7 @@ export interface PoolWaterUniforms {
   uWaterDarkness: { value: number };
   uEmergencyIntensity: { value: number };
   uDaylight: { value: number };
+  uTitleMode: { value: number };
 }
 
 /**
@@ -204,6 +205,8 @@ export interface PoolWaterUniforms {
  * - Grazing-angle Fresnel sheen (keeps steep views transparent for clear demon/cat reflections)
  * - Crisp animated specular glints from the 4 overhead pool lamps + shack red emergency light (night)
  *   or warm summer sun sparkles & turquoise sky reflection (daylight)
+ * - Optional title-cover mirror mode (uTitleMode = 1): deep midnight blue-black, slow mirror ripples,
+ *   no lamp/red washes, single narrow moonlight streak away from the left menu.
  */
 export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): PoolWaterUniforms {
   const uniforms: PoolWaterUniforms = {
@@ -213,9 +216,10 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
     uWaterDarkness: { value: 0.0 },
     uEmergencyIntensity: { value: 0.2 },
     uDaylight: { value: 0.0 },
+    uTitleMode: { value: 0.0 },
   };
 
-  waterMat.customProgramCacheKey = () => 'umbral84_pool_water_v2';
+  waterMat.customProgramCacheKey = () => 'umbral84_pool_water_v3';
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uChurn = uniforms.uChurn;
@@ -223,6 +227,7 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
     shader.uniforms.uWaterDarkness = uniforms.uWaterDarkness;
     shader.uniforms.uEmergencyIntensity = uniforms.uEmergencyIntensity;
     shader.uniforms.uDaylight = uniforms.uDaylight;
+    shader.uniforms.uTitleMode = uniforms.uTitleMode;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -251,6 +256,7 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
         uniform float uWaterDarkness;
         uniform float uEmergencyIntensity;
         uniform float uDaylight;
+        uniform float uTitleMode;
         varying vec3 vWaterWorldPos;
 
         vec3 evalWaterRippleNormal(vec2 p, float t, float amp) {
@@ -280,73 +286,103 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
         /* glsl */ `
         {
           vec3 viewVec = normalize(cameraPosition - vWaterWorldPos);
-          float rippleAmp = mix(0.75, 1.65, clamp(uChurn * 0.68, 0.0, 1.0)) * mix(1.0, 1.48, uDaylight);
-          vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime, rippleAmp);
-          if (!gl_FrontFacing) rN = -rN;
+          if (uTitleMode > 0.5) {
+            // Cover mirror mode: near-still midnight blue-black water, zero lamp/gray washes,
+            // single narrow moonlight reflection far from the left menu.
+            vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime * 0.22, 0.24);
+            if (!gl_FrontFacing) rN = -rN;
 
-          // Fresnel grazing reflection (stronger at low angles, clear when looking down)
-          float ndotv = clamp(abs(dot(rN, viewVec)), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, 2.8);
+            float ndotv = clamp(abs(dot(rN, viewVec)), 0.0, 1.0);
+            float fresnel = pow(1.0 - ndotv, 3.6);
 
-          // Sky reflection color: cool night-sky vs clear turquoise summer afternoon sky
-          vec3 nightSkyRefl = mix(vec3(0.14, 0.30, 0.46), vec3(0.03, 0.06, 0.11), uWaterDarkness);
-          vec3 daySkyRefl = mix(vec3(0.16, 0.78, 0.90), vec3(0.06, 0.22, 0.34), uWaterDarkness);
-          vec3 skyReflColor = mix(nightSkyRefl, daySkyRefl, uDaylight);
-          float subtleRipples = (rN.x * 0.55 + rN.z * 0.45) * mix(0.08, 0.22, uDaylight) * (1.0 - uWaterDarkness * 0.65);
+            // Narrow soft moonlight shimmer anchored on the upper-right far water (x ~ 2.45)
+            float moonMaskX = exp(-pow((vWaterWorldPos.x - 2.45) / 0.52, 2.0));
+            float moonMaskZ = smoothstep(-7.9, -5.0, vWaterWorldPos.z) * (1.0 - smoothstep(-0.5, 4.5, vWaterWorldPos.z));
+            vec3 moonDir = normalize(vec3(18.0, 13.0, -10.0));
+            vec3 moonH = normalize(moonDir + viewVec);
+            float moonSpec = pow(max(dot(rN, moonH), 0.0), 84.0);
+            float moonRipple = 0.55 + 0.45 * sin(vWaterWorldPos.z * 7.2 - uTime * 0.65 + rN.x * 16.0);
+            vec3 moonStreak = vec3(0.46, 0.64, 0.88) * (moonMaskX * moonMaskZ * moonRipple * (0.20 + moonSpec * 0.42));
 
-          // 4 overhead pool lamps specular glints on water ripples (night, aligned with relocated corner poles)
-          float lampSpec = 0.0;
-          lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.45, 4.75, -8.8), 72.0);
-          lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.45, 4.75, -8.8), 72.0);
-          lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.65, 4.75,  9.4), 72.0);
-          lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.65, 4.75,  9.4), 72.0);
+            // Very subtle rim contour at the dark pool wall
+            float edgeX = smoothstep(4.65, 4.98, abs(vWaterWorldPos.x));
+            float edgeZ = smoothstep(7.65, 7.98, abs(vWaterWorldPos.z));
+            float edgeRim = max(edgeX, edgeZ) * 0.06;
 
-          float lampBroad = 0.0;
-          lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.45, 4.75, -8.8), 14.0);
-          lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.45, 4.75, -8.8), 14.0);
-          lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.65, 4.75,  9.4), 14.0);
-          lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.65, 4.75,  9.4), 14.0);
+            // Keep base dark blue-black mirror (zero gray wash, zero bloom)
+            vec3 mirrorBase = vec3(0.004, 0.011, 0.028);
+            vec3 reflTint = vec3(0.025, 0.055, 0.115) * fresnel;
+            gl_FragColor.rgb = min(gl_FragColor.rgb * 0.24 + mirrorBase + reflTint + moonStreak + vec3(0.09, 0.16, 0.28) * edgeRim, vec3(0.58));
+            gl_FragColor.a = clamp(gl_FragColor.a + fresnel * 0.12 + moonMaskX * moonMaskZ * 0.08, 0.0, 0.72);
+          } else {
+            float rippleAmp = mix(0.75, 1.65, clamp(uChurn * 0.68, 0.0, 1.0)) * mix(1.0, 1.48, uDaylight);
+            vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime, rippleAmp);
+            if (!gl_FrontFacing) rN = -rN;
 
-          // Lifeguard shack red light shimmer
-          float redSpec = lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.4, 2.35, -1.9), 42.0);
-          float redBroad = lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.4, 2.35, -1.9), 10.0);
+            // Fresnel grazing reflection (stronger at low angles, clear when looking down)
+            float ndotv = clamp(abs(dot(rN, viewVec)), 0.0, 1.0);
+            float fresnel = pow(1.0 - ndotv, 2.8);
 
-          float lampScale = clamp(uLampFactor, 0.0, 1.5);
-          vec3 glintColor = vec3(0.76, 0.92, 1.0) * (lampSpec * 1.15 + lampBroad * 0.22) * lampScale;
-          vec3 redGlint = vec3(0.95, 0.22, 0.22) * (redSpec * 0.55 + redBroad * 0.14) * clamp(uEmergencyIntensity * 0.3, 0.0, 1.2);
+            // Sky reflection color: cool night-sky vs clear turquoise summer afternoon sky
+            vec3 nightSkyRefl = mix(vec3(0.14, 0.30, 0.46), vec3(0.03, 0.06, 0.11), uWaterDarkness);
+            vec3 daySkyRefl = mix(vec3(0.16, 0.78, 0.90), vec3(0.06, 0.22, 0.34), uWaterDarkness);
+            vec3 skyReflColor = mix(nightSkyRefl, daySkyRefl, uDaylight);
+            float subtleRipples = (rN.x * 0.55 + rN.z * 0.45) * mix(0.08, 0.22, uDaylight) * (1.0 - uWaterDarkness * 0.65);
 
-          // Crisp afternoon sun glints & shimmering wave crests on daytime turquoise water
-          vec3 sunDir = normalize(vec3(24.0, 21.0, 15.0));
-          vec3 sunH = normalize(sunDir + viewVec);
-          float sunSpec = pow(max(dot(rN, sunH), 0.0), 68.0) * uDaylight * (1.0 - uWaterDarkness * 0.45);
-          float sunSharp = pow(max(dot(rN, sunH), 0.0), 210.0) * uDaylight * (1.0 - uWaterDarkness * 0.5);
-          float sunBroad = pow(max(dot(rN, sunH), 0.0), 12.0) * uDaylight * (1.0 - uWaterDarkness * 0.35);
-          float waveCrest = smoothstep(0.055, 0.16, rN.x * 0.65 + rN.z * 0.65) * uDaylight * (1.0 - uWaterDarkness * 0.65);
-          vec3 sunGlint = vec3(1.0, 0.98, 0.88) * (sunSharp * 0.85 + sunSpec * 0.56 + sunBroad * 0.16)
-                        + vec3(0.32, 0.90, 0.96) * (waveCrest * 0.26);
+            // 4 overhead pool lamps specular glints on water ripples (night, aligned with relocated corner poles)
+            float lampSpec = 0.0;
+            lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.45, 4.75, -8.8), 72.0);
+            lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.45, 4.75, -8.8), 72.0);
+            lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.65, 4.75,  9.4), 72.0);
+            lampSpec += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.65, 4.75,  9.4), 72.0);
 
-          // Crisp animated waterline foam/meniscus where the water meets all 4 pool walls
-          float edgeWave = sin(vWaterWorldPos.x * 2.4 + vWaterWorldPos.z * 2.1 + uTime * 2.6) * 0.055;
-          float edgeX = smoothstep(4.48 + edgeWave, 4.96, abs(vWaterWorldPos.x));
-          float edgeZ = smoothstep(7.48 + edgeWave, 7.96, abs(vWaterWorldPos.z));
-          float edgeRim = max(edgeX, edgeZ);
-          float edgeInner = max(
-            smoothstep(4.22 + edgeWave, 4.78, abs(vWaterWorldPos.x)),
-            smoothstep(7.22 + edgeWave, 7.78, abs(vWaterWorldPos.z))
-          );
-          float edgeStrength = mix(0.14 * lampScale + 0.03, 0.52, uDaylight);
-          float edgeLine = (edgeRim * 0.85 + edgeInner * 0.25) * edgeStrength * (1.0 - uWaterDarkness * 0.72);
-          vec3 edgeTint = mix(vec3(0.32, 0.66, 0.85), vec3(0.78, 0.97, 1.0), uDaylight);
+            float lampBroad = 0.0;
+            lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.45, 4.75, -8.8), 14.0);
+            lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.45, 4.75, -8.8), 14.0);
+            lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.65, 4.75,  9.4), 14.0);
+            lampBroad += lampGlint(vWaterWorldPos, rN, viewVec, vec3( 7.65, 4.75,  9.4), 14.0);
 
-          gl_FragColor.rgb += skyReflColor * (fresnel * mix(0.62, 0.44, uDaylight) + max(0.0, subtleRipples));
-          gl_FragColor.rgb += glintColor + redGlint + sunGlint + edgeTint * edgeLine;
+            // Lifeguard shack red light shimmer
+            float redSpec = lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.4, 2.35, -1.9), 42.0);
+            float redBroad = lampGlint(vWaterWorldPos, rN, viewVec, vec3(-7.4, 2.35, -1.9), 10.0);
 
-          float glintAlpha = clamp(
-            (lampSpec * 0.35 * lampScale) + (redSpec * 0.18) + (sunSpec * 0.26) + (sunSharp * 0.24) + (edgeRim * 0.24 * uDaylight),
-            0.0,
-            0.42
-          );
-          gl_FragColor.a = clamp(gl_FragColor.a + fresnel * mix(0.22, 0.18, uDaylight) + glintAlpha, 0.0, 0.96);
+            float lampScale = clamp(uLampFactor, 0.0, 1.5);
+            vec3 glintColor = vec3(0.76, 0.92, 1.0) * (lampSpec * 1.15 + lampBroad * 0.22) * lampScale;
+            vec3 redGlint = vec3(0.95, 0.22, 0.22) * (redSpec * 0.55 + redBroad * 0.14) * clamp(uEmergencyIntensity * 0.3, 0.0, 1.2);
+
+            // Crisp afternoon sun glints & shimmering wave crests on daytime turquoise water
+            vec3 sunDir = normalize(vec3(24.0, 21.0, 15.0));
+            vec3 sunH = normalize(sunDir + viewVec);
+            float sunSpec = pow(max(dot(rN, sunH), 0.0), 68.0) * uDaylight * (1.0 - uWaterDarkness * 0.45);
+            float sunSharp = pow(max(dot(rN, sunH), 0.0), 210.0) * uDaylight * (1.0 - uWaterDarkness * 0.5);
+            float sunBroad = pow(max(dot(rN, sunH), 0.0), 12.0) * uDaylight * (1.0 - uWaterDarkness * 0.35);
+            float waveCrest = smoothstep(0.055, 0.16, rN.x * 0.65 + rN.z * 0.65) * uDaylight * (1.0 - uWaterDarkness * 0.65);
+            vec3 sunGlint = vec3(1.0, 0.98, 0.88) * (sunSharp * 0.85 + sunSpec * 0.56 + sunBroad * 0.16)
+                          + vec3(0.32, 0.90, 0.96) * (waveCrest * 0.26);
+
+            // Crisp animated waterline foam/meniscus where the water meets all 4 pool walls
+            float edgeWave = sin(vWaterWorldPos.x * 2.4 + vWaterWorldPos.z * 2.1 + uTime * 2.6) * 0.055;
+            float edgeX = smoothstep(4.48 + edgeWave, 4.96, abs(vWaterWorldPos.x));
+            float edgeZ = smoothstep(7.48 + edgeWave, 7.96, abs(vWaterWorldPos.z));
+            float edgeRim = max(edgeX, edgeZ);
+            float edgeInner = max(
+              smoothstep(4.22 + edgeWave, 4.78, abs(vWaterWorldPos.x)),
+              smoothstep(7.22 + edgeWave, 7.78, abs(vWaterWorldPos.z))
+            );
+            float edgeStrength = mix(0.14 * lampScale + 0.03, 0.52, uDaylight);
+            float edgeLine = (edgeRim * 0.85 + edgeInner * 0.25) * edgeStrength * (1.0 - uWaterDarkness * 0.72);
+            vec3 edgeTint = mix(vec3(0.32, 0.66, 0.85), vec3(0.78, 0.97, 1.0), uDaylight);
+
+            gl_FragColor.rgb += skyReflColor * (fresnel * mix(0.62, 0.44, uDaylight) + max(0.0, subtleRipples));
+            gl_FragColor.rgb += glintColor + redGlint + sunGlint + edgeTint * edgeLine;
+
+            float glintAlpha = clamp(
+              (lampSpec * 0.35 * lampScale) + (redSpec * 0.18) + (sunSpec * 0.26) + (sunSharp * 0.24) + (edgeRim * 0.24 * uDaylight),
+              0.0,
+              0.42
+            );
+            gl_FragColor.a = clamp(gl_FragColor.a + fresnel * mix(0.22, 0.18, uDaylight) + glintAlpha, 0.0, 0.96);
+          }
         }
         #include <dithering_fragment>
         `,

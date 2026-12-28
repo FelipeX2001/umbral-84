@@ -38,8 +38,6 @@ interface GameModalsProps {
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
 type TitleMenuId =
   | 'resume_multiplayer'
-  | 'continue'
-  | 'new_story'
   | 'multiplayer'
   | 'chapters'
   | 'controls'
@@ -314,22 +312,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
         sublabel: `Sala ${savedMultiplayerCode}`,
       });
     }
-    if (hasSavedCheckpoint) {
-      items.push({
-        id: 'continue',
-        label: 'Continuar',
-        sublabel: savedCheckpointLabel,
-      });
-    }
     items.push(
-      { id: 'new_story', label: 'Nueva historia' },
       { id: 'multiplayer', label: 'Jugar en grupo' },
       { id: 'chapters', label: 'Capítulos' },
       { id: 'controls', label: 'Controles' },
       { id: 'options', label: 'Opciones' },
     );
     return items;
-  }, [hasSavedCheckpoint, savedCheckpointLabel, savedMultiplayerCode, onResumeMultiplayerSession]);
+  }, [savedMultiplayerCode, onResumeMultiplayerSession]);
 
   useEffect(() => {
     setConfirmResetOpen(false);
@@ -399,10 +389,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
     (id: TitleMenuId) => {
       if (id === 'resume_multiplayer') {
         onResumeMultiplayerSession?.();
-      } else if (id === 'continue') {
-        onStartForestDirect(true);
-      } else if (id === 'new_story') {
-        handleStartStoryClick();
       } else if (id === 'multiplayer') {
         onOpenMultiplayer();
       } else if (id === 'chapters') {
@@ -413,7 +399,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         setActivePanel('options');
       }
     },
-    [handleStartStoryClick, onOpenMultiplayer, onResumeMultiplayerSession, onStartForestDirect],
+    [onOpenMultiplayer, onResumeMultiplayerSession],
   );
 
   // Keyboard navigation on title screen (Arrows + Enter, Escape closes panels)
@@ -463,55 +449,50 @@ export const GameModals: React.FC<GameModalsProps> = ({
     const menuVisible = entranceStage >= 2;
 
     return (
-      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-end md:justify-center">
+      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-end md:justify-center landscape:justify-center">
+        {/* Soft borderless dark gradient behind the menu column */}
+        <div
+          aria-hidden="true"
+          className="title-menu-scrim fixed inset-x-0 bottom-0 h-[56vh] md:inset-y-0 md:left-0 md:right-auto md:h-auto md:w-[50vw] lg:w-[44vw] landscape:inset-y-0 landscape:left-0 landscape:right-auto landscape:h-auto landscape:w-[52vw] pointer-events-none"
+        />
+
         {/* Top-right single sound icon button */}
         <button
           type="button"
           onClick={onToggleMute}
           aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
           title={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
-          className="pointer-events-auto fixed top-5 right-5 sm:top-7 sm:right-8 z-30 w-10 h-10 rounded-full flex items-center justify-center text-slate-200/85 hover:text-white hover:bg-white/10 transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/80"
+          className="pointer-events-auto fixed top-4 right-4 sm:top-7 sm:right-8 z-30 w-11 h-11 rounded-full flex items-center justify-center text-slate-200/90 hover:text-white hover:bg-white/10 transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500/80"
         >
           {hud.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </button>
 
-        {/* Frameless left-aligned desktop / lower-half portrait title & menu */}
-        <div className="w-full px-6 pb-8 sm:px-10 md:pb-0 md:pl-14 lg:pl-20 md:max-w-xl">
-          {/* Title lockup with inverted water reflection */}
+        {/* Frameless left-aligned desktop/landscape / lower-half portrait title & menu */}
+        <div className="title-cover-inner relative z-10 w-full px-6 pb-5 pt-4 sm:px-10 md:py-0 md:pl-14 lg:pl-20 md:max-w-xl landscape:py-3 landscape:pl-8 landscape:max-w-[52vw]">
+          {/* Clean white title lockup (red inverted reflection removed so the pool reflection owns the scene) */}
           <div
             className={`transition-all duration-500 ease-out motion-reduce:transition-none ${
               titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
             }`}
           >
-            <div className="relative select-none">
-              <h1 className="font-display text-7xl sm:text-8xl lg:text-[7.2rem] font-bold tracking-tight leading-[0.84] text-slate-50 title-text-shadow">
-                UMBRAL 84
-              </h1>
-              <div
-                aria-hidden="true"
-                className="overflow-hidden h-12 sm:h-16 lg:h-20 -mt-1 pointer-events-none select-none"
-              >
-                <span className="block font-display text-7xl sm:text-8xl lg:text-[7.2rem] font-bold tracking-tight leading-[0.84] title-water-reflection">
-                  UMBRAL 84
-                </span>
-              </div>
-            </div>
+            <h1 className="title-heading title-cover-heading font-display text-[3.85rem] sm:text-7xl lg:text-[6.8rem] font-bold tracking-tight leading-[0.86] text-slate-50 title-text-shadow select-none">
+              UMBRAL 84
+            </h1>
 
-            <p className="mt-2 text-sm sm:text-base text-slate-200/90 font-normal title-text-shadow max-w-md">
+            <p className="title-cover-tagline mt-2.5 sm:mt-3 text-sm sm:text-base text-slate-200/92 font-normal title-text-shadow max-w-md">
               Algo te mira desde el fondo de la piscina.
             </p>
           </div>
 
-          {/* Frameless vertical text menu (zero boxes) */}
+          {/* Frameless vertical text menu (zero boxes, min 44px touch target on mobile, red only on active) */}
           <nav
             aria-label="Menú principal"
-            className={`pointer-events-auto mt-7 sm:mt-9 flex flex-col items-start gap-2.5 sm:gap-3 transition-all duration-500 ease-out motion-reduce:transition-none ${
+            className={`title-cover-nav pointer-events-auto mt-4 sm:mt-8 flex flex-col items-start gap-0.5 sm:gap-2 transition-all duration-500 ease-out motion-reduce:transition-none ${
               menuVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
             }`}
           >
             {titleMenuItems.map((item, idx) => {
               const isActive = idx === activeMenuIndex;
-              const isContinue = item.id === 'continue';
               return (
                 <button
                   key={item.id}
@@ -522,34 +503,30 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     setActiveMenuIndex(idx);
                     activateTitleMenuItem(item.id);
                   }}
-                  className={`group flex items-start gap-3 text-left py-1 transition-all duration-200 motion-reduce:transition-none focus:outline-none ${
+                  className={`group flex items-center gap-3 text-left min-h-[44px] py-1 pr-4 transition-transform duration-200 motion-reduce:transition-none focus:outline-none ${
                     isActive ? 'translate-x-1.5' : 'translate-x-0'
                   }`}
                 >
                   <span
                     aria-hidden="true"
-                    className={`mt-2.5 h-[2px] shrink-0 transition-all duration-200 motion-reduce:transition-none ${
+                    className={`h-[2px] shrink-0 transition-all duration-200 motion-reduce:transition-none ${
                       isActive
-                        ? 'w-6 bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.85)]'
-                        : 'w-2.5 bg-slate-400/35 group-hover:bg-slate-300/60'
+                        ? 'w-6 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.65)]'
+                        : 'w-2.5 bg-slate-300/45 group-hover:bg-slate-200/75'
                     }`}
                   />
-                  <span className="flex flex-col">
+                  <span className="flex flex-col justify-center">
                     <span
-                      className={`font-display text-2xl sm:text-3xl font-semibold tracking-wide leading-none title-text-shadow transition-colors duration-200 ${
+                      className={`title-cover-item-label font-display text-[1.6rem] sm:text-3xl font-semibold tracking-wide leading-tight title-text-shadow transition-colors duration-200 ${
                         isActive
-                          ? isContinue
-                            ? 'text-white'
-                            : 'text-slate-50'
-                          : isContinue
-                            ? 'text-slate-200/90 group-hover:text-white'
-                            : 'text-slate-300/75 group-hover:text-slate-100'
+                          ? 'text-red-400'
+                          : 'text-slate-100/86 group-hover:text-white'
                       }`}
                     >
                       {item.label}
                     </span>
                     {item.sublabel && (
-                      <span className="mt-1 text-xs text-sky-300/90 tracking-wide title-text-shadow">
+                      <span className="text-[11px] text-slate-300/88 tracking-wide leading-tight title-text-shadow">
                         {item.sublabel}
                       </span>
                     )}
@@ -587,6 +564,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 flex items-center justify-center transition-colors"
                 >
                   <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Story actions moved inside Chapters: Continue (if saved) + New Story (with confirmation) */}
+              <div className="flex flex-col sm:flex-row gap-2.5 pb-4 border-b border-slate-800/80">
+                {hasSavedCheckpoint && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePanel(null);
+                      onStartForestDirect(true);
+                    }}
+                    className="flex-1 min-h-[44px] px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    <Play className="w-4 h-4 fill-current shrink-0" />
+                    <span className="truncate">Continuar · {savedCheckpointLabel}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePanel(null);
+                    handleStartStoryClick();
+                  }}
+                  className={`${
+                    hasSavedCheckpoint
+                      ? 'bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-100'
+                      : 'flex-1 bg-red-600 hover:bg-red-500 text-white'
+                  } min-h-[44px] px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap`}
+                >
+                  <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                  <span>Nueva historia</span>
                 </button>
               </div>
 

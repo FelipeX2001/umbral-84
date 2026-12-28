@@ -1297,19 +1297,23 @@ export class GameEngine {
       this.titleScene.setCharacter(this.selectedCatId);
       this.titleScene.enter(this.level1Scene, this.reducedMotion);
 
-      this.sceneBgColor.setHex(0x050a14);
-      this.sceneFog.color.setHex(0x060d1a);
-      this.sceneFog.density = 0.029;
-      this.hemiLight.color.setHex(0x284b78);
-      this.hemiLight.groundColor.setHex(0x050912);
-      this.hemiLight.intensity = 0.62;
-      this.moonLight.color.setHex(0x90bce8);
-      this.moonLight.intensity = 0.72;
-      this.moonLight.position.set(10, 20, -16);
-      this.moonLight.target.position.set(0, 0, -7);
+      this.sceneBgColor.setHex(0x030710);
+      this.sceneFog.color.setHex(0x040915);
+      this.sceneFog.density = 0.025;
+      this.hemiLight.color.setHex(0x162b4d);
+      this.hemiLight.groundColor.setHex(0x02050c);
+      this.hemiLight.intensity = 0.28;
+      // Side moonlight carving house facade silhouette with shadows (zero new shadow lights)
+      this.moonLight.color.setHex(0x8ab6e8);
+      this.moonLight.intensity = 1.15;
+      this.moonLight.position.set(18, 13, -10);
+      this.moonLight.target.position.set(0, 1.5, -18);
       return;
     }
 
+    if (typeof document !== 'undefined') {
+      delete document.documentElement.dataset.titleFlicker;
+    }
     if (!this.titleToSelectActive) {
       this.titleScene.leave(this.level1Scene, this.camera);
     }
@@ -1318,6 +1322,7 @@ export class GameEngine {
     if (target === 'character_select') {
       // Use the Level 1 pool scene as the backdrop with swimmer & demon hidden
       this.level1Scene.group.visible = true;
+      this.level1Scene.setTitleCoverMode(false);
       if (!this.titleToSelectActive) {
         this.level1Scene.reset();
       }
@@ -1692,10 +1697,10 @@ export class GameEngine {
       this.glideEndPos.set(targetCamX, targetCamY, targetCamZ);
       this.glideEndLook.set(targetLookX, targetLookY, 9.25);
       // Sweeping arc across the east side of the pool so we never clip through water or characters
-      this.glideMidPos.set(5.4, 2.35, 6.2);
+      this.glideMidPos.set(4.8, 2.1, 8.2);
       this.glideStartFov = snap.fov;
-      this.glideStartOffsetX = snap.viewOffsetXRatio;
-      this.glideStartOffsetY = snap.viewOffsetYRatio;
+      this.glideStartOffsetX = 0;
+      this.glideStartOffsetY = 0;
       this.titleToSelectElapsed = 0;
       this.titleToSelectActive = true;
     } else {
@@ -5419,8 +5424,8 @@ export class GameEngine {
         this.titleScene.group.visible = false;
       }
 
-      // Smoothly restore pool water opacity from cover (0.5) to selector (0.82)
-      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.5, 0.82, p));
+      // Smoothly restore pool water opacity from cover (0.56) to selector (0.82)
+      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.56, 0.82, p));
 
       // Quadratic Bezier glide from diving-board vantage -> mid-pool arc -> south pool deck
       this.glideEndPos.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
@@ -5436,9 +5441,9 @@ export class GameEngine {
 
       const fov = THREE.MathUtils.lerp(this.glideStartFov, 54, p);
       this.camera.fov = fov;
+      this.camera.clearViewOffset();
+      this.camera.updateProjectionMatrix();
 
-      const ox = THREE.MathUtils.lerp(this.glideStartOffsetX, 0, p);
-      const oy = THREE.MathUtils.lerp(this.glideStartOffsetY, 0, p);
       if (rawP >= 1) {
         this.titleToSelectActive = false;
         this.titleScene.leave(this.level1Scene, this.camera);
@@ -5446,9 +5451,6 @@ export class GameEngine {
         this.camera.position.copy(this.glideEndPos);
         this.camera.lookAt(this.glideEndLook);
       } else {
-        const w = Math.max(1, this.container.clientWidth || window.innerWidth);
-        const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-        this.camera.setViewOffset(w, h, w * ox, h * oy, w, h);
         this.camera.position.copy(this.glideCurPos);
         this.camera.lookAt(this.glideCurLook);
       }
@@ -5634,6 +5636,16 @@ export class GameEngine {
         h,
         this.reducedMotion,
       );
+      if (typeof document !== 'undefined') {
+        const flk = this.titleScene.isLightsFlickering();
+        if (flk) {
+          if (document.documentElement.dataset.titleFlicker !== 'true') {
+            document.documentElement.dataset.titleFlicker = 'true';
+          }
+        } else if (document.documentElement.dataset.titleFlicker) {
+          delete document.documentElement.dataset.titleFlicker;
+        }
+      }
       this.audio.updateAmbience(dt, 0.14);
       return;
     }

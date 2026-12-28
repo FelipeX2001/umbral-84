@@ -96,3 +96,67 @@
     opacity: 0.58;
   }
 }
+
+/* White cover title: brief subtle flicker synced with the 3D pool lamps */
+.title-heading {
+  transition: opacity 70ms linear;
+}
+
+html[data-title-flicker="true"] .title-heading {
+  opacity: 0.52;
+  text-shadow:
+    0 2px 14px rgba(2, 6, 16, 0.96),
+    0 0 18px rgba(186, 214, 255, 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-title-flicker="true"] .title-heading {
+    opacity: 1;
+  }
+}
+
+/* Soft dark gradient behind the frameless menu column (no box, no borders) */
+.title-menu-scrim {
+  background: linear-gradient(
+    to top,
+    rgba(2, 5, 14, 0.92) 0%,
+    rgba(2, 5, 14, 0.72) 48%,
+    rgba(2, 5, 14, 0.24) 78%,
+    rgba(2, 5, 14, 0) 100%
+  );
+}
+
+@media (min-width: 768px), (orientation: landscape) and (min-width: 560px) {
+  .title-menu-scrim {
+    background: linear-gradient(
+      to right,
+      rgba(2, 5, 14, 0.88) 0%,
+      rgba(2, 5, 14, 0.62) 42%,
+      rgba(2, 5, 14, 0.16) 72%,
+      rgba(2, 5, 14, 0) 100%
+    );
+  }
+}
+
+/* Keep cover title + all menu options fitting cleanly without scroll on short landscape phones */
+@media (max-height: 520px) and (orientation: landscape) {
+  .title-cover-inner {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+  .title-cover-heading {
+    font-size: 3.15rem !important;
+    line-height: 0.88 !important;
+  }
+  .title-cover-tagline {
+    margin-top: 0.25rem !important;
+    font-size: 0.78rem !important;
+  }
+  .title-cover-nav {
+    margin-top: 0.65rem !important;
+    gap: 0.125rem !important;
+  }
+  .title-cover-item-label {
+    font-size: 1.25rem !important;
+  }
+}

@@ -44,6 +44,9 @@ export class RetroSynthAudio {
   private humOsc: OscillatorNode | null = null;
   private humGain: GainNode | null = null;
 
+  private tvStaticSource: AudioBufferSourceNode | null = null;
+  private tvStaticGain: GainNode | null = null;
+
   // Daytime summer cicada chorus bed (intro Shot 1 -> abrupt cut in Shot 2)
   private cicadaSource: AudioBufferSourceNode | null = null;
   private cicadaLfo: OscillatorNode | null = null;
@@ -330,6 +333,7 @@ export class RetroSynthAudio {
       this.droneGain.gain.setTargetAtTime(0.0001, now, 0.12);
       if (this.windGain) this.windGain.gain.setTargetAtTime(0.0001, now, 0.12);
       if (this.humGain) this.humGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      if (this.tvStaticGain) this.tvStaticGain.gain.setTargetAtTime(0.0001, now, 0.12);
       return;
     }
 
@@ -390,18 +394,24 @@ export class RetroSynthAudio {
       this.humGain.gain.setTargetAtTime(humTarget, now, 0.25);
     }
 
-    // Title screen nocturnal pool ambience: calm water lapping + crickets (silent while demon is visible!)
+    // Subtle distant TV static audible strictly on the nocturnal title screen
+    if (this.tvStaticGain) {
+      const staticTarget = this.mode === 'title' ? 0.011 : 0.0001;
+      this.tvStaticGain.gain.setTargetAtTime(staticTarget, now, 0.35);
+    }
+
+    // Title screen nocturnal pool ambience: calm still water + distant crickets (silent while demon is visible!)
     if (this.mode === 'title' && this.ctx.state === 'running') {
       this.waterLapTimer -= dt;
       if (this.waterLapTimer <= 0) {
-        this.waterLapTimer = 2.6 + Math.random() * 1.8;
+        this.waterLapTimer = 3.8 + Math.random() * 2.4;
         this.playTitleWaterLap();
       }
 
       if (!this.titleDemonVisible) {
         this.cricketTimer -= dt;
         if (this.cricketTimer <= 0) {
-          this.cricketTimer = 0.75 + Math.random() * 1.15;
+          this.cricketTimer = 0.85 + Math.random() * 1.25;
           this.playCricketChirp();
         }
       } else {
@@ -487,6 +497,24 @@ export class RetroSynthAudio {
     humFilter.connect(this.humGain);
     this.humGain.connect(this.musicGain);
     this.humOsc.start();
+
+    // Very quiet distant CRT TV static bed (active only on title screen)
+    this.tvStaticSource = this.ctx.createBufferSource();
+    this.tvStaticSource.buffer = this.noiseBuffer;
+    this.tvStaticSource.loop = true;
+
+    const tvStaticFilter = this.ctx.createBiquadFilter();
+    tvStaticFilter.type = 'bandpass';
+    tvStaticFilter.frequency.value = 3400;
+    tvStaticFilter.Q.value = 1.4;
+
+    this.tvStaticGain = this.ctx.createGain();
+    this.tvStaticGain.gain.value = 0.0001;
+
+    this.tvStaticSource.connect(tvStaticFilter);
+    tvStaticFilter.connect(this.tvStaticGain);
+    this.tvStaticGain.connect(this.musicGain);
+    this.tvStaticSource.start();
 
     // Summer afternoon cicada chorus (high resonant bandpass noise + 14 Hz wing-buzz AM)
     if (this.sfxGain) {
@@ -726,13 +754,13 @@ export class RetroSynthAudio {
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.045, now + 0.24);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+    gain.gain.linearRampToValueAtTime(0.024, now + 0.28);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.sfxGain);
-    src.start(now, Math.random() * 0.8, 0.92);
+    src.start(now, Math.random() * 0.8, 0.98);
   }
 
   private playCricketChirp(): void {

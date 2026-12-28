@@ -1,6 +1,6 @@
 // Umbral 84: mision del pueblo. Corre en el servidor, una por sala. Sin three.js. Probado aparte con Node.
 // Reunir fusibles escondidos, ponerlos en la planta, bajar la palanca y aguantar mientras abre el porton.
-import { LUGARES_FUSIBLE, PUNTO_CAMPANA, PUNTO_PLANTA, SALIDA } from './townLayout';
+import { LUGARES_FUSIBLE, PLANO_PUEBLO, PUNTO_CAMPANA, PUNTO_PLANTA, SALIDA } from './townLayout';
 
 export interface JugadorPueblo { id: string; x: number; y: number; z: number }
 export type AccionPueblo = { accion: 'tomar_fusible'; id: string } | { accion: 'poner_fusible' } | { accion: 'bajar_palanca' } | { accion: 'tocar_campana' };
@@ -26,6 +26,16 @@ export interface EstadoPueblo {
   objetivo: string;
   /** solo para el capturado */
   lugares?: string[];
+}
+/** Un fusible caido ya no esta en su edificio: el capturado debe ver donde quedo. */
+function cercaDe(x: number, z: number): string {
+  let mejor = '', d = Infinity;
+  for (const p of PLANO_PUEBLO) {
+    if (p.clase === 'calle' || /^(casa_\d+|bus_escolar|camion)$/.test(p.id)) continue;
+    const q = Math.hypot(Math.max(0, Math.abs(x - p.x) - p.ancho / 2), Math.max(0, Math.abs(z - p.z) - p.fondo / 2));
+    if (q < d) { d = q; mejor = p.titulo; }
+  }
+  return `En el suelo, cerca de: ${mejor}`;
 }
 const ALCANCE = 2.2, SEGUNDOS_PORTON = 35, ESPERA_CAMPANA = 75;
 interface Fusible { id: string; x: number; y: number; z: number; de: string | null; puesto: boolean; lugar: string }
@@ -77,7 +87,7 @@ export class Pueblo {
 
   /** Llamar cuando un jugador cae, se va o pasa a ser el capturado: suelta lo que lleva donde estaba. */
   soltar(id: string, donde: { x: number; y: number; z: number }): void {
-    for (const f of this.fusibles) if (f.de === id) { f.de = null; f.x = donde.x; f.y = donde.y + 0.4; f.z = donde.z; this.eventos.push({ tipo: 'fusible_caido', id: f.id }); }
+    for (const f of this.fusibles) if (f.de === id) { f.de = null; f.x = donde.x; f.y = donde.y + 0.4; f.z = donde.z; f.lugar = cercaDe(donde.x, donde.z); this.eventos.push({ tipo: 'fusible_caido', id: f.id }); }
   }
 
   /** jugadores: rescatadores conectados y cargados. */
@@ -93,7 +103,7 @@ export class Pueblo {
     this.enSalida = this.porton >= 1 ? jugadores.filter((j) => Math.hypot(j.x - SALIDA.x, j.z - SALIDA.z) < SALIDA.radio).length : 0;
     if (this.porton >= 1 && jugadores.length > 0 && this.enSalida === jugadores.length) { this.terminado = true; this.eventos.push({ tipo: 'fin' }); }
     const f = this.fusibles.find((q) => !q.puesto && q.de === null);
-    if (f && this.quieto > 100 + this.pistas * 60 && this.pistas < 3) { this.pistas++; this.eventos.push({ tipo: 'pista', texto: `Un zumbido eléctrico viene de aquí: ${f.lugar}.` }); }
+    if (f && this.quieto > 100 + this.pistas * 60 && this.pistas < 3) { this.pistas++; this.eventos.push({ tipo: 'pista', texto: `Un zumbido eléctrico: ${f.lugar.charAt(0).toLowerCase()}${f.lugar.slice(1)}.` }); }
     return this.salida();
   }
   haTerminado(): boolean { return this.terminado; }

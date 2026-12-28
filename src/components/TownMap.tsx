@@ -1,27 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import {
-  LIMITES,
   LUGARES_FUSIBLE,
   PLANO_PUEBLO,
 } from '../game/assets/town3d/townLayout';
 import type { TownMapTeammate } from '../game/types';
 
-type ItemPlano = (typeof PLANO_PUEBLO)[number];
-
-const BASE_W = 880;
-const BASE_H = 1080;
-const PAD_TOP = 96;
-const PAD_BOTTOM = 36;
-const PAD_X = 34;
-
-const WORLD_W = LIMITES.x1 - LIMITES.x0;
-const WORLD_H = LIMITES.z1 - LIMITES.z0;
-const PPM = Math.min((BASE_W - PAD_X * 2) / WORLD_W, (BASE_H - PAD_TOP - PAD_BOTTOM) / WORLD_H);
-const DRAW_W = WORLD_W * PPM;
-const DRAW_H = WORLD_H * PPM;
-const ORIGIN_X = (BASE_W - DRAW_W) / 2;
-const ORIGIN_Y = PAD_TOP + (BASE_H - PAD_TOP - PAD_BOTTOM - DRAW_H) / 2;
+/** Tamano del mapa ilustrado (mapaValdeluna.ts). */
+const BASE_W = 1400;
+const BASE_H = 1465;
+/** El dibujo es una vista inclinada 50 grados del pueblo real: estos numeros son los de esa camara. */
+const PPM = 700 / 90;
+const SEN = Math.sin((50 * Math.PI) / 180);
+const COS = Math.cos((50 * Math.PI) / 180);
 
 const MAX_TEAMMATE_DIST_M = 25;
 const MIN_ZOOM = 1;
@@ -30,6 +21,36 @@ const MAX_ZOOM = 3.2;
 const LUGAR_TO_BUILDING_ID = new Map<string, string>(
   LUGARES_FUSIBLE.map((entry) => [entry.lugar, entry.id]),
 );
+
+/** Donde quedo impreso cada nombre en el dibujo: x, y, medio ancho. */
+const ROTULOS: Record<string, [number, number, number]> = {
+  iglesia: [360, 658, 52],
+  colegio: [466, 824, 55],
+  clinica: [818, 580, 53],
+  bomberos: [796, 650, 71],
+  supermercado: [824, 792, 100],
+  refugio: [1012, 700, 55],
+  gasolinera: [1040, 802, 78],
+  biblioteca: [776, 946, 67],
+  ferreteria: [879, 872, 68],
+  panaderia: [957, 956, 66],
+  taller: [1039, 874, 45],
+  alcaldia: [806, 1036, 58],
+  cine: [800, 1122, 62],
+  restaurante: [1086, 986, 79],
+  videoclub: [1088, 1112, 64],
+  tienda: [892, 1186, 44],
+  barberia: [966, 1101, 59],
+  farmacia: [1044, 1186, 62],
+  motel: [488, 1340, 46],
+  casa_rodante: [862, 1324, 93],
+  granero: [1018, 1350, 60],
+  invernadero: [1168, 1358, 86],
+  quiosco: [358, 978, 57],
+  fuente: [467, 1088, 64],
+};
+
+const TITULO_TO_ID = new Map<string, string>(PLANO_PUEBLO.filter((q) => q.clase !== 'calle').map((q) => [q.titulo, q.id]));
 
 const CARRIED_BY_ALLY_TEXT = 'Lo lleva un compañero';
 
@@ -50,379 +71,25 @@ export function sortTownFuseLocations(lugares: ReadonlyArray<string>): string[] 
 }
 
 function toCanvasX(wx: number): number {
-  return ORIGIN_X + (wx - LIMITES.x0) * PPM;
+  return 700 + wx * PPM;
 }
 
-function toCanvasY(wz: number): number {
-  return ORIGIN_Y + (wz - LIMITES.z0) * PPM;
+function toCanvasY(wz: number, altura = 0): number {
+  return 807.5 + (wz * SEN - altura * COS + 52.5) * PPM;
 }
 
-function splitLabelLines(title: string, maxCharsPerLine: number): string[] {
-  if (title.length <= maxCharsPerLine || !title.includes(' ')) {
-    return [title];
-  }
-  const words = title.split(' ');
-  if (words.length === 2) {
-    return words;
-  }
-  const lines: string[] = [];
-  let cur = '';
-  for (const w of words) {
-    const next = cur ? `${cur} ${w}` : w;
-    if (next.length > maxCharsPerLine && cur) {
-      lines.push(cur);
-      cur = w;
-    } else {
-      cur = next;
-    }
-  }
-  if (cur) lines.push(cur);
-  return lines;
-}
-
-function drawAntonLabel(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  cx: number,
-  cy: number,
-  fontSize: number,
-  maxLineChars: number,
-  fillStyle = '#1b1510',
-  strokeStyle = 'rgba(239, 230, 210, 0.92)',
-): void {
-  const lines = splitLabelLines(text, maxLineChars);
-  const lineH = fontSize * 1.08;
-  ctx.save();
-  ctx.font = `400 ${fontSize}px "Anton", system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  ctx.miterLimit = 2;
-  ctx.lineWidth = Math.max(3.5, fontSize * 0.24);
-  ctx.strokeStyle = strokeStyle;
-  ctx.fillStyle = fillStyle;
-  const startY = cy - ((lines.length - 1) * lineH) / 2;
-  for (let i = 0; i < lines.length; i++) {
-    const ly = startY + i * lineH;
-    ctx.strokeText(lines[i], cx, ly);
-    ctx.fillText(lines[i], cx, ly);
-  }
-  ctx.restore();
-}
-
-function paintVintagePaperBase(canvas: HTMLCanvasElement): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  ctx.clearRect(0, 0, BASE_W, BASE_H);
-
-  // 1. Warm aged parchment paper backdrop with soft radial darkening toward edges
-  const paperGrad = ctx.createRadialGradient(
-    BASE_W * 0.5,
-    BASE_H * 0.48,
-    120,
-    BASE_W * 0.5,
-    BASE_H * 0.5,
-    BASE_H * 0.68,
-  );
-  paperGrad.addColorStop(0, '#eee4cc');
-  paperGrad.addColorStop(0.65, '#e2d4b5');
-  paperGrad.addColorStop(1, '#cbb993');
-  ctx.fillStyle = paperGrad;
-  ctx.fillRect(0, 0, BASE_W, BASE_H);
-
-  // Subtle deterministic paper grain speckles (no flicker)
-  ctx.save();
-  let seed = 198407;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 0xffffffff;
-  };
-  for (let i = 0; i < 650; i++) {
-    const x = rand() * BASE_W;
-    const y = rand() * BASE_H;
-    const r = 0.6 + rand() * 1.5;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(92, 72, 46, 0.065)' : 'rgba(255, 250, 236, 0.08)';
-    ctx.fillRect(x, y, r, r);
-  }
-  ctx.restore();
-
-  // Faint fold creases (vertical half, horizontal thirds)
-  ctx.save();
-  ctx.strokeStyle = 'rgba(84, 66, 44, 0.13)';
-  ctx.lineWidth = 1.5;
+/** Circulo hecho a mano con marcador rojo, dos vueltas que no cierran igual. */
+function trazoMarcador(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, semilla: number): void {
   ctx.beginPath();
-  ctx.moveTo(BASE_W * 0.5, 16);
-  ctx.lineTo(BASE_W * 0.5, BASE_H - 16);
-  ctx.moveTo(16, BASE_H * 0.36);
-  ctx.lineTo(BASE_W - 16, BASE_H * 0.36);
-  ctx.moveTo(16, BASE_H * 0.68);
-  ctx.lineTo(BASE_W - 16, BASE_H * 0.68);
+  for (let i = 0; i <= 76; i++) {
+    const a = -2.2 + semilla + (i / 76) * Math.PI * 2 * 1.72;
+    const k = 1 + 0.045 * Math.sin(a * 2 + semilla * 3) + 0.05 * (i / 76);
+    const x = cx + Math.cos(a) * rx * k;
+    const y = cy + Math.sin(a) * ry * k;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
   ctx.stroke();
-  ctx.restore();
-
-  // Outer cartographic double frame
-  ctx.save();
-  ctx.strokeStyle = '#3a2f22';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(14, 14, BASE_W - 28, BASE_H - 28);
-  ctx.strokeStyle = 'rgba(58, 47, 34, 0.45)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(20, 20, BASE_W - 40, BASE_H - 40);
-  ctx.restore();
-
-  // Header band: VALDELUNA title (Anton) + 1984 subtitle + North compass
-  ctx.save();
-  ctx.font = '400 46px "Anton", system-ui, sans-serif';
-  ctx.fillStyle = '#1f1812';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('VALDELUNA', 38, 52);
-
-  ctx.font = '600 13px "IBM Plex Mono", monospace';
-  ctx.fillStyle = '#5c4b37';
-  ctx.fillText('PLANO MUNICIPAL · 1984', 39, 80);
-
-  // North Compass Rose (top right)
-  const compX = BASE_W - 62;
-  const compY = 56;
-  ctx.strokeStyle = '#3a2f22';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(compX, compY, 22, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // North arrow triangle pointing UP (-z)
-  ctx.fillStyle = '#8f2920';
-  ctx.beginPath();
-  ctx.moveTo(compX, compY - 19);
-  ctx.lineTo(compX - 6, compY - 2);
-  ctx.lineTo(compX + 6, compY - 2);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#3a2f22';
-  ctx.beginPath();
-  ctx.moveTo(compX, compY + 17);
-  ctx.lineTo(compX - 5, compY + 2);
-  ctx.lineTo(compX + 5, compY + 2);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.font = '400 15px "Anton", system-ui, sans-serif';
-  ctx.fillStyle = '#8f2920';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('N', compX - 34, compY - 2);
-  ctx.restore();
-
-  // Inner map boundary line
-  ctx.save();
-  ctx.strokeStyle = 'rgba(58, 47, 34, 0.32)';
-  ctx.lineWidth = 1.2;
-  ctx.strokeRect(ORIGIN_X, ORIGIN_Y, DRAW_W, DRAW_H);
-  ctx.restore();
-
-  // Subtle perimeter forest tree ring dots outside the town streets
-  ctx.save();
-  ctx.fillStyle = 'rgba(72, 86, 58, 0.22)';
-  for (let i = 0; i < 42; i++) {
-    const t = i / 41;
-    const tx = ORIGIN_X + 10 + t * (DRAW_W - 20);
-    ctx.beginPath();
-    ctx.arc(tx, ORIGIN_Y + 8 + ((i * 7) % 10), 4.5, 0, Math.PI * 2);
-    ctx.arc(tx, ORIGIN_Y + DRAW_H - 8 - ((i * 5) % 9), 4.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (let i = 0; i < 48; i++) {
-    const t = i / 47;
-    const ty = ORIGIN_Y + 14 + t * (DRAW_H - 28);
-    ctx.beginPath();
-    ctx.arc(ORIGIN_X + 8 + ((i * 3) % 8), ty, 4.5, 0, Math.PI * 2);
-    ctx.arc(ORIGIN_X + DRAW_W - 8 - ((i * 7) % 8), ty, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  const streets: ItemPlano[] = [];
-  const places: ItemPlano[] = [];
-  const buildings: ItemPlano[] = [];
-  for (const item of PLANO_PUEBLO) {
-    if (item.clase === 'calle') streets.push(item);
-    else if (item.clase === 'lugar') places.push(item);
-    else buildings.push(item);
-  }
-
-  // 2. Streets first (underneath everything)
-  ctx.save();
-  for (const st of streets) {
-    const cx = toCanvasX(st.x);
-    const cy = toCanvasY(st.z);
-    const rw = st.ancho * PPM;
-    const rh = st.fondo * PPM;
-    const rx = cx - rw / 2;
-    const ry = cy - rh / 2;
-
-    ctx.fillStyle = '#bfb195';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.strokeStyle = 'rgba(90, 76, 56, 0.55)';
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(rx, ry, rw, rh);
-  }
-
-  // Faint road centerlines
-  ctx.strokeStyle = 'rgba(244, 236, 214, 0.45)';
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([8, 8]);
-  for (const st of streets) {
-    const cx = toCanvasX(st.x);
-    const cy = toCanvasY(st.z);
-    const rw = st.ancho * PPM;
-    const rh = st.fondo * PPM;
-    ctx.beginPath();
-    if (rh >= rw) {
-      ctx.moveTo(cx, cy - rh / 2 + 6);
-      ctx.lineTo(cx, cy + rh / 2 - 6);
-    } else {
-      ctx.moveTo(cx - rw / 2 + 6, cy);
-      ctx.lineTo(cx + rw / 2 - 6, cy);
-    }
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // 3. Places (Parque & Portón norte)
-  for (const pl of places) {
-    const cx = toCanvasX(pl.x);
-    const cy = toCanvasY(pl.z);
-    const rw = Math.max(20, pl.ancho * PPM);
-    const rh = Math.max(12, pl.fondo * PPM);
-    const rx = cx - rw / 2;
-    const ry = cy - rh / 2;
-
-    if (pl.id === 'parque') {
-      ctx.save();
-      ctx.fillStyle = '#9aa982';
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#536243';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(rx, ry, rw, rh);
-
-      // Park cross walkways + central fountain circle
-      ctx.strokeStyle = 'rgba(226, 214, 186, 0.72)';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(rx + 6, cy);
-      ctx.lineTo(rx + rw - 6, cy);
-      ctx.moveTo(cx, ry + 6);
-      ctx.lineTo(cx, ry + rh - 6);
-      ctx.stroke();
-
-      ctx.fillStyle = '#75919b';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#3f535b';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Corner trees
-      ctx.fillStyle = 'rgba(65, 84, 48, 0.55)';
-      const treePts = [
-        [rx + 18, ry + 18],
-        [rx + rw - 18, ry + 18],
-        [rx + 18, ry + rh - 18],
-        [rx + rw - 18, ry + rh - 18],
-      ];
-      for (const [tx, ty] of treePts) {
-        ctx.beginPath();
-        ctx.arc(tx, ty, 8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-      drawAntonLabel(ctx, pl.titulo, cx, cy - 26, 20, 14, '#24301a');
-    } else if (pl.id === 'porton') {
-      ctx.save();
-      ctx.fillStyle = '#2b231d';
-      ctx.fillRect(rx - 6, ry - 4, rw + 12, rh + 8);
-      ctx.strokeStyle = '#a63429';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(rx - 6, ry - 4, rw + 12, rh + 8);
-      ctx.restore();
-      drawAntonLabel(ctx, pl.titulo, cx, ry + rh + 22, 19, 16, '#7a1f18');
-    } else {
-      ctx.save();
-      ctx.fillStyle = 'rgba(154, 144, 122, 0.55)';
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#4a3d2e';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.restore();
-      drawAntonLabel(ctx, pl.titulo, cx, cy, 17, 14);
-    }
-  }
-
-  // 4. Buildings
-  for (const b of buildings) {
-    const cx = toCanvasX(b.x);
-    const cy = toCanvasY(b.z);
-    const rw = Math.max(26, b.ancho * PPM);
-    const rh = Math.max(22, b.fondo * PPM);
-    const rx = cx - rw / 2;
-    const ry = cy - rh / 2;
-    const isPlanta = b.id === 'planta';
-
-    ctx.save();
-    // Soft ink drop shadow
-    ctx.fillStyle = 'rgba(42, 32, 20, 0.24)';
-    ctx.fillRect(rx + 3.5, ry + 3.5, rw, rh);
-
-    // Footprint fill
-    ctx.fillStyle = isPlanta ? '#cfa866' : '#c9b899';
-    ctx.fillRect(rx, ry, rw, rh);
-
-    if (isPlanta) {
-      // Subtle diagonal industrial stripes inside power plant
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(rx, ry, rw, rh);
-      ctx.clip();
-      ctx.strokeStyle = 'rgba(104, 64, 16, 0.25)';
-      ctx.lineWidth = 2;
-      for (let d = -rh; d < rw + rh; d += 10) {
-        ctx.beginPath();
-        ctx.moveTo(rx + d, ry);
-        ctx.lineTo(rx + d - rh, ry + rh);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    ctx.strokeStyle = isPlanta ? '#5c3410' : '#3a2e22';
-    ctx.lineWidth = isPlanta ? 2.6 : 1.8;
-    ctx.strokeRect(rx, ry, rw, rh);
-    ctx.restore();
-  }
-
-  // 5. Building labels painted last so text is never obscured by adjacent roof outlines
-  for (const b of buildings) {
-    const cx = toCanvasX(b.x);
-    const cy = toCanvasY(b.z);
-    const rw = Math.max(26, b.ancho * PPM);
-    const isPlanta = b.id === 'planta';
-    const fontSize = isPlanta ? 18 : rw >= 72 ? 18 : 16;
-    const maxChars = rw >= 80 ? 14 : 11;
-    drawAntonLabel(
-      ctx,
-      b.titulo,
-      cx,
-      cy,
-      fontSize,
-      maxChars,
-      isPlanta ? '#4d2305' : '#1b1510',
-    );
-  }
 }
 
 export interface TownMapProps {
@@ -449,7 +116,6 @@ export const TownMap: React.FC<TownMapProps> = ({
   className = '',
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Pinch-to-zoom & drag-to-pan state
@@ -497,22 +163,15 @@ export const TownMap: React.FC<TownMapProps> = ({
     [clampPan],
   );
 
-  // Layer 1: Paint vintage base map ONCE on mount (+ once more when Anton font finishes loading)
+  // Capa 1: el mapa ilustrado. Se carga solo cuando se abre por primera vez.
+  const [mapa, setMapa] = useState('');
   useEffect(() => {
-    const canvas = baseCanvasRef.current;
-    if (!canvas) return;
-    paintVintagePaperBase(canvas);
-
-    let cancelled = false;
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        if (!cancelled && baseCanvasRef.current) {
-          paintVintagePaperBase(baseCanvasRef.current);
-        }
-      });
-    }
+    let vivo = true;
+    void import('../game/assets/town3d/mapaValdeluna').then((m) => {
+      if (vivo) setMapa(m.MAPA_VALDELUNA);
+    });
     return () => {
-      cancelled = true;
+      vivo = false;
     };
   }, []);
 
@@ -521,7 +180,8 @@ export const TownMap: React.FC<TownMapProps> = ({
     if (mode !== 'captured') return new Set<string>();
     const set = new Set<string>();
     for (const lugar of lugares) {
-      const id = LUGAR_TO_BUILDING_ID.get(lugar);
+      // un fusible que se le cayo a alguien llega como "En el suelo, cerca de: Farmacia"
+      const id = LUGAR_TO_BUILDING_ID.get(lugar) ?? TITULO_TO_ID.get(lugar.split('cerca de: ')[1] ?? '');
       if (id) set.add(id);
     }
     return set;
@@ -547,124 +207,111 @@ export const TownMap: React.FC<TownMapProps> = ({
     ctx.clearRect(0, 0, BASE_W, BASE_H);
 
     if (mode === 'rescuer') {
-      // Nearby teammates strictly within < 25 m (NEVER fuses or monsters)
+      // Companeros a menos de 25 m (NUNCA fusibles ni monstruos)
       for (const mate of teammates) {
-        const dist = Math.hypot(mate.x - playerX, mate.z - playerZ);
-        if (dist >= MAX_TEAMMATE_DIST_M) continue;
+        if (Math.hypot(mate.x - playerX, mate.z - playerZ) >= MAX_TEAMMATE_DIST_M) continue;
         const mx = toCanvasX(mate.x);
         const my = toCanvasY(mate.z);
-
         ctx.save();
-        ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
         ctx.beginPath();
-        ctx.arc(mx, my, 10, 0, Math.PI * 2);
-        ctx.fill();
-
+        ctx.arc(mx, my, 14, 0, Math.PI * 2);
         ctx.fillStyle = mate.accentHex || '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(mx, my, 6.5, 0, Math.PI * 2);
         ctx.fill();
-
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 9;
+        ctx.strokeStyle = '#2a1a1e';
         ctx.stroke();
-
-        // Compact teammate name label
-        const shortName = mate.name.slice(0, 12);
-        ctx.font = '700 13px "DM Sans", system-ui, sans-serif';
-        const tw = ctx.measureText(shortName).width;
-        const pillW = tw + 12;
-        const pillH = 20;
-        const px = mx - pillW / 2;
-        const py = my + 12;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-        ctx.beginPath();
-        ctx.roundRect(px, py, pillW, pillH, 5);
-        ctx.fill();
-        ctx.fillStyle = '#f8fafc';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#fff3d6';
+        ctx.stroke();
+        const nombre = mate.name.slice(0, 12);
+        ctx.font = '400 25px "Anton", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(shortName, mx, py + pillH / 2 + 0.5);
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 8;
+        ctx.strokeStyle = '#2a1a1e';
+        ctx.strokeText(nombre, mx, my + 36);
+        ctx.fillStyle = '#fff3d6';
+        ctx.fillText(nombre, mx, my + 36);
         ctx.restore();
       }
 
-      // Local player position + viewing direction cone & arrow
-      const px = toCanvasX(playerX);
-      const py = toCanvasY(playerZ);
-      // World forward is (sin(yaw), cos(yaw)); map +x = right, +z = down (-z north = up)
-      const angle = Math.atan2(Math.cos(playerYaw), Math.sin(playerYaw));
-
+      // Yo: haz de linterna y flecha roja
       ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(angle);
-
-      // Viewing direction cone
-      const coneLen = 64;
-      const coneGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, coneLen);
-      coneGrad.addColorStop(0, 'rgba(220, 38, 38, 0.42)');
-      coneGrad.addColorStop(1, 'rgba(220, 38, 38, 0.02)');
-      ctx.fillStyle = coneGrad;
+      ctx.translate(toCanvasX(playerX), toCanvasY(playerZ));
+      // El frente es (sin(yaw), cos(yaw)); el norte (-z) queda arriba y el dibujo esta inclinado
+      ctx.rotate(Math.atan2(Math.cos(playerYaw) * SEN, Math.sin(playerYaw)));
+      const haz = ctx.createRadialGradient(0, 0, 8, 0, 0, 120);
+      haz.addColorStop(0, 'rgba(255, 243, 190, 0.85)');
+      haz.addColorStop(1, 'rgba(255, 243, 190, 0)');
+      ctx.fillStyle = haz;
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.arc(0, 0, coneLen, -0.46, 0.46);
+      ctx.arc(0, 0, 120, -0.46, 0.46);
       ctx.closePath();
       ctx.fill();
-
-      // Directional arrow body
-      ctx.fillStyle = '#dc2626';
-      ctx.strokeStyle = '#fffbeb';
-      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(16, 0);
-      ctx.lineTo(-10, -10);
-      ctx.lineTo(-5, 0);
-      ctx.lineTo(-10, 10);
+      ctx.moveTo(27, 0);
+      ctx.lineTo(-18, -18);
+      ctx.lineTo(-9, 0);
+      ctx.lineTo(-18, 18);
       ctx.closePath();
-      ctx.fill();
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 13;
+      ctx.strokeStyle = '#2a1a1e';
       ctx.stroke();
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#fff3d6';
+      ctx.stroke();
+      ctx.fillStyle = '#d42a22';
+      ctx.fill();
       ctx.restore();
     } else if (mode === 'captured') {
-      // Highlight buildings matching estado.lugares (NEVER monsters or teammates)
-      const pulse = reducedMotion ? 0.85 : 0.65 + 0.35 * Math.sin((pulsePhase / 24) * Math.PI * 2);
+      // Lugares con fusible, encerrados con marcador (NUNCA monstruos ni companeros)
+      const pulse = reducedMotion ? 1 : 0.8 + 0.2 * Math.sin((pulsePhase / 24) * Math.PI * 2);
+      let n = 0;
       for (const item of PLANO_PUEBLO) {
         if (!highlightedIds.has(item.id)) continue;
-        const cx = toCanvasX(item.x);
-        const cy = toCanvasY(item.z);
-        const rw = Math.max(28, item.ancho * PPM);
-        const rh = Math.max(24, item.fondo * PPM);
-        const rx = cx - rw / 2;
-        const ry = cy - rh / 2;
-
+        // Se encierra el nombre, que es lo que hay que dictar; las casas no tienen, y se encierra el edificio
+        const rotulo = ROTULOS[item.id];
+        const cx = rotulo ? rotulo[0] : toCanvasX(item.x);
+        const cy = rotulo ? rotulo[1] : toCanvasY(item.z, 3);
+        const rx = rotulo ? rotulo[2] + 20 : 58;
+        const ry = rotulo ? 36 : 54;
         ctx.save();
-        // Translucent crimson/amber highlight fill
-        ctx.fillStyle = `rgba(220, 38, 38, ${(0.22 + 0.14 * pulse).toFixed(3)})`;
-        ctx.fillRect(rx - 4, ry - 4, rw + 8, rh + 8);
+        ctx.globalAlpha = pulse;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 15;
+        ctx.strokeStyle = 'rgba(255, 243, 214, 0.75)';
+        trazoMarcador(ctx, cx, cy, rx, ry, n * 0.9);
+        ctx.lineWidth = 8;
+        ctx.strokeStyle = '#d3201c';
+        trazoMarcador(ctx, cx, cy, rx, ry, n * 0.9);
+        ctx.restore();
 
-        // Crisp double border
-        ctx.strokeStyle = `rgba(220, 38, 38, ${(0.75 + 0.25 * pulse).toFixed(3)})`;
-        ctx.lineWidth = 4.5;
-        ctx.strokeRect(rx - 4, ry - 4, rw + 8, rh + 8);
-
-        ctx.strokeStyle = 'rgba(254, 240, 138, 0.92)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(rx - 8, ry - 8, rw + 16, rh + 16);
-
-        // Pin marker at top edge of highlighted building
-        const pinY = ry - 12;
-        ctx.fillStyle = '#dc2626';
+        // Rayo
+        ctx.save();
+        ctx.translate(cx - rx - 8, cy - 14);
         ctx.beginPath();
-        ctx.arc(cx, pinY, 11, 0, Math.PI * 2);
+        ctx.arc(0, 0, 27, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffc933';
         ctx.fill();
-        ctx.strokeStyle = '#fef9c3';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#2a1a1e';
         ctx.stroke();
-
-        // Lightning dot inside pin
-        ctx.fillStyle = '#fef08a';
         ctx.beginPath();
-        ctx.arc(cx, pinY, 4, 0, Math.PI * 2);
+        ctx.moveTo(5, -18);
+        ctx.lineTo(-11, 3);
+        ctx.lineTo(-1, 3);
+        ctx.lineTo(-5, 18);
+        ctx.lineTo(11, -4);
+        ctx.lineTo(1, -4);
+        ctx.closePath();
+        ctx.fillStyle = '#2a1a1e';
         ctx.fill();
         ctx.restore();
+        n++;
       }
     }
   }, [mode, playerX, playerZ, playerYaw, teammates, highlightedIds, pulsePhase, reducedMotion]);
@@ -760,7 +407,7 @@ export const TownMap: React.FC<TownMapProps> = ({
       onPointerCancel={handlePointerEnd}
       onLostPointerCapture={handlePointerEnd}
       onWheel={handleWheel}
-      className={`relative overflow-hidden select-none touch-none rounded-md border border-amber-900/60 bg-[#d5c6a5] shadow-2xl ${
+      className={`relative overflow-hidden select-none touch-none rounded-md border border-amber-900/60 bg-[#d9cba6] shadow-2xl ${
         zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
       } ${className}`}
       style={{ aspectRatio: `${BASE_W} / ${BASE_H}` }}
@@ -773,12 +420,7 @@ export const TownMap: React.FC<TownMapProps> = ({
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
         }}
       >
-        <canvas
-          ref={baseCanvasRef}
-          width={BASE_W}
-          height={BASE_H}
-          className="block w-full h-full"
-        />
+        {mapa && <img src={mapa} alt="" draggable={false} className="block w-full h-full" />}
         <canvas
           ref={overlayCanvasRef}
           width={BASE_W}

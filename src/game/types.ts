@@ -154,6 +154,8 @@ export interface MultiplayerHudInfo {
   prologoInteractIsHold: boolean;
   prologoWaitingOthers: boolean;
   prologoClosingSec: number | null;
+  isPueblo: boolean;
+  townWaitingOthers: boolean;
   capturedIntroBootSec: number | null;
   controlRoomActive: boolean;
   controlRoomConsoleOpen: boolean;
@@ -218,6 +220,10 @@ export interface GameHudState {
   mapLoadingProgress: number | null;
   mapLoadingLabel: string;
   mapLoadingError: string | null;
+  townTransitionTitle: string | null;
+  townTransitionLabel: string;
+  townTransitionProgress: number | null;
+  townLoadingError: string | null;
   interactPrompt: string | null;
   hidingMode: 'none' | 'wardrobe' | 'under';
   oculto: boolean;

@@ -57,6 +57,7 @@ export interface ControlRoomSyncState {
   capturedSecrets: CapturedSecrets | null;
   activeStation: ControlRoomActiveStation;
   remainingSec: number;
+  isPueblo?: boolean;
 }
 
 const CLOCK_ORDER: ReadonlyArray<{ n: 1 | 2 | 3; id: ClockId; label: string; station: ControlRoomActiveStation }> = [
@@ -809,32 +810,40 @@ export class ControlRoomLevel {
   /**
    * Returns the closest interactive station strictly within < 1.3 m horizontally, or null.
    */
-  public getInteractTarget(playerPos: THREE.Vector3, radioPowered = false): ControlRoomInteractTarget | null {
+  public getInteractTarget(
+    playerPos: THREE.Vector3,
+    radioPowered = false,
+    isPueblo = false,
+  ): ControlRoomInteractTarget | null {
     let best: ControlRoomInteractTarget | null = null;
     const maxDist = CONTROL_ROOM_LIMITS.INTERACT_RADIUS;
 
     for (const anchor of this.stationAnchors) {
       const dist = Math.hypot(playerPos.x - anchor.x, playerPos.z - anchor.z);
       if (dist >= maxDist) continue;
-      const anchorActive = anchor.kind !== 'offline';
+      const disabledInPueblo =
+        isPueblo &&
+        (anchor.kind === 'clock' || anchor.kind === 'mine_lever' || anchor.kind === 'table');
+      const effectiveKind = disabledInPueblo ? 'offline' : anchor.kind;
+      const anchorActive = effectiveKind !== 'offline';
       const bestActive = best ? best.kind !== 'offline' : false;
       const wins =
         !best ||
         (anchorActive && !bestActive) ||
         (anchorActive === bestActive && dist < best.dist);
       if (wins) {
-        let prompt = anchor.prompt;
-        if (anchor.kind === 'mine_lever' && !radioPowered) {
+        let prompt = disabledInPueblo ? 'Sin conexión' : anchor.prompt;
+        if (!disabledInPueblo && anchor.kind === 'mine_lever' && !radioPowered) {
           prompt = 'No responde';
         }
         best = {
           id: anchor.id,
-          kind: anchor.kind,
-          station: anchor.station,
+          kind: effectiveKind,
+          station: disabledInPueblo ? null : anchor.station,
           prompt,
           x: anchor.x,
           z: anchor.z,
-          clockId: anchor.clockId,
+          clockId: disabledInPueblo ? undefined : anchor.clockId,
           dist,
         };
       }
@@ -891,9 +900,10 @@ export class ControlRoomLevel {
   ): void {
     if (!this.isLoaded || !this.group.visible) return;
 
-    const radioPowered = Boolean(sync.puzzleState?.radioPowered);
+    const isPueblo = Boolean(sync.isPueblo);
+    const radioPowered = isPueblo ? false : Boolean(sync.puzzleState?.radioPowered);
     const secrets = radioPowered ? sync.capturedSecrets : null;
-    const mineLampOn = Boolean(sync.puzzleState?.mineLampOn);
+    const mineLampOn = isPueblo ? false : Boolean(sync.puzzleState?.mineLampOn);
 
     // 1. Occasional dim fluorescent ceiling flicker
     if (this.ceilingLight) {
@@ -1019,12 +1029,13 @@ export class ControlRoomLevel {
     }
 
     // 6. Table torn map (`hoja_mapa`) and mark token (`ficha_marca`)
-    this.tornMapTexManager.sync(sync.tornMap);
+    const effectiveTornMap = isPueblo ? null : sync.tornMap;
+    this.tornMapTexManager.sync(effectiveTornMap);
     if (this.mapMarkTokenNode) {
-      const openZones = getOpenZones(sync.tornMap);
-      const mark = sync.tornMap?.marcaCapturado ?? null;
+      const openZones = getOpenZones(effectiveTornMap);
+      const mark = effectiveTornMap?.marcaCapturado ?? null;
       const showMark = Boolean(
-        mark && hasAnyFragment(sync.tornMap) && isHojaPointVisible(openZones, mark.u, mark.v),
+        mark && hasAnyFragment(effectiveTornMap) && isHojaPointVisible(openZones, mark.u, mark.v),
       );
       this.mapMarkTokenNode.visible = showMark;
       if (showMark && mark) {
@@ -1061,22 +1072,23 @@ export class ControlRoomLevel {
     const turnedCount = sync.puzzleState?.turnedValves.length ?? 0;
     const lakeDrained = Boolean(sync.puzzleState?.lakeDrained);
     const valvesKey = secrets ? secrets.ordenValvulas.join(',') : 'none';
+    const effectiveCustomText = this.mainCustomText ?? (isPueblo ? 'Señal de Valdeluna' : null);
     const renderKey =
-      this.mainCustomText !== null
-        ? `custom:${this.mainCustomText}`
+      effectiveCustomText !== null
+        ? `custom:${effectiveCustomText}`
         : !radioPowered || !secrets
           ? 'offline'
           : `online:${valvesKey}:${turnedCount}:${lakeDrained ? 1 : 0}:${burnedCount}/${heartsReq}`;
     const stateChanged = renderKey !== this.lastMainRenderKey;
 
     if (mainVisible) {
-      const animatingStatic = this.mainCustomText !== null || !radioPowered || !secrets;
+      const animatingStatic = effectiveCustomText !== null || !radioPowered || !secrets;
       this.mainAccum += dt;
       if (stateChanged || (animatingStatic && !reducedMotion && this.mainAccum >= minInterval)) {
         this.mainAccum = stateChanged ? 0 : this.mainAccum % minInterval;
         this.lastMainRenderKey = renderKey;
-        if (this.mainCustomText !== null) {
-          this.paintMainScreenCustom(this.mainCustomText, reducedMotion);
+        if (effectiveCustomText !== null) {
+          this.paintMainScreenCustom(effectiveCustomText, reducedMotion);
         } else if (!radioPowered || !secrets) {
           this.paintMainScreenOffline(reducedMotion);
         } else {

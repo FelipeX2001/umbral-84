@@ -372,25 +372,31 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
                 </span>
 
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                    hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                      ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
-                      : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
-                  }`}
-                  title="Corazones quemados"
-                >
-                  <Flame
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                        ? 'text-emerald-400'
-                        : 'text-amber-400'
-                    }`}
-                  />
-                  <span>
-                    {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                {hud.multiplayer.isPueblo ? (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-md border bg-[#04180c]/95 border-emerald-500/45 text-emerald-200 font-semibold">
+                    Valdeluna
                   </span>
-                </span>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                      hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                        ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
+                        : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
+                    }`}
+                    title="Corazones quemados"
+                  >
+                    <Flame
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    <span>
+                      {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                    </span>
+                  </span>
+                )}
               </>
             )}
 
@@ -651,7 +657,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   const batteryPct = Math.max(0, Math.min(100, (hud.battery / hud.maxBattery) * 100));
   const distractReady = hud.allyDistractCooldown <= 0.1;
   const isPrologo = Boolean(hud.multiplayer?.isPrologo);
+  const isPueblo = Boolean(hud.multiplayer?.isPueblo);
   const prologoWaitingOthers = Boolean(hud.multiplayer?.prologoWaitingOthers);
+  const townWaitingOthers = Boolean(hud.multiplayer?.townWaitingOthers);
   const prologoClosingSec = hud.multiplayer?.prologoClosingSec ?? null;
   const prologoValveTurning = hud.multiplayer?.prologoValveTurning ?? null;
   const prologoValveProgress = hud.multiplayer?.prologoValveProgress ?? 0;
@@ -756,7 +764,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : 'bg-slate-200/55 opacity-65'
             }`}
           />
-        {hud.multiplayer && hud.multiplayer.activeHeartBurnProgress > 0.02 && (
+        {hud.multiplayer && !isPueblo && hud.multiplayer.activeHeartBurnProgress > 0.02 && (
           <div className="mt-5 w-44 px-3 py-1.5 rounded-md bg-[#09040a]/90 border border-amber-500/70 shadow-lg">
             <div className="flex items-center justify-between text-[11px] font-semibold text-amber-200 mb-1">
               <span className="flex items-center gap-1">
@@ -924,25 +932,27 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
                 </span>
 
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                    hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                      ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
-                      : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
-                  }`}
-                  title="Corazones quemados"
-                >
-                  <Flame
-                    className={`w-3.5 h-3.5 shrink-0 ${
+                {!isPueblo && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
                       hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                        ? 'text-emerald-400'
-                        : 'text-amber-400'
+                        ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
+                        : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
                     }`}
-                  />
-                  <span>
-                    {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                    title="Corazones quemados"
+                  >
+                    <Flame
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    <span>
+                      {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                    </span>
                   </span>
-                </span>
+                )}
               </>
             )}
 
@@ -1106,11 +1116,13 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
 
           {!isPrologo &&
-            (hud.multiplayer.carriedPieceLabel ||
-              hud.multiplayer.hasWalkie ||
-              hud.multiplayer.hasKey) && (
+            (isPueblo
+              ? hud.multiplayer.hasWalkie
+              : hud.multiplayer.carriedPieceLabel ||
+                hud.multiplayer.hasWalkie ||
+                hud.multiplayer.hasKey) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-              {hud.multiplayer.carriedPieceLabel && (
+              {!isPueblo && hud.multiplayer.carriedPieceLabel && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-950/90 border border-sky-400/70 text-sky-100">
                   <Package className="w-3.5 h-3.5 text-sky-300 shrink-0" />
                   <span>Pieza: {hud.multiplayer.carriedPieceLabel}</span>
@@ -1122,7 +1134,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <span>Walkie</span>
                 </span>
               )}
-              {hud.multiplayer.hasKey && (
+              {!isPueblo && hud.multiplayer.hasKey && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-950/90 border border-amber-400/70 text-amber-100">
                   <KeyRound className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                   <span>Llave de la casa</span>
@@ -1133,8 +1145,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Rescuer Short Text Chat (walkie, forest phone, or living-room TV in prologue) */}
-      {hud.multiplayer && canUseChat && !matchVictory && !prologoWaitingOthers && (
+      {/* Rescuer Short Text Chat (walkie, forest phone, town booth, or living-room TV in prologue) */}
+      {hud.multiplayer && canUseChat && !matchVictory && !prologoWaitingOthers && !townWaitingOthers && (
         <div
           data-ui-control="true"
           className={`pointer-events-auto fixed left-3 sm:left-5 z-20 ${
@@ -1164,7 +1176,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ? 'Chat (Tele)'
                   : hud.multiplayer.hasWalkie
                     ? 'Chat (Walkie)'
-                    : 'Chat (Teléfono)'}
+                    : isPueblo
+                      ? 'Chat (Cabina)'
+                      : 'Chat (Teléfono)'}
               </span>
               {chatMessages.length > 0 && (
                 <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100">
@@ -1188,7 +1202,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                       ? 'Chat (Tele)'
                       : hud.multiplayer.hasWalkie
                         ? 'Canal Walkie'
-                        : 'Teléfono del bosque'}
+                        : isPueblo
+                          ? 'Cabina telefónica'
+                          : 'Teléfono del bosque'}
                   </span>
                 </div>
                 <button

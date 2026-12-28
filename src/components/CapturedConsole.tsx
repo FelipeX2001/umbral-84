@@ -177,6 +177,7 @@ interface CapturedConsoleProps {
   inControlRoom?: boolean;
   onClose?: () => void;
   isPrologo?: boolean;
+  isPueblo?: boolean;
   prologoHint?: string | null;
   prologoSkipVotes?: number;
   prologoSkipEligible?: number;
@@ -210,6 +211,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   inControlRoom = false,
   onClose,
   isPrologo = false,
+  isPueblo = false,
   prologoHint = null,
   prologoSkipVotes = 0,
   prologoSkipEligible = 0,
@@ -415,18 +417,24 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                 <span>{formatClockMMSS(remainingSec)}</span>
               </div>
 
-              <div
-                className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
-                  burnedCount >= heartsRequired
-                    ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
-                    : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
-                }`}
-              >
-                <Flame className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>
-                  CORAZONES {burnedCount}/{heartsRequired}
-                </span>
-              </div>
+              {isPueblo ? (
+                <div className="px-3 py-1.5 rounded border bg-[#041b0c] border-emerald-500/45 text-emerald-200 text-xs sm:text-sm font-bold tracking-wider uppercase">
+                  VALDELUNA
+                </div>
+              ) : (
+                <div
+                  className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
+                    burnedCount >= heartsRequired
+                      ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
+                      : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
+                  }`}
+                >
+                  <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    CORAZONES {burnedCount}/{heartsRequired}
+                  </span>
+                </div>
+              )}
             </>
           )}
 
@@ -495,21 +503,23 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
               <Radio className="h-3.5 w-3.5" />
               <span>Señal</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setLeftTab('map')}
-              className={`flex min-h-[38px] items-center gap-1.5 rounded border px-3.5 text-xs font-bold uppercase tracking-wider transition-colors ${
-                leftTab === 'map'
-                  ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100'
-                  : 'border-emerald-500/25 bg-[#020d06] text-emerald-400/80 hover:border-emerald-400/50 hover:text-emerald-200'
-              }`}
-            >
-              <MapIcon className="h-3.5 w-3.5" />
-              <span>Mapa</span>
-            </button>
+            {!isPueblo && (
+              <button
+                type="button"
+                onClick={() => setLeftTab('map')}
+                className={`flex min-h-[38px] items-center gap-1.5 rounded border px-3.5 text-xs font-bold uppercase tracking-wider transition-colors ${
+                  leftTab === 'map'
+                    ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100'
+                    : 'border-emerald-500/25 bg-[#020d06] text-emerald-400/80 hover:border-emerald-400/50 hover:text-emerald-200'
+                }`}
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                <span>Mapa</span>
+              </button>
+            )}
           </div>
 
-          {leftTab === 'map' ? (
+          {!isPueblo && leftTab === 'map' ? (
             !hasMapFragments ? (
               <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
                 <div className="max-w-sm rounded border border-emerald-500/40 bg-[#020d06]/90 px-6 py-7 space-y-2">
@@ -575,6 +585,22 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                 )}
               </div>
             )
+          ) : isPueblo ? (
+            <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
+              <CrtStaticCanvas reducedMotion={reducedMotion} />
+              <div className="relative z-10 max-w-md rounded border border-emerald-400/60 bg-[#020d06]/92 px-6 py-7 space-y-4 shadow-[0_0_28px_rgba(16,185,129,0.18)]">
+                <div className="flex items-center justify-center gap-2 text-emerald-400 text-xs tracking-[0.22em] uppercase">
+                  <Radio className="w-4 h-4" />
+                  <span>SEÑAL DE VALDELUNA</span>
+                </div>
+                <p className="text-base sm:text-lg font-bold text-emerald-200 leading-relaxed">
+                  Señal de Valdeluna
+                </p>
+                <p className="text-xs text-emerald-400/85 pt-2 border-t border-emerald-500/25">
+                  El chat y la voz siguen activos para comunicarte con tu equipo.
+                </p>
+              </div>
+            </div>
           ) : isPrologo ? (
             <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
               <CrtStaticCanvas reducedMotion={reducedMotion} />

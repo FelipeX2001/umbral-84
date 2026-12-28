@@ -87,6 +87,10 @@ const INITIAL_HUD: GameHudState = {
   mapLoadingProgress: null,
   mapLoadingLabel: '',
   mapLoadingError: null,
+  townTransitionTitle: null,
+  townTransitionLabel: '',
+  townTransitionProgress: null,
+  townLoadingError: null,
   interactPrompt: null,
   hidingMode: 'none',
   oculto: false,
@@ -415,14 +419,83 @@ export default function App() {
           />
         )}
 
-      {/* Cinematic & multiplayer respawn black transition fade */}
+      {/* Cinematic, multiplayer respawn & Valdeluna zone transition black fade */}
       {loadState.status === 'ready' &&
-        (hud.screen === 'cinematic_pool' || hud.screen === 'playing') &&
-        hud.cinematicFade > 0.005 && (
+        (hud.screen === 'cinematic_pool' ||
+          hud.screen === 'playing' ||
+          hud.townTransitionTitle !== null ||
+          hud.townLoadingError !== null) &&
+        (hud.cinematicFade > 0.005 || hud.townLoadingError !== null) && (
           <div
-            className="fixed inset-0 pointer-events-none z-15 bg-black"
-            style={{ opacity: hud.cinematicFade }}
+            className={`fixed inset-0 bg-black ${
+              hud.townLoadingError !== null
+                ? 'z-40 pointer-events-auto'
+                : hud.townTransitionTitle !== null
+                  ? 'z-30 pointer-events-none'
+                  : 'z-15 pointer-events-none'
+            }`}
+            style={{ opacity: hud.townLoadingError !== null ? 1 : hud.cinematicFade }}
           />
+        )}
+
+      {/* Valdeluna transition title, loading bar, waiting state & error retry */}
+      {loadState.status === 'ready' &&
+        (hud.townTransitionTitle !== null || hud.townLoadingError !== null) && (
+          <div
+            className={`fixed inset-0 z-40 flex flex-col items-center justify-center p-6 text-center ${
+              hud.townLoadingError !== null ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+            style={{
+              opacity: hud.townLoadingError !== null ? 1 : Math.min(1, hud.cinematicFade * 1.25),
+            }}
+          >
+            <div className="w-full max-w-xs space-y-3">
+              <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-wider text-slate-100 drop-shadow">
+                {hud.townTransitionTitle ?? 'Valdeluna'}
+              </h2>
+              {hud.townLoadingError ? (
+                <div className="space-y-3 pt-1">
+                  <p className="text-xs text-red-300 leading-relaxed">{hud.townLoadingError}</p>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.retryTownLoad()}
+                    className="w-full py-2.5 px-4 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reintentar</span>
+                  </button>
+                  {mpState.room && (
+                    <button
+                      type="button"
+                      onClick={handleLeaveMultiplayerRoom}
+                      className="w-full py-2 px-4 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors"
+                    >
+                      Salir de la sala
+                    </button>
+                  )}
+                </div>
+              ) : hud.multiplayer?.townWaitingOthers ? (
+                <p className="text-sm font-medium tracking-wide text-slate-200">
+                  Esperando a los demás
+                </p>
+              ) : hud.townTransitionProgress !== null ? (
+                <>
+                  <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
+                    <div
+                      className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                      style={{
+                        transform: `scaleX(${Math.max(0.03, Math.min(1, hud.townTransitionProgress))})`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-xs tracking-wide text-slate-300">
+                    {hud.townTransitionLabel || 'Cargando Valdeluna...'} (
+                    {Math.round(hud.townTransitionProgress * 100)}%)
+                  </p>
+                </>
+              ) : null}
+            </div>
+          </div>
         )}
 
       {/* CRT static burst on entering the 3D control room or switching roles mid-match */}
@@ -469,6 +542,7 @@ export default function App() {
             onReturnToLobby={() => mpClient.returnToLobby()}
             onLeaveMatch={handleLeaveMultiplayerRoom}
             isPrologo={hud.multiplayer.isPrologo}
+            isPueblo={hud.multiplayer.isPueblo}
             prologoHint={hud.multiplayer.prologoCapturedHint}
             prologoSkipVotes={hud.multiplayer.prologoSkipVotes}
             prologoSkipEligible={hud.multiplayer.prologoSkipEligible}
@@ -531,6 +605,8 @@ export default function App() {
         showTouchControls &&
         !hud.tornMapPanel &&
         !hud.multiplayer?.prologoWaitingOthers &&
+        !hud.multiplayer?.townWaitingOthers &&
+        hud.townTransitionTitle === null &&
         (!isCapturedRole ||
           (Boolean(hud.multiplayer?.controlRoomActive) &&
             !hud.multiplayer?.controlRoomConsoleOpen)) && (

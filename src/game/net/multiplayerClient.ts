@@ -1,13 +1,16 @@
 import { CatModelId } from '../characters';
 import {
   AccionPrologo,
+  AccionPueblo,
   CapturedSecrets,
   ChatMessage,
   ClientMessage,
   DifficultyId,
   DoorSyncState,
   EstadoPrologo,
+  EstadoPueblo,
   EventoPrologo,
+  EventoPuebloCliente,
   HeartId,
   IntroSyncState,
   isPlayerRole,
@@ -28,6 +31,7 @@ import {
   TornMapEvent,
   VoiceSignalData,
   Zona,
+  ZonaPartida,
 } from '../../shared/protocol';
 import { MonsterEvent, MonsterSnapshot } from '../../shared/monsterShared';
 
@@ -45,6 +49,18 @@ function getDevPreferredRoleFromUrl(): PlayerRole | undefined {
     const params = new URLSearchParams(window.location.search);
     const rol = params.get('rol');
     return isPlayerRole(rol) ? rol : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getDevInitialZonaFromUrl(): 'bosque' | 'pueblo' | undefined {
+  try {
+    if (!import.meta.env?.DEV) return undefined;
+    if (typeof window === 'undefined') return undefined;
+    const params = new URLSearchParams(window.location.search);
+    const zona = params.get('zona');
+    return zona === 'pueblo' ? 'pueblo' : undefined;
   } catch {
     return undefined;
   }
@@ -101,6 +117,7 @@ export interface MultiplayerClientState {
   myRole: PlayerRole | null;
   room: RoomSnapshot | null;
   prologoState: EstadoPrologo | null;
+  puebloState: EstadoPueblo | null;
   puzzleState: PublicPuzzleState | null;
   tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
@@ -186,6 +203,26 @@ export interface MultiplayerEventHandlers {
     puzzleState?: PublicPuzzleState;
     tornMap?: PublicTornMapState;
     serverTime: number;
+  }) => void;
+  onZonaInicio?: (payload: {
+    zona: ZonaPartida;
+    room: RoomSnapshot;
+    spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+    playersState: Record<string, RemotePlayerSnapshot>;
+    estado: EstadoPueblo;
+    remainingSec: number;
+    serverTime: number;
+  }) => void;
+  onPuebloEstado?: (payload: {
+    estado: EstadoPueblo;
+    serverTime: number;
+  }) => void;
+  onPuebloEvento?: (payload: {
+    evento: EventoPuebloCliente;
+    serverTime: number;
+  }) => void;
+  onPuebloAviso?: (payload: {
+    texto: string;
   }) => void;
   onWorldSnapshot?: (payload: {
     serverTime: number;
@@ -300,6 +337,7 @@ export class MultiplayerClient {
   private reconnectToken: string | null = null;
   private room: RoomSnapshot | null = null;
   private prologoState: EstadoPrologo | null = null;
+  private puebloState: EstadoPueblo | null = null;
   private puzzleState: PublicPuzzleState | null = null;
   private tornMap: PublicTornMapState | null = null;
   private capturedSecrets: CapturedSecrets | null = null;
@@ -378,6 +416,7 @@ export class MultiplayerClient {
       myRole: this.resolveMyRole(),
       room: this.room,
       prologoState: this.prologoState,
+      puebloState: this.puebloState,
       puzzleState: this.puzzleState,
       tornMap: this.tornMap,
       capturedSecrets: this.capturedSecrets,
@@ -611,6 +650,9 @@ export class MultiplayerClient {
         if (msg.room.phase !== 'prologo') {
           this.prologoState = null;
         }
+        if (msg.room.zona !== 'pueblo') {
+          this.puebloState = null;
+        }
         this.puzzleState = msg.puzzleState ?? null;
         this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
@@ -669,17 +711,21 @@ export class MultiplayerClient {
             });
           }
         } else if (msg.room.phase === 'playing') {
-          for (const ev of this.eventListeners) {
-            ev.onRejoinedMatch?.({
-              room: msg.room,
-              spawn: msg.spawn,
-              doors: msg.doors,
-              hidingSpots: msg.hidingSpots ?? {},
-              playersState: msg.playersState,
-              puzzleState: msg.puzzleState,
-              tornMap: msg.tornMap,
-              serverTime: msg.serverTime,
-            });
+          // When reconnecting/late-joining mid-town, the server immediately sends `zona_inicio`.
+          // Do not trigger the forest preload flow in that case.
+          if (msg.room.zona !== 'pueblo') {
+            for (const ev of this.eventListeners) {
+              ev.onRejoinedMatch?.({
+                room: msg.room,
+                spawn: msg.spawn,
+                doors: msg.doors,
+                hidingSpots: msg.hidingSpots ?? {},
+                playersState: msg.playersState,
+                puzzleState: msg.puzzleState,
+                tornMap: msg.tornMap,
+                serverTime: msg.serverTime,
+              });
+            }
           }
         }
         return;
@@ -694,7 +740,11 @@ export class MultiplayerClient {
         if (msg.room.phase !== 'prologo') {
           this.prologoState = null;
         }
+        if (msg.room.zona !== 'pueblo') {
+          this.puebloState = null;
+        }
         if (msg.room.phase === 'lobby' && wasInSession) {
+          this.puebloState = null;
           this.puzzleState = null;
           this.tornMap = null;
           this.capturedSecrets = null;
@@ -709,6 +759,7 @@ export class MultiplayerClient {
       case 'match_loading': {
         this.room = msg.room;
         this.prologoState = null;
+        this.puebloState = null;
         this.puzzleState = msg.puzzleState ?? null;
         this.tornMap = msg.tornMap ?? null;
         this.capturedSecrets = msg.capturedSecrets ?? null;
@@ -736,6 +787,7 @@ export class MultiplayerClient {
       case 'match_intro': {
         this.room = msg.room;
         this.prologoState = null;
+        this.puebloState = null;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
         if (msg.tornMap) this.tornMap = msg.tornMap;
         this.victory = null;
@@ -771,6 +823,7 @@ export class MultiplayerClient {
       case 'prologo_inicio': {
         this.room = msg.room;
         this.prologoState = msg.estado;
+        this.puebloState = null;
         this.errorCode = null;
         this.errorMessage = null;
         this.noticeMessage = null;
@@ -814,6 +867,7 @@ export class MultiplayerClient {
       case 'match_started': {
         this.room = msg.room;
         this.prologoState = null;
+        this.puebloState = null;
         if (msg.puzzleState) this.puzzleState = msg.puzzleState;
         if (msg.tornMap) this.tornMap = msg.tornMap;
         if (msg.capturedSecrets !== undefined) this.capturedSecrets = msg.capturedSecrets;
@@ -835,6 +889,61 @@ export class MultiplayerClient {
             tornMap: msg.tornMap,
             remainingSec: msg.remainingSec,
             serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'zona_inicio': {
+        this.room = msg.room;
+        this.prologoState = null;
+        this.puebloState = msg.estado;
+        this.errorCode = null;
+        this.errorMessage = null;
+        this.noticeMessage = null;
+        this.stateSeq = 0;
+        this.serverClockOffsetMs = msg.serverTime - Date.now();
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onZonaInicio?.({
+            zona: msg.zona,
+            room: msg.room,
+            spawns: msg.spawns,
+            playersState: msg.playersState,
+            estado: msg.estado,
+            remainingSec: msg.remainingSec,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'pueblo_estado': {
+        this.puebloState = msg.estado;
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onPuebloEstado?.({
+            estado: msg.estado,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'pueblo_evento': {
+        for (const ev of this.eventListeners) {
+          ev.onPuebloEvento?.({
+            evento: msg.evento,
+            serverTime: msg.serverTime,
+          });
+        }
+        return;
+      }
+
+      case 'pueblo_aviso': {
+        for (const ev of this.eventListeners) {
+          ev.onPuebloAviso?.({
+            texto: msg.texto,
           });
         }
         return;
@@ -1050,6 +1159,7 @@ export class MultiplayerClient {
       case 'time_up': {
         this.room = msg.room;
         this.prologoState = null;
+        this.puebloState = null;
         this.puzzleState = null;
         this.tornMap = null;
         this.capturedSecrets = null;
@@ -1067,6 +1177,7 @@ export class MultiplayerClient {
       case 'match_ended': {
         this.room = msg.room;
         this.prologoState = null;
+        this.puebloState = null;
         this.puzzleState = null;
         this.tornMap = null;
         this.capturedSecrets = null;
@@ -1096,6 +1207,7 @@ export class MultiplayerClient {
           this.playerId = null;
           this.reconnectToken = null;
           this.prologoState = null;
+          this.puebloState = null;
           this.puzzleState = null;
           this.tornMap = null;
           this.capturedSecrets = null;
@@ -1122,6 +1234,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.prologoState = null;
+    this.puebloState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1129,6 +1242,7 @@ export class MultiplayerClient {
     this.victory = null;
     this.pendingOpenMessages.length = 0;
     const preferredRole = getDevPreferredRoleFromUrl();
+    const zonaInicial = getDevInitialZonaFromUrl();
     this.sendOrQueue({
       type: 'create_room',
       version: PROTOCOL_VERSION,
@@ -1136,6 +1250,7 @@ export class MultiplayerClient {
       catId,
       difficulty,
       ...(preferredRole ? { preferredRole } : {}),
+      ...(zonaInicial ? { zonaInicial } : {}),
     });
   }
 
@@ -1145,6 +1260,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.prologoState = null;
+    this.puebloState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1171,6 +1287,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.prologoState = null;
+    this.puebloState = null;
     this.attemptingSavedResume = true;
     this.pendingOpenMessages.length = 0;
     this.sendOrQueue({
@@ -1198,6 +1315,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.prologoState = null;
+    this.puebloState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;
@@ -1286,6 +1404,20 @@ export class MultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'prologo_accion', accion });
+  }
+
+  public sendZonaLista(zona: ZonaPartida): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'zona_lista', zona });
+  }
+
+  public sendPuebloAccion(accion: AccionPueblo): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'pueblo_accion', accion });
   }
 
   public sendToggleDoor(objectId: string, nodeName: string): void {
@@ -1396,6 +1528,7 @@ export class MultiplayerClient {
     this.playerId = null;
     this.reconnectToken = null;
     this.prologoState = null;
+    this.puebloState = null;
     this.puzzleState = null;
     this.tornMap = null;
     this.capturedSecrets = null;

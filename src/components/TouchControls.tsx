@@ -467,25 +467,29 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                 </button>
               )}
 
-              {/* Torn Map Toggle (appears once the 1st fragment is found) */}
-              {hud.multiplayer && hud.tornMapView?.hasAnyFragment && onToggleMap && (
-                <button
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onToggleMap();
-                  }}
-                  className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                    hud.tornMapView.open
-                      ? 'bg-amber-500/90 border-amber-200 text-slate-950'
-                      : 'bg-[#0b1526]/90 border-amber-500/60 text-amber-200'
-                  }`}
-                  aria-label={hud.tornMapView.open ? 'Guardar mapa' : 'Ver mapa'}
-                >
-                  <MapIcon className="w-4 h-4" />
-                  <span>Mapa</span>
-                </button>
-              )}
+              {/* Map Toggle (Forest torn map once 1st fragment found, or Valdeluna town map) */}
+              {hud.multiplayer &&
+                (hud.tornMapView?.hasAnyFragment || Boolean(hud.townMapView)) &&
+                onToggleMap && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onToggleMap();
+                    }}
+                    className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      hud.tornMapView?.open || hud.townMapView?.open
+                        ? 'bg-amber-500/90 border-amber-200 text-slate-950'
+                        : 'bg-[#0b1526]/90 border-amber-500/60 text-amber-200'
+                    }`}
+                    aria-label={
+                      hud.tornMapView?.open || hud.townMapView?.open ? 'Guardar mapa' : 'Ver mapa'
+                    }
+                  >
+                    <MapIcon className="w-4 h-4" />
+                    <span>Mapa</span>
+                  </button>
+                )}
 
               {/* Toggle Flashlight On/Off */}
               <button

@@ -1290,7 +1290,7 @@ export class Level2OtherSideScene {
    * pale moon disc with subtle atmospheric halo, and faint wispy clouds. Adds zero scene lighting.
    */
   private buildNightSkyDome(): void {
-    const geo = new THREE.SphereGeometry(240, 32, 20);
+    const geo = new THREE.SphereGeometry(120, 32, 20);
     this.ownGeometries.push(geo);
 
     const uniforms = {

@@ -15,6 +15,8 @@ import {
   CABINAS,
   crearColisionesPueblo,
   OBJETOS_PUEBLO,
+  PUNTO_CAMPANA,
+  SALIDA,
   type ObjetoPueblo,
   type PiezaPueblo,
 } from '../assets/town3d/townLayout';
@@ -54,8 +56,10 @@ const PLANTA_Z = -131;
 
 // --- Module-level CPU buffer cache (no GPU objects) for background prefetch ---
 
+type TownBufferKey = PiezaPueblo | PropName;
+
 interface TownBufferCache {
-  props: Map<PiezaPueblo, ArrayBuffer>;
+  props: Map<TownBufferKey, ArrayBuffer>;
   naturaleza: ArrayBuffer | null;
   sueloBosqueUrl: string | null;
 }
@@ -68,19 +72,23 @@ const bufferCache: TownBufferCache = {
 
 let prefetchInFlight: Promise<void> | null = null;
 
-function getUniqueTownPieces(): PiezaPueblo[] {
-  const seen = new Set<PiezaPueblo>();
-  const list: PiezaPueblo[] = [];
+function getUniqueTownPieces(): TownBufferKey[] {
+  const seen = new Set<TownBufferKey>();
+  const list: TownBufferKey[] = [];
   for (const obj of OBJETOS_PUEBLO) {
     if (!seen.has(obj.prop)) {
       seen.add(obj.prop);
       list.push(obj.prop);
     }
   }
+  if (!seen.has('fusible')) {
+    seen.add('fusible');
+    list.push('fusible');
+  }
   return list;
 }
 
-async function fetchPieceBuffer(prop: PiezaPueblo): Promise<ArrayBuffer> {
+async function fetchPieceBuffer(prop: TownBufferKey): Promise<ArrayBuffer> {
   const cached = bufferCache.props.get(prop);
   if (cached) return cached;
   const buf = prop === 'fuente_leones' ? await getFuenteBuffer() : await getPropBuffer(prop);
@@ -315,11 +323,21 @@ interface TownLightAnchor {
   y: number;
   z: number;
   isFire: boolean;
+  isExit?: boolean;
   zone: number;
   color: number;
   intensity: number;
   distance: number;
   phase: number;
+}
+
+interface LooseFuseSlot {
+  root: THREE.Group;
+  mesh: THREE.Object3D;
+  halo: THREE.Sprite;
+  baseY: number;
+  active: boolean;
+  fuseId: string;
 }
 
 interface TreeLodBlock {
@@ -380,6 +398,22 @@ export class TownStage {
 
   // Trees LOD blocks
   private treeBlocks: TreeLodBlock[] = [];
+
+  // Mission props: fuse template, reusable loose fuse pool, installed fuses on planta, exit beacon
+  private fuseTemplate: THREE.Group | null = null;
+  private fuseGlowMat: THREE.SpriteMaterial | null = null;
+  private readonly looseFusePool: LooseFuseSlot[] = [];
+  private readonly installedFuseNodes: THREE.Object3D[] = [];
+  private salidaBeaconGroup: THREE.Group | null = null;
+  private salidaBeamMat: THREE.MeshBasicMaterial | null = null;
+  private salidaRingMat: THREE.MeshBasicMaterial | null = null;
+  private salidaOpen = false;
+  private portonWorldPos = { x: 0, y: 1.8, z: -150 };
+  private iglesiaCampanaWorldPos = {
+    x: PUNTO_CAMPANA.x,
+    y: PUNTO_CAMPANA.y + 8.5,
+    z: PUNTO_CAMPANA.z,
+  };
 
   // Reusable scratch buffers (zero per-frame allocations)
   private readonly _tmpMat = new THREE.Matrix4();
@@ -530,17 +564,282 @@ export class TownStage {
     }
     this.buildTreeBlocks(natGltf.scene);
 
-    // 6. Collect dynamic PointLight anchors (fires + streetlamps)
+    // 5b. Load reusable 'fusible' model for loose fuses, installed fuses on planta, and carried visuals
+    onProgress?.({ progress: 0.93, label: 'Preparando fusibles y salida...' });
+    await this.loadFuseAndExitVisuals(loader);
+    if (this.disposed) return;
+
+    // 6. Collect dynamic PointLight anchors (fires + streetlamps + exit light anchor)
     this.buildLightAnchors();
 
     // Ensure gate starts strictly CLOSED (both leaves at 0)
     this.ponerPorton(0, true);
     this.moverPalanca(0, true);
     this.ponerLuz(false, true);
+    this.ponerFusiblesPuestos(0);
+    this.ponerSalidaVisible(false);
 
     this.applyTextureAnisotropy();
     this.isLoaded = true;
     onProgress?.({ progress: 1, label: 'Valdeluna lista' });
+  }
+
+  private createSoftRadialGlowTexture(
+    innerRgba: string,
+    midRgba: string,
+    outerRgba: string,
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+      grad.addColorStop(0, innerRgba);
+      grad.addColorStop(0.45, midRgba);
+      grad.addColorStop(1, outerRgba);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.ownedTextures.add(tex);
+    return tex;
+  }
+
+  private async loadFuseAndExitVisuals(loader: GLTFLoader): Promise<void> {
+    // Record porton and iglesia world positions for 3D audio
+    const portonObj = OBJETOS_PUEBLO.find((o) => o.id === 'porton');
+    if (portonObj) {
+      this.portonWorldPos = { x: portonObj.x, y: portonObj.y + 1.8, z: portonObj.z };
+    }
+    const iglesiaObj = OBJETOS_PUEBLO.find((o) => o.id === 'iglesia');
+    if (iglesiaObj) {
+      this.iglesiaCampanaWorldPos = { x: iglesiaObj.x, y: iglesiaObj.y + 9.0, z: iglesiaObj.z };
+    }
+
+    // Load 'fusible' prop template once
+    const fuseBuf = await fetchPieceBuffer('fusible');
+    if (this.disposed) return;
+    const fuseGltf = await loader.parseAsync(fuseBuf, '');
+    if (this.disposed) return;
+
+    if (fuseGltf?.scene) {
+      const tpl = fuseGltf.scene;
+      tpl.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = false;
+          child.receiveShadow = true;
+          if (child.geometry) {
+            this.ownedGeometries.add(child.geometry);
+          }
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            if (!m) continue;
+            this.ownedMaterials.add(m);
+            this.registerMaterialTextures(m);
+            const std = m as THREE.MeshStandardMaterial;
+            if ('emissive' in std && std.emissive) {
+              // Subtle warm electrical emissive tint so loose/installed fuses are readable in dark rooms
+              if (std.emissive.r === 0 && std.emissive.g === 0 && std.emissive.b === 0) {
+                std.emissive.setHex(0x6ad6ff);
+                std.emissiveIntensity = 0.28;
+              }
+            }
+          }
+        }
+      });
+      this.fuseTemplate = tpl;
+    }
+
+    // Shared soft halo material for loose fuses
+    const fuseGlowTex = this.createSoftRadialGlowTexture(
+      'rgba(180, 236, 255, 0.72)',
+      'rgba(96, 200, 255, 0.24)',
+      'rgba(96, 200, 255, 0)',
+    );
+    this.fuseGlowMat = new THREE.SpriteMaterial({
+      map: fuseGlowTex,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.ownedMaterials.add(this.fuseGlowMat);
+
+    // Pre-allocate pool of 3 reusable loose fuse rigs (never recreated on pueblo_estado)
+    for (let i = 0; i < 3; i++) {
+      this.createLooseFusePoolSlot();
+    }
+
+    // Mount 3 installed fuse meshes on `planta` at fusible_1, fusible_2, fusible_3 (scale 0.75)
+    const plantaObj = OBJETOS_PUEBLO.find((o) => o.id === 'planta');
+    if (plantaObj && this.fuseTemplate) {
+      const slotNames = ['fusible_1', 'fusible_2', 'fusible_3'] as const;
+      for (const slotName of slotNames) {
+        const pt = PROP_INFO.planta.puntos[slotName];
+        if (!pt) continue;
+        const w = localAMundo(plantaObj, pt[0], pt[1], pt[2]);
+        const fuseNode = this.cloneFuseForCarry();
+        if (!fuseNode) continue;
+        fuseNode.name = `planta_${slotName}`;
+        fuseNode.position.set(w.x, w.y, w.z);
+        fuseNode.rotation.set(0, plantaObj.yaw, 0);
+        fuseNode.visible = false;
+        this.group.add(fuseNode);
+        this.installedFuseNodes.push(fuseNode);
+      }
+    }
+
+    // Soft exit light beacon at SALIDA (visible once north gate is open)
+    const beaconGroup = new THREE.Group();
+    beaconGroup.name = 'valdeluna_salida_beacon';
+    beaconGroup.position.set(SALIDA.x, SALIDA.y, SALIDA.z);
+    beaconGroup.visible = false;
+
+    const ringTex = this.createSoftRadialGlowTexture(
+      'rgba(145, 255, 214, 0.55)',
+      'rgba(74, 222, 178, 0.22)',
+      'rgba(74, 222, 178, 0)',
+    );
+    const ringGeo = new THREE.PlaneGeometry(SALIDA.radio * 2.1, SALIDA.radio * 2.1);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.ownedGeometries.add(ringGeo);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      map: ringTex,
+      transparent: true,
+      opacity: 0.7,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    this.ownedMaterials.add(ringMat);
+    this.salidaRingMat = ringMat;
+
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.06;
+    ringMesh.renderOrder = 4;
+    beaconGroup.add(ringMesh);
+
+    const beamGeo = new THREE.CylinderGeometry(1.1, 2.8, 12, 20, 1, true);
+    beamGeo.translate(0, 6, 0);
+    this.ownedGeometries.add(beamGeo);
+
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x7ef2cc,
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.ownedMaterials.add(beamMat);
+    this.salidaBeamMat = beamMat;
+
+    const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+    beamMesh.renderOrder = 4;
+    beaconGroup.add(beamMesh);
+
+    this.group.add(beaconGroup);
+    this.salidaBeaconGroup = beaconGroup;
+  }
+
+  private createLooseFusePoolSlot(): LooseFuseSlot {
+    const root = new THREE.Group();
+    root.name = `town_loose_fuse_${this.looseFusePool.length}`;
+    root.visible = false;
+
+    const mesh = this.cloneFuseForCarry() ?? new THREE.Group();
+    mesh.position.set(0, 0.08, 0);
+    root.add(mesh);
+
+    const halo = new THREE.Sprite(this.fuseGlowMat ?? undefined);
+    halo.scale.set(0.92, 0.92, 1);
+    halo.position.set(0, 0.24, 0);
+    halo.renderOrder = 4;
+    root.add(halo);
+
+    this.group.add(root);
+    const slot: LooseFuseSlot = {
+      root,
+      mesh,
+      halo,
+      baseY: 0,
+      active: false,
+      fuseId: '',
+    };
+    this.looseFusePool.push(slot);
+    return slot;
+  }
+
+  /**
+   * Returns a lightweight clone of the 'fusible' model at scale 0.75 sharing geometries/materials
+   * owned by TownStage (caller must detach before TownStage.dispose() and never dispose geometry/material).
+   */
+  public cloneFuseForCarry(): THREE.Object3D | null {
+    if (!this.fuseTemplate) return null;
+    const clone = this.fuseTemplate.clone(true);
+    clone.scale.setScalar(0.75);
+    clone.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.castShadow = false;
+        child.receiveShadow = true;
+        child.userData.sharedGeometry = true;
+        child.userData.sharedMaterial = true;
+      }
+    });
+    return clone;
+  }
+
+  /** Updates pooled loose fuse meshes in-place without allocating new GPU objects. */
+  public syncSueltos(sueltos: ReadonlyArray<{ id: string; x: number; y: number; z: number }>): void {
+    while (this.looseFusePool.length < sueltos.length) {
+      this.createLooseFusePoolSlot();
+    }
+    for (let i = 0; i < this.looseFusePool.length; i++) {
+      const slot = this.looseFusePool[i];
+      if (i < sueltos.length) {
+        const f = sueltos[i];
+        slot.active = true;
+        slot.fuseId = f.id;
+        slot.baseY = f.y;
+        slot.root.position.set(f.x, f.y, f.z);
+        slot.root.visible = true;
+      } else {
+        slot.active = false;
+        slot.fuseId = '';
+        slot.root.visible = false;
+      }
+    }
+  }
+
+  /** Shows `puestos` installed fuses (0..3) at planta's fusible_1..fusible_3 sockets. */
+  public ponerFusiblesPuestos(puestos: number): void {
+    for (let i = 0; i < this.installedFuseNodes.length; i++) {
+      this.installedFuseNodes[i].visible = i < puestos;
+    }
+  }
+
+  /** Toggles the soft exit light & beacon at SALIDA once the north gate is open. */
+  public ponerSalidaVisible(abierta: boolean): void {
+    this.salidaOpen = abierta;
+    if (this.salidaBeaconGroup) {
+      this.salidaBeaconGroup.visible = abierta;
+    }
+  }
+
+  public isPortonMoving(): boolean {
+    return Math.abs(this.portonTarget - this.portonCurrent) > 0.002;
+  }
+
+  public getPortonWorldPos(): { x: number; y: number; z: number } {
+    return this.portonWorldPos;
+  }
+
+  public getIglesiaCampanaWorldPos(): { x: number; y: number; z: number } {
+    return this.iglesiaCampanaWorldPos;
   }
 
   private registerMaterialTextures(mat: THREE.Material): void {
@@ -994,6 +1293,19 @@ export class TownStage {
         });
       }
     }
+    // Exit soft light anchor (active only once porton >= 1, uses existing pooled PointLights)
+    this.lightAnchors.push({
+      x: SALIDA.x,
+      y: SALIDA.y + 3.0,
+      z: SALIDA.z,
+      isFire: false,
+      isExit: true,
+      zone: 0,
+      color: 0x7ef2cc,
+      intensity: 18.0,
+      distance: 24,
+      phase: 0,
+    });
   }
 
   private initPooledLights(): void {
@@ -1007,7 +1319,7 @@ export class TownStage {
   }
 
   private buildNightSkyDome(): void {
-    const geo = new THREE.SphereGeometry(240, 32, 20);
+    const geo = new THREE.SphereGeometry(120, 32, 20);
     this.ownedGeometries.add(geo);
 
     const uniforms = { uTime: { value: 0 } };
@@ -1296,6 +1608,29 @@ export class TownStage {
       }
     }
 
+    // 4b. Gentle pulse for loose fuses & exit beacon
+    if (this.looseFusePool.length > 0) {
+      for (let i = 0; i < this.looseFusePool.length; i++) {
+        const slot = this.looseFusePool[i];
+        if (!slot.active) continue;
+        if (reducedMotion) {
+          slot.mesh.position.y = 0.08;
+          slot.halo.scale.set(0.92, 0.92, 1);
+        } else {
+          const phase = elapsed * 2.4 + i * 1.7;
+          slot.mesh.position.y = 0.08 + Math.sin(phase) * 0.035;
+          slot.mesh.rotation.y = elapsed * 0.85 + i * 1.1;
+          const s = 0.86 + Math.sin(phase * 1.3) * 0.1;
+          slot.halo.scale.set(s, s, 1);
+        }
+      }
+    }
+    if (this.salidaOpen && this.salidaBeamMat && this.salidaRingMat) {
+      const pulse = reducedMotion ? 1.0 : 0.85 + 0.15 * Math.sin(elapsed * 2.1);
+      this.salidaBeamMat.opacity = 0.12 * pulse;
+      this.salidaRingMat.opacity = 0.72 * pulse;
+    }
+
     // 5. Distance culling & near/_lejos LOD swaps for perimeter trees
     const preset = getQualityPreset(this.quality, this.isTouchDevice);
     const maxDist = Math.max(98, preset.drawDistance);
@@ -1321,7 +1656,7 @@ export class TownStage {
       }
     }
 
-    // 6. Position the 4 constant non-shadow PointLights on the 4 nearest active fires/streetlamps
+    // 6. Position the 4 constant non-shadow PointLights on the 4 nearest active fires/streetlamps/exit
     for (let i = 0; i < MAX_TOWN_POINT_LIGHTS; i++) {
       this._nearestIdx[i] = -1;
       this._nearestDistSq[i] = Infinity;
@@ -1329,7 +1664,11 @@ export class TownStage {
 
     for (let i = 0; i < this.lightAnchors.length; i++) {
       const a = this.lightAnchors[i];
-      if (!a.isFire && a.zone > this.litZonesUpTo) continue;
+      if (a.isExit) {
+        if (!this.salidaOpen) continue;
+      } else if (!a.isFire && a.zone > this.litZonesUpTo) {
+        continue;
+      }
       const dx = a.x - px;
       const dz = a.z - pz;
       const d2 = dx * dx + dz * dz;
@@ -1389,6 +1728,14 @@ export class TownStage {
     this.fireEmissives.length = 0;
     this.lightAnchors.length = 0;
     this.treeBlocks.length = 0;
+    this.looseFusePool.length = 0;
+    this.installedFuseNodes.length = 0;
+    this.fuseTemplate = null;
+    this.fuseGlowMat = null;
+    this.salidaBeaconGroup = null;
+    this.salidaBeamMat = null;
+    this.salidaRingMat = null;
+    this.salidaOpen = false;
     this.nightSkyDome = null;
     this.nightSkyUniforms = null;
     this.portonIzqNode = null;

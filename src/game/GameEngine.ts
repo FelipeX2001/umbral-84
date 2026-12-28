@@ -34,7 +34,7 @@ import {
   setWalkieSignalVisible,
   WALKIE_SIGNAL_DURATION_SEC,
 } from './assets/walkieModel';
-import { abrirPorton, INICIOS_PUEBLO } from './assets/town3d/townLayout';
+import { abrirPorton, INICIOS_PUEBLO, PUNTO_CAMPANA, PUNTO_PLANTA } from './assets/town3d/townLayout';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -79,6 +79,7 @@ import { MultiplayerClient } from './net/multiplayerClient';
 import { VoiceChatManager, VoiceUiSnapshot } from './net/voiceChat';
 import {
   AccionPrologo,
+  AccionPueblo,
   ClockId,
   DoorSyncState,
   EstadoPrologo,
@@ -129,6 +130,8 @@ import {
   QualityLevel,
   SubtitleCue,
 } from './types';
+
+const ALCANCE_PUEBLO = 2.2;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -518,6 +521,7 @@ export class GameEngine {
     | { kind: 'torn_map_box'; zona: Zona }
     | { kind: 'torn_map_stash_open' }
     | { kind: 'torn_map_stash_battery' }
+    | { kind: 'pueblo'; accion: AccionPueblo; key: string }
     | null = null;
   private tornMapOpenZona: Zona | null = null;
   private tornMapMelodiaFlashIndex: number | null = null;
@@ -526,6 +530,11 @@ export class GameEngine {
   private tornMapErrorNonce = 0;
   private tornMapMelodiaTimers: number[] = [];
   private holdingMap = false;
+  private townMapOpen = false;
+  private townMapHudSyncAccum = 0;
+  private localCarriedFuseNode: THREE.Object3D | null = null;
+  private lastTownActionKey = '';
+  private lastTownActionAtMs = 0;
   private localHoldingMapNode: THREE.Object3D | null = null;
   private localHoldingWalkieNode: THREE.Object3D | null = null;
   private walkieSignalTimer = 0;
@@ -3041,10 +3050,14 @@ export class GameEngine {
           this.townStage.ponerLuz(estado.luz, false);
           this.townStage.ponerPorton(estado.porton, false);
           this.townStage.moverPalanca(estado.luz ? 1 : 0, false);
+          this.townStage.ponerFusiblesPuestos(estado.puestos);
+          this.townStage.syncSueltos(estado.sueltos);
+          this.townStage.ponerSalidaVisible(estado.porton >= 1);
           if (estado.porton >= 1 && !this.townPortonCollisionOpened) {
             abrirPorton(this.townStage.collision);
             this.townPortonCollisionOpened = true;
           }
+          this.syncTownCarriedFuseVisuals(estado);
         }
         if (this.townWaitingOthers && this.townReadySent) {
           this.townWaitingOthers = false;
@@ -3082,6 +3095,9 @@ export class GameEngine {
           }
           this.remotePlayers.syncFromSnapshot(players, st.playerId, serverTime);
           const pState = st.puzzleState;
+          if (this.townActive && this.townStage?.isLoaded && this.townEstado) {
+            this.syncTownCarriedFuseVisuals(this.townEstado);
+          }
           if (!this.townActive && pState && this.level2OtherSide?.isLoaded) {
             this.remotePlayers.syncCarriedPieces(pState, (pid) =>
               this.level2OtherSide!.getPieceTemplate(pid),
@@ -3680,9 +3696,16 @@ export class GameEngine {
 
   public triggerToggleMap(): void {
     if (!this.isMultiplayer || !this.mpClient || this.screen !== 'playing') return;
-    if (this.townActive || this.prologoActive) return;
+    if (this.prologoActive) return;
     const st = this.mpClient.getState();
     if (st.myRole === 'capturado') return;
+    if (this.townActive) {
+      if (this.townWaitingOthers || this.townTransitioning) return;
+      this.townMapOpen = !this.townMapOpen;
+      this.townMapHudSyncAccum = 0;
+      this.emitHud();
+      return;
+    }
     if (this.holdingMap) {
       this.setHoldingMap(false);
       this.emitHud();
@@ -3707,6 +3730,52 @@ export class GameEngine {
     if (!this.holdingMap) return;
     this.setHoldingMap(false);
     this.emitHud();
+  }
+
+  public closeTownMapView(): void {
+    if (!this.townMapOpen) return;
+    this.townMapOpen = false;
+    this.emitHud();
+  }
+
+  private sendTownActionRateLimited(accion: AccionPueblo, key: string): void {
+    const now = performance.now();
+    if (key === this.lastTownActionKey && now - this.lastTownActionAtMs < 400) {
+      return;
+    }
+    this.lastTownActionKey = key;
+    this.lastTownActionAtMs = now;
+    this.mpClient?.sendPuebloAccion(accion);
+    this.audio.playSelectTick();
+  }
+
+  private syncTownCarriedFuseVisuals(estado: EstadoPueblo | null): void {
+    if (!this.townStage?.isLoaded) return;
+    const myId = this.mpClient?.getState().playerId ?? null;
+    this.remotePlayers.syncTownCarriedFuses(estado?.llevan ?? null, () =>
+      this.townStage?.cloneFuseForCarry() ?? null,
+    );
+
+    const localCarry = Boolean(
+      myId && estado && (estado.llevan[myId] ?? 0) > 0 && !this.controlRoomActive,
+    );
+    if (localCarry) {
+      if (!this.localCarriedFuseNode) {
+        const fuse = this.townStage.cloneFuseForCarry();
+        if (fuse) {
+          fuse.position.set(0.18, 0.24, -0.22);
+          fuse.rotation.set(0.18, 0.3, 0.35);
+          const attachParent = this.playerRig.body ?? this.playerRig.root;
+          attachParent.add(fuse);
+          this.localCarriedFuseNode = fuse;
+        }
+      }
+      if (this.localCarriedFuseNode) {
+        this.localCarriedFuseNode.visible = this.settings.cameraView !== 'first_person';
+      }
+    } else if (this.localCarriedFuseNode) {
+      this.localCarriedFuseNode.visible = false;
+    }
   }
 
   private syncHoldingMapVisuals(): void {
@@ -3811,6 +3880,7 @@ export class GameEngine {
     if (evento.tipo === 'porton_abierto') {
       if (this.townStage?.isLoaded) {
         this.townStage.ponerPorton(1, false);
+        this.townStage.ponerSalidaVisible(true);
         if (!this.townPortonCollisionOpened) {
           abrirPorton(this.townStage.collision);
           this.townPortonCollisionOpened = true;
@@ -3833,7 +3903,12 @@ export class GameEngine {
       this.emitHud();
     } else if (evento.tipo === 'campana') {
       this.townStage?.sonarCampana();
-      this.audio.playCheckpoint();
+      const bellPos = this.townStage?.getIglesiaCampanaWorldPos() ?? {
+        x: PUNTO_CAMPANA.x,
+        y: PUNTO_CAMPANA.y + 8.5,
+        z: PUNTO_CAMPANA.z,
+      };
+      this.audio.playChurchBell(bellPos);
     } else if (evento.tipo === 'pista') {
       this.showSubtitle({ speaker: 'Valdeluna', text: evento.texto, tone: 'ally' }, 4.5);
       this.emitHud();
@@ -3841,7 +3916,12 @@ export class GameEngine {
   }
 
   private disposeTownStage(): void {
+    this.audio.stopTownMissionAudio();
     this.townActive = false;
+    this.townMapOpen = false;
+    this.townMapHudSyncAccum = 0;
+    this.lastTownActionKey = '';
+    this.lastTownActionAtMs = 0;
     this.townEstado = null;
     this.townPortonCollisionOpened = false;
     this.townReadySent = false;
@@ -3854,6 +3934,11 @@ export class GameEngine {
     this.townLoadingError = null;
     this.townLastZonaInicio = null;
     this.townPrefetchTriggered = false;
+    if (this.localCarriedFuseNode) {
+      this.localCarriedFuseNode.parent?.remove(this.localCarriedFuseNode);
+      this.localCarriedFuseNode = null;
+    }
+    this.remotePlayers.clearTownCarriedFuses();
     if (this.townStage) {
       if (this.monsterView.group.parent === this.townStage.group) {
         this.townStage.group.remove(this.monsterView.group);
@@ -4029,7 +4114,7 @@ export class GameEngine {
       this.fpHandRig.root.visible = false;
       if (ok && this.controlRoom?.isLoaded) {
         this.enterControlRoomScene(false);
-        this.controlRoom.setMainScreenText('Señal de Valdeluna');
+        this.controlRoom.setMainScreenText(null);
       } else {
         this.enterControlRoomFallback();
       }
@@ -4060,6 +4145,11 @@ export class GameEngine {
       await Promise.all([loadWalkieTemplate().catch(() => null), this.monsterView.cargar()]);
       if (seq !== this.mpLoadSeq || this.disposed) return;
 
+      if (this.localCarriedFuseNode) {
+        this.localCarriedFuseNode.parent?.remove(this.localCarriedFuseNode);
+        this.localCarriedFuseNode = null;
+      }
+      this.remotePlayers.clearTownCarriedFuses();
       if (this.townStage) {
         this.townStage.group.parent?.remove(this.townStage.group);
         this.townStage.dispose();
@@ -4069,7 +4159,8 @@ export class GameEngine {
       nextStage = new TownStage();
       nextStage.setRendererCapabilities(
         this.renderer.capabilities.getMaxAnisotropy(),
-        this.isSoftwareGl,
+        !this.isSoftwareGl,
+        this.isTouchDevice,
       );
       nextStage.setQuality(this.activeQuality);
 
@@ -4108,12 +4199,16 @@ export class GameEngine {
     nextStage.group.add(this.monsterView.group);
     this.monsterView.group.visible = true;
     this.townActive = true;
+    this.townMapOpen = false;
     this.levelId = 'level3_town';
 
-    // Apply initial town mission visual & collision state
+    // Apply initial town mission visual & collision state (including reconnect / late-join)
     nextStage.ponerLuz(payload.estado.luz, true);
     nextStage.ponerPorton(payload.estado.porton, true);
     nextStage.moverPalanca(payload.estado.luz ? 1 : 0, true);
+    nextStage.ponerFusiblesPuestos(payload.estado.puestos);
+    nextStage.syncSueltos(payload.estado.sueltos);
+    nextStage.ponerSalidaVisible(payload.estado.porton >= 1);
     if (payload.estado.porton >= 1) {
       abrirPorton(nextStage.collision);
       this.townPortonCollisionOpened = true;
@@ -4158,6 +4253,7 @@ export class GameEngine {
     this.remotePlayers.applyQuality(this.activeQuality);
     this.monsterView.applyQuality(this.activeQuality);
     this.remotePlayers.syncFromSnapshot(payload.playersState, myId, payload.serverTime);
+    this.syncTownCarriedFuseVisuals(payload.estado);
     this.syncHeldWalkieVisuals(0);
 
     this.setActiveSceneVisibility('level3_town');
@@ -6559,6 +6655,11 @@ export class GameEngine {
     this.isMultiplayer = true;
     this.mpRemainingSec = room.remainingSec;
     this.townActive = isPueblo;
+    this.townMapOpen = false;
+    if (isPueblo && !this.townEstado) {
+      this.townEstado = this.mpClient?.getState().puebloState ?? null;
+    }
+    this.audio.stopTownMissionAudio();
     this.levelId = isPueblo ? 'level3_town' : 'level2_other_side';
     if (this.townStage) {
       this.townStage.setVisible(false);
@@ -6584,10 +6685,14 @@ export class GameEngine {
     if (ok && this.controlRoom?.isLoaded) {
       this.enterControlRoomScene(true);
       if (isPueblo) {
-        this.controlRoom.setMainScreenText('Señal de Valdeluna');
+        this.controlRoom.setMainScreenText(null);
       }
     } else {
       this.enterControlRoomFallback();
+    }
+    if (isPueblo) {
+      this.townReadySent = true;
+      this.mpClient?.sendZonaLista('pueblo');
     }
     this.emitHud();
   }
@@ -6966,6 +7071,7 @@ export class GameEngine {
         activeStation: this.controlRoomStation,
         remainingSec: this.mpRemainingSec,
         isPueblo: this.townActive,
+        puebloState: this.townEstado ?? mpState?.puebloState ?? null,
       },
       this.reducedMotion,
     );
@@ -7962,6 +8068,10 @@ export class GameEngine {
         this.closeTornMapPanel();
         return;
       }
+      if (this.screen === 'playing' && this.townMapOpen) {
+        this.closeTownMapView();
+        return;
+      }
       if (this.screen === 'playing' && this.holdingMap) {
         this.closeTornMapView();
         return;
@@ -8146,6 +8256,7 @@ export class GameEngine {
     // Allow touching/clicking the 3D table map sheet when zoomed into `table`
     if (
       this.controlRoomActive &&
+      !this.townActive &&
       this.controlRoomStation === 'table' &&
       this.controlRoom?.isLoaded &&
       this.mpClient
@@ -8795,6 +8906,7 @@ export class GameEngine {
       this.updateMultiplayerLive(dt, 0, false);
       if (this.isInTown()) {
         this.townStage!.update(dt, this.elapsed, this.playerPos, this.reducedMotion);
+        this.audio.stopTownMissionAudio();
       } else if (this.level2OtherSide?.isLoaded) {
         this.level2OtherSide.updateAtmosphere(
           dt,
@@ -9660,8 +9772,105 @@ export class GameEngine {
       }
       } else {
         this.mpNearPhonePost = this.isMultiplayer && this.townStage!.isNearCabina(this.playerPos, 3.0);
-        this.activeInteractPrompt = null;
-        this.activeInteractTarget = null;
+
+        // Valdeluna mission contextual interactions (<= 2.2 m, closest to screen center)
+        const estado = this.townEstado ?? this.mpClient?.getState().puebloState ?? null;
+        const myId = this.mpClient?.getState().playerId ?? null;
+        let nextPrompt: string | null = null;
+        let nextTarget: { kind: 'pueblo'; accion: AccionPueblo; key: string } | null = null;
+
+        if (this.isMultiplayer && estado && myId) {
+          this.camera.getWorldDirection(this._camForwardDir);
+          const camPos = this.camera.position;
+          let bestScore = Infinity;
+
+          const considerTarget = (
+            tx: number,
+            ty: number,
+            tz: number,
+            prompt: string,
+            accion: AccionPueblo,
+            key: string,
+          ) => {
+            if (Math.abs(ty - this.playerPos.y) >= 1.7) return;
+            const dist = Math.hypot(tx - this.playerPos.x, tz - this.playerPos.z);
+            if (dist > ALCANCE_PUEBLO) return;
+
+            this._toInteractTarget.set(tx - camPos.x, ty + 0.35 - camPos.y, tz - camPos.z);
+            const len = this._toInteractTarget.length();
+            if (len < 0.01) return;
+            const dot = this._toInteractTarget.dot(this._camForwardDir) / len;
+            // Forgiving cone when standing right beside a loose fuse or control point, still ranked by screen center
+            const minDot = dist < 1.35 ? -0.3 : 0.15;
+            if (dot < minDot) return;
+
+            const score = (1 - dot) * 2.4 + dist * 0.28;
+            if (score < bestScore) {
+              bestScore = score;
+              nextPrompt = prompt;
+              nextTarget = { kind: 'pueblo', accion, key };
+            }
+          };
+
+          // 1. Loose fuses visible in estado.sueltos
+          for (let i = 0; i < estado.sueltos.length; i++) {
+            const f = estado.sueltos[i];
+            considerTarget(
+              f.x,
+              f.y,
+              f.z,
+              'Tomar fusible',
+              { accion: 'tomar_fusible', id: f.id },
+              `tomar_fusible:${f.id}`,
+            );
+          }
+
+          // 2. Power plant fuse box & lever (PUNTO_PLANTA)
+          const myCarried = estado.llevan[myId] ?? 0;
+          if (myCarried > 0) {
+            considerTarget(
+              PUNTO_PLANTA.x,
+              PUNTO_PLANTA.y + 0.85,
+              PUNTO_PLANTA.z,
+              'Poner fusible',
+              { accion: 'poner_fusible' },
+              'poner_fusible',
+            );
+          } else if (estado.puestos === estado.total && !estado.luz) {
+            considerTarget(
+              PUNTO_PLANTA.x,
+              PUNTO_PLANTA.y + 0.85,
+              PUNTO_PLANTA.z,
+              'Bajar la palanca',
+              { accion: 'bajar_palanca' },
+              'bajar_palanca',
+            );
+          }
+
+          // 3. Church bell (PUNTO_CAMPANA) when ready (campana === 0)
+          if (estado.campana === 0) {
+            considerTarget(
+              PUNTO_CAMPANA.x,
+              PUNTO_CAMPANA.y + 0.85,
+              PUNTO_CAMPANA.z,
+              'Tocar la campana',
+              { accion: 'tocar_campana' },
+              'tocar_campana',
+            );
+          }
+        }
+
+        const prevPrompt = this.activeInteractPrompt;
+        this.activeInteractPrompt = nextPrompt;
+        this.activeInteractTarget = nextTarget;
+        if (prevPrompt !== nextPrompt) {
+          this.emitHud();
+        }
+
+        if (input.interactPressed && nextTarget) {
+          const t = nextTarget as { kind: 'pueblo'; accion: AccionPueblo; key: string };
+          this.sendTownActionRateLimited(t.accion, t.key);
+        }
       }
     } else {
       this.playerPos.y = targetFloorY;
@@ -10536,6 +10745,52 @@ export class GameEngine {
       this.townStage!.update(dt, this.elapsed, this.playerPos, this.reducedMotion);
       this.sceneBgColor.setHex(0x0a1426);
       this.townFog.color.setHex(0x0a1426);
+
+      // Update local carried fuse visibility (hidden in 1P)
+      if (this.localCarriedFuseNode && this.townEstado) {
+        const myId = this.mpClient?.getState().playerId ?? null;
+        const carrying = Boolean(myId && (this.townEstado.llevan[myId] ?? 0) > 0);
+        this.localCarriedFuseNode.visible = carrying && this.settings.cameraView !== 'first_person';
+      }
+
+      // 3D spatial mission audio: nearest loose fuse hum (<= 9 m) & north gate motor while advancing
+      let nearestFusePos: { x: number; y: number; z: number } | null = null;
+      let nearestFuseDist = Infinity;
+      const sueltos = this.townEstado?.sueltos;
+      if (sueltos && sueltos.length > 0) {
+        for (let i = 0; i < sueltos.length; i++) {
+          const f = sueltos[i];
+          const d = Math.hypot(
+            f.x - this.playerPos.x,
+            f.y - this.playerPos.y,
+            f.z - this.playerPos.z,
+          );
+          if (d < nearestFuseDist) {
+            nearestFuseDist = d;
+            nearestFusePos = { x: f.x, y: f.y, z: f.z };
+          }
+        }
+      }
+      const gateMoving = Boolean(
+        this.townStage!.isPortonMoving() ||
+          (this.townEstado?.luz && this.townEstado.porton > 0 && this.townEstado.porton < 1),
+      );
+      this.audio.updateTownMissionAudio(
+        true,
+        nearestFusePos,
+        nearestFuseDist,
+        gateMoving,
+        this.townStage!.getPortonWorldPos(),
+      );
+
+      // Refresh rescuer TownMap overlay smoothly while open without pausing gameplay
+      if (this.townMapOpen) {
+        this.townMapHudSyncAccum += dt;
+        if (this.townMapHudSyncAccum >= 0.08) {
+          this.townMapHudSyncAccum = 0;
+          this.emitHud();
+        }
+      }
     } else if (activeScene) {
       this._enemyTrailScratch.length = 0;
       for (let i = 0; i < activeEnemies.length; i++) {
@@ -10710,7 +10965,7 @@ export class GameEngine {
           isSprinting,
           aplastado: this.lowCeilingSquish,
           oculto: this.oculto,
-          holdingMap: this.holdingMap,
+          holdingMap: this.townActive ? false : this.holdingMap,
           beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
           beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
         });
@@ -10763,9 +11018,7 @@ export class GameEngine {
         ? 'Ayuda a tus amigos por el teléfono'
         : (mpState?.prologoState?.objetivo ?? 'Se oye una voz en la casa. Busca la tele')
       : isTown
-        ? mpState?.myRole === 'capturado'
-          ? 'Señal de Valdeluna'
-          : (this.townEstado?.objetivo ?? mpState?.puebloState?.objetivo ?? 'Explora Valdeluna')
+        ? (this.townEstado?.objetivo ?? mpState?.puebloState?.objetivo ?? 'Explora Valdeluna')
         : this.levelId === 'level1_pool'
           ? 'Intro cinematográfica: La Piscina'
           : isOtherSide
@@ -10832,7 +11085,7 @@ export class GameEngine {
           : this.controlRoomInteractPrompt
         : this.prologoActive
           ? this.prologoInteractTarget?.label ?? null
-          : isOtherSide
+          : isOtherSide || isTown
             ? this.activeInteractPrompt
             : null,
       hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
@@ -10995,7 +11248,7 @@ export class GameEngine {
             if (!this.controlRoomActive || !this.controlRoomStation || !this.controlRoom) return null;
             if (this.controlRoomStation === 'console') {
               if (isPueblo) {
-                return 'Señal de Valdeluna';
+                return 'Consola de Valdeluna';
               }
               if (isPrologo) {
                 return 'Consola central';
@@ -11003,6 +11256,9 @@ export class GameEngine {
               return ps?.radioPowered ? 'Consola central' : 'Tus amigos deben encender la torre de radio';
             }
             if (this.controlRoomStation === 'table') {
+              if (isPueblo) {
+                return 'Mapa de Valdeluna';
+              }
               return hasAnyFragment(st.tornMap)
                 ? 'Toca un fragmento encontrado para marcar'
                 : 'Tus amigos no han encontrado el mapa';
@@ -11060,6 +11316,37 @@ export class GameEngine {
           playerX: this.playerPos.x,
           playerZ: this.playerPos.z,
           difficulty: st.room.difficulty,
+        };
+      })(),
+      townHud: (() => {
+        if (!this.isMultiplayer || !isTown || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        const estado = this.townEstado ?? st.puebloState ?? null;
+        if (!estado) return null;
+        const myId = st.playerId;
+        return {
+          total: estado.total,
+          puestos: estado.puestos,
+          llevo: myId ? (estado.llevan[myId] ?? 0) : 0,
+          luz: estado.luz,
+          porton: estado.porton,
+          campana: estado.campana,
+          enSalida: estado.enSalida,
+          faltan: estado.faltan,
+          objetivo: estado.objetivo,
+          lugares: estado.lugares ?? [],
+        };
+      })(),
+      townMapView: (() => {
+        if (!this.isMultiplayer || !isTown || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        if (st.myRole === 'capturado') return null;
+        return {
+          open: this.townMapOpen,
+          playerX: this.playerPos.x,
+          playerZ: this.playerPos.z,
+          playerYaw: this.playerYaw,
+          teammates: this.townMapOpen ? this.remotePlayers.getNearbyTeammates(this.playerPos, 25) : [],
         };
       })(),
     });

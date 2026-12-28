@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useEffect, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { RotateCcw, X } from 'lucide-react';
 import { CapturedConsole, CrtStaticCanvas } from './components/CapturedConsole';
 import { RadioChat } from './components/RadioChat';
 import { GameHud } from './components/GameHud';
@@ -11,6 +11,7 @@ import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TornMapOverlay } from './components/TornMapOverlay';
+import { TownMap } from './components/TownMap';
 import { TouchControls } from './components/TouchControls';
 import LogoNoMaulles from './components/LogoNoMaulles';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
@@ -98,6 +99,8 @@ const INITIAL_HUD: GameHudState = {
   multiplayer: null,
   tornMapPanel: null,
   tornMapView: null,
+  townHud: null,
+  townMapView: null,
 };
 
 interface ModelLoadState {
@@ -543,6 +546,7 @@ export default function App() {
             onLeaveMatch={handleLeaveMultiplayerRoom}
             isPrologo={hud.multiplayer.isPrologo}
             isPueblo={hud.multiplayer.isPueblo}
+            puebloState={mpState.puebloState}
             prologoHint={hud.multiplayer.prologoCapturedHint}
             prologoSkipVotes={hud.multiplayer.prologoSkipVotes}
             prologoSkipEligible={hud.multiplayer.prologoSkipEligible}
@@ -641,6 +645,54 @@ export default function App() {
             showTouchControls={showTouchControls}
             onClose={() => engineRef.current?.closeTornMapView()}
           />
+        )}
+
+      {/* Valdeluna Town Map Overlay (non-pausing; thumbstick stays active on touch devices) */}
+      {loadState.status === 'ready' &&
+        hud.screen === 'playing' &&
+        !isCapturedRole &&
+        hud.townMapView?.open && (
+          <div
+            aria-label="Plano de Valdeluna"
+            className={
+              showTouchControls
+                ? 'pointer-events-none fixed inset-0 z-30 flex items-start justify-center px-3 pt-12 pb-36 landscape:items-center landscape:pt-10 landscape:pb-4 landscape:px-36'
+                : 'pointer-events-none fixed inset-0 z-30 flex items-center justify-center p-4 sm:p-6'
+            }
+          >
+            <div
+              data-ui-control="true"
+              className="pointer-events-auto relative flex flex-col max-h-full max-w-full rounded-md border border-amber-900/60 bg-[#120e09]/92 p-2 shadow-[0_18px_50px_rgba(0,0,0,0.85)]"
+              style={{
+                width: showTouchControls
+                  ? 'min(88vw, calc((100dvh - 12rem) * 0.815))'
+                  : 'min(90vw, 520px, calc((100dvh - 6.5rem) * 0.815))',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 px-1 text-amber-100">
+                <span className="text-xs font-bold tracking-wider uppercase truncate">
+                  Plano de Valdeluna
+                </span>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.closeTownMapView()}
+                  aria-label="Guardar mapa"
+                  className="flex h-8 w-8 items-center justify-center rounded-md border border-amber-200/40 bg-[#1e1810] text-amber-100 transition hover:border-amber-200 hover:bg-[#2a2117]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <TownMap
+                mode="rescuer"
+                playerX={hud.townMapView.playerX}
+                playerZ={hud.townMapView.playerZ}
+                playerYaw={hud.townMapView.playerYaw}
+                teammates={hud.townMapView.teammates}
+                reducedMotion={hud.reducedMotion}
+                className="w-full"
+              />
+            </div>
+          </div>
         )}
 
       {/* Torn Map Lock Panel (bottom overlay; game does not pause) */}

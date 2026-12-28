@@ -75,6 +75,17 @@ export class RetroSynthAudio {
   private prologuePortalGain: GainNode | null = null;
   private prologuePortalPanner: PannerNode | null = null;
 
+  // Continuous Valdeluna spatial beds (pre-allocated once on unlock, zero per-frame allocation)
+  private townFuseOsc1: OscillatorNode | null = null;
+  private townFuseOsc2: OscillatorNode | null = null;
+  private townFuseGain: GainNode | null = null;
+  private townFusePanner: PannerNode | null = null;
+
+  private townGateOsc: OscillatorNode | null = null;
+  private townGateNoise: AudioBufferSourceNode | null = null;
+  private townGateGain: GainNode | null = null;
+  private townGatePanner: PannerNode | null = null;
+
   // Shared 2s white noise buffer (zero per-event buffer allocation)
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -726,8 +737,9 @@ export class RetroSynthAudio {
       cicadaBand.Q.value = 4.2;
 
       const cicadaAmGain = this.ctx.createGain();
-      // Also pre-allocate spatial prologue beds routed through sfxGain
+      // Also pre-allocate spatial prologue & Valdeluna beds routed through sfxGain
       this.startPrologueBeds();
+      this.startTownBeds();
       cicadaAmGain.gain.value = 0.55;
 
       this.cicadaLfo = this.ctx.createOscillator();
@@ -2868,6 +2880,217 @@ export class RetroSynthAudio {
     osc.stop(now + 0.62);
   }
 
+  private startTownBeds(): void {
+    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
+
+    // 1. Loose fuse subtle 3D electrical hum (120 Hz + 240 Hz harmonics, audible within 9 m)
+    this.townFuseOsc1 = this.ctx.createOscillator();
+    this.townFuseOsc1.type = 'sawtooth';
+    this.townFuseOsc1.frequency.value = 120;
+
+    this.townFuseOsc2 = this.ctx.createOscillator();
+    this.townFuseOsc2.type = 'triangle';
+    this.townFuseOsc2.frequency.value = 240.8;
+
+    const fuseBp = this.ctx.createBiquadFilter();
+    fuseBp.type = 'bandpass';
+    fuseBp.frequency.value = 260;
+    fuseBp.Q.value = 2.4;
+
+    this.townFuseGain = this.ctx.createGain();
+    this.townFuseGain.gain.value = 0.0001;
+
+    this.townFusePanner = this.ctx.createPanner();
+    this.townFusePanner.panningModel = 'HRTF';
+    this.townFusePanner.distanceModel = 'linear';
+    this.townFusePanner.refDistance = 1.2;
+    this.townFusePanner.maxDistance = 9.2;
+    this.townFusePanner.rolloffFactor = 1.0;
+
+    this.townFuseOsc1.connect(fuseBp);
+    this.townFuseOsc2.connect(fuseBp);
+    fuseBp.connect(this.townFuseGain);
+    this.townFuseGain.connect(this.townFusePanner);
+    this.townFusePanner.connect(this.sfxGain);
+    this.townFuseOsc1.start();
+    this.townFuseOsc2.start();
+
+    // 2. Heavy north gate electric motor rumble (3D spatialized at porton while opening)
+    this.townGateOsc = this.ctx.createOscillator();
+    this.townGateOsc.type = 'sawtooth';
+    this.townGateOsc.frequency.value = 54;
+
+    const gateOscLp = this.ctx.createBiquadFilter();
+    gateOscLp.type = 'lowpass';
+    gateOscLp.frequency.value = 175;
+    gateOscLp.Q.value = 2.0;
+
+    this.townGateNoise = this.ctx.createBufferSource();
+    this.townGateNoise.buffer = this.noiseBuffer;
+    this.townGateNoise.loop = true;
+
+    const gateNoiseBp = this.ctx.createBiquadFilter();
+    gateNoiseBp.type = 'bandpass';
+    gateNoiseBp.frequency.value = 320;
+    gateNoiseBp.Q.value = 1.6;
+
+    const gateNoiseMix = this.ctx.createGain();
+    gateNoiseMix.gain.value = 0.35;
+
+    this.townGateGain = this.ctx.createGain();
+    this.townGateGain.gain.value = 0.0001;
+
+    this.townGatePanner = this.ctx.createPanner();
+    this.townGatePanner.panningModel = 'HRTF';
+    this.townGatePanner.distanceModel = 'inverse';
+    this.townGatePanner.refDistance = 5.0;
+    this.townGatePanner.maxDistance = 75;
+    this.townGatePanner.rolloffFactor = 1.05;
+
+    this.townGateOsc.connect(gateOscLp);
+    gateOscLp.connect(this.townGateGain);
+    this.townGateNoise.connect(gateNoiseBp);
+    gateNoiseBp.connect(gateNoiseMix);
+    gateNoiseMix.connect(this.townGateGain);
+    this.townGateGain.connect(this.townGatePanner);
+    this.townGatePanner.connect(this.sfxGain);
+    this.townGateOsc.start();
+    this.townGateNoise.start();
+  }
+
+  public updateTownMissionAudio(
+    active: boolean,
+    nearestFusePos: AudioPos | null,
+    nearestFuseDist: number,
+    gateMoving: boolean,
+    gatePos: AudioPos | null,
+  ): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const silent = !active || this.muted || this.silenced || this.mode === 'paused';
+
+    if (this.townFuseGain && this.townFusePanner) {
+      if (!silent && nearestFusePos && nearestFuseDist <= 9.0) {
+        this.townFusePanner.positionX.setTargetAtTime(nearestFusePos.x, now, 0.04);
+        this.townFusePanner.positionY.setTargetAtTime(nearestFusePos.y + 0.25, now, 0.04);
+        this.townFusePanner.positionZ.setTargetAtTime(nearestFusePos.z, now, 0.04);
+        const closeness = Math.max(0, Math.min(1, 1 - nearestFuseDist / 9.0));
+        const targetGain = 0.0001 + Math.pow(closeness, 1.35) * 0.16;
+        this.townFuseGain.gain.setTargetAtTime(targetGain, now, 0.08);
+      } else {
+        this.townFuseGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      }
+    }
+
+    if (this.townGateGain && this.townGatePanner) {
+      if (!silent && gateMoving && gatePos) {
+        this.townGatePanner.positionX.setTargetAtTime(gatePos.x, now, 0.05);
+        this.townGatePanner.positionY.setTargetAtTime(gatePos.y, now, 0.05);
+        this.townGatePanner.positionZ.setTargetAtTime(gatePos.z, now, 0.05);
+        this.townGateGain.gain.setTargetAtTime(0.24, now, 0.12);
+      } else {
+        this.townGateGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      }
+    }
+  }
+
+  public stopTownMissionAudio(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.townFuseGain) {
+      this.townFuseGain.gain.setTargetAtTime(0.0001, now, 0.06);
+    }
+    if (this.townGateGain) {
+      this.townGateGain.gain.setTargetAtTime(0.0001, now, 0.08);
+    }
+  }
+
+  /**
+   * Realistic 3D bronze church bell toll with inharmonic bell partials + clapper strike.
+   */
+  public playChurchBell(pos?: AudioPos): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    let dest: AudioNode = this.sfxGain;
+    let panner: PannerNode | null = null;
+    if (pos) {
+      panner = this.ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 10;
+      panner.maxDistance = 185;
+      panner.rolloffFactor = 0.7;
+      panner.positionX.setValueAtTime(pos.x, now);
+      panner.positionY.setValueAtTime(pos.y, now);
+      panner.positionZ.setValueAtTime(pos.z, now);
+      panner.connect(this.sfxGain);
+      dest = panner;
+    }
+
+    const triggerStrike = (startTime: number, level: number) => {
+      if (!this.ctx) return;
+      // Classic bronze church bell partial ratios (hum, prime, minor 3rd tierce, 5th quint, nominal, superquint)
+      const partials: ReadonlyArray<{ freq: number; amp: number; decay: number; type: OscillatorType }> = [
+        { freq: 196.0, amp: 0.24 * level, decay: 5.4, type: 'sine' },
+        { freq: 392.0, amp: 0.22 * level, decay: 4.3, type: 'sine' },
+        { freq: 466.16, amp: 0.16 * level, decay: 3.6, type: 'sine' },
+        { freq: 587.33, amp: 0.11 * level, decay: 2.8, type: 'triangle' },
+        { freq: 784.0, amp: 0.13 * level, decay: 2.1, type: 'sine' },
+        { freq: 1174.66, amp: 0.06 * level, decay: 1.25, type: 'sine' },
+        { freq: 1582.0, amp: 0.04 * level, decay: 0.75, type: 'sine' },
+      ];
+
+      for (const p of partials) {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = p.type;
+        osc.frequency.setValueAtTime(p.freq, startTime);
+        // Subtle metallic beat detune on decay
+        osc.frequency.exponentialRampToValueAtTime(p.freq * 0.997, startTime + p.decay);
+        g.gain.setValueAtTime(0.0005, startTime);
+        g.gain.linearRampToValueAtTime(p.amp, startTime + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0004, startTime + p.decay);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(startTime);
+        osc.stop(startTime + p.decay + 0.05);
+      }
+
+      // Metallic clapper impact transient
+      if (this.noiseBuffer) {
+        const hit = this.ctx.createBufferSource();
+        hit.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1450, startTime);
+        bp.Q.value = 3.2;
+        const hGain = this.ctx.createGain();
+        hGain.gain.setValueAtTime(0.001, startTime);
+        hGain.gain.linearRampToValueAtTime(0.2 * level, startTime + 0.004);
+        hGain.gain.exponentialRampToValueAtTime(0.0005, startTime + 0.14);
+        hit.connect(bp);
+        bp.connect(hGain);
+        hGain.connect(dest);
+        hit.start(startTime, 0.2, 0.16);
+      }
+    };
+
+    // Main resonant bell strike + natural back-swing toll
+    triggerStrike(now, 1.0);
+    triggerStrike(now + 1.55, 0.72);
+
+    if (panner) {
+      window.setTimeout(() => {
+        try {
+          panner.disconnect();
+        } catch {
+          // Ignore already disconnected node
+        }
+      }, 7600);
+    }
+  }
+
   public dispose(): void {
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
@@ -2887,6 +3110,10 @@ export class RetroSynthAudio {
       this.prologueDrainOsc?.stop();
       this.prologuePortalOsc1?.stop();
       this.prologuePortalOsc2?.stop();
+      this.townFuseOsc1?.stop();
+      this.townFuseOsc2?.stop();
+      this.townGateOsc?.stop();
+      this.townGateNoise?.stop();
     } catch {
       // Ignore already stopped nodes
     }

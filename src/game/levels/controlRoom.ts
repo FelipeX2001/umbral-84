@@ -11,6 +11,7 @@ import {
 import type {
   CapturedSecrets,
   ClockId,
+  EstadoPueblo,
   PublicPuzzleState,
   PublicTornMapState,
   Signo,
@@ -58,6 +59,7 @@ export interface ControlRoomSyncState {
   activeStation: ControlRoomActiveStation;
   remainingSec: number;
   isPueblo?: boolean;
+  puebloState?: EstadoPueblo | null;
 }
 
 const CLOCK_ORDER: ReadonlyArray<{ n: 1 | 2 | 3; id: ClockId; label: string; station: ControlRoomActiveStation }> = [
@@ -823,7 +825,7 @@ export class ControlRoomLevel {
       if (dist >= maxDist) continue;
       const disabledInPueblo =
         isPueblo &&
-        (anchor.kind === 'clock' || anchor.kind === 'mine_lever' || anchor.kind === 'table');
+        (anchor.kind === 'clock' || anchor.kind === 'mine_lever');
       const effectiveKind = disabledInPueblo ? 'offline' : anchor.kind;
       const anchorActive = effectiveKind !== 'offline';
       const bestActive = best ? best.kind !== 'offline' : false;
@@ -833,7 +835,9 @@ export class ControlRoomLevel {
         (anchorActive === bestActive && dist < best.dist);
       if (wins) {
         let prompt = disabledInPueblo ? 'Sin conexión' : anchor.prompt;
-        if (!disabledInPueblo && anchor.kind === 'mine_lever' && !radioPowered) {
+        if (isPueblo && anchor.kind === 'table') {
+          prompt = 'Ver mapa de Valdeluna';
+        } else if (!disabledInPueblo && anchor.kind === 'mine_lever' && !radioPowered) {
           prompt = 'No responde';
         }
         best = {
@@ -1072,23 +1076,28 @@ export class ControlRoomLevel {
     const turnedCount = sync.puzzleState?.turnedValves.length ?? 0;
     const lakeDrained = Boolean(sync.puzzleState?.lakeDrained);
     const valvesKey = secrets ? secrets.ordenValvulas.join(',') : 'none';
-    const effectiveCustomText = this.mainCustomText ?? (isPueblo ? 'Señal de Valdeluna' : null);
+    const puebloState = isPueblo ? (sync.puebloState ?? null) : null;
+    const effectiveCustomText = this.mainCustomText;
     const renderKey =
       effectiveCustomText !== null
         ? `custom:${effectiveCustomText}`
-        : !radioPowered || !secrets
-          ? 'offline'
-          : `online:${valvesKey}:${turnedCount}:${lakeDrained ? 1 : 0}:${burnedCount}/${heartsReq}`;
+        : isPueblo
+          ? `pueblo:${puebloState ? `${puebloState.puestos}/${puebloState.total}:${puebloState.luz ? 1 : 0}:${Math.round(puebloState.porton * 100)}:${puebloState.objetivo}` : 'wait'}`
+          : !radioPowered || !secrets
+            ? 'offline'
+            : `online:${valvesKey}:${turnedCount}:${lakeDrained ? 1 : 0}:${burnedCount}/${heartsReq}`;
     const stateChanged = renderKey !== this.lastMainRenderKey;
 
     if (mainVisible) {
-      const animatingStatic = effectiveCustomText !== null || !radioPowered || !secrets;
+      const animatingStatic = effectiveCustomText !== null || (!isPueblo && (!radioPowered || !secrets));
       this.mainAccum += dt;
       if (stateChanged || (animatingStatic && !reducedMotion && this.mainAccum >= minInterval)) {
         this.mainAccum = stateChanged ? 0 : this.mainAccum % minInterval;
         this.lastMainRenderKey = renderKey;
         if (effectiveCustomText !== null) {
           this.paintMainScreenCustom(effectiveCustomText, reducedMotion);
+        } else if (isPueblo) {
+          this.paintMainScreenPueblo(puebloState, reducedMotion);
         } else if (!radioPowered || !secrets) {
           this.paintMainScreenOffline(reducedMotion);
         } else {
@@ -1199,6 +1208,82 @@ export class ControlRoomLevel {
     ctx.fillStyle = 'rgb(88, 196, 132)';
     ctx.font = text.length > 18 ? 'bold 30px monospace' : 'bold 42px monospace';
     this.drawWrappedText(ctx, text, w / 2, h / 2, w - 80, 42);
+    this.mainTex.needsUpdate = true;
+  }
+
+  private paintMainScreenPueblo(estado: EstadoPueblo | null, reducedMotion: boolean): void {
+    const ctx = this.mainCtx;
+    if (!ctx) return;
+    const w = this.mainCanvas.width;
+    const h = this.mainCanvas.height;
+    ctx.fillStyle = '#031108';
+    ctx.fillRect(0, 0, w, h);
+    if (!estado) {
+      this.drawMainStaticBg(ctx, w, h, reducedMotion);
+    } else {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+      for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 1);
+    }
+
+    ctx.strokeStyle = 'rgb(42, 165, 98)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgb(62, 182, 114)';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText('VALDELUNA · SEÑAL ACTIVA', w / 2, 46);
+
+    ctx.strokeStyle = 'rgba(42, 165, 98, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(32, 68);
+    ctx.lineTo(w - 32, 68);
+    ctx.stroke();
+
+    const objetivo = estado?.objetivo ?? 'Esperando señal de Valdeluna...';
+    ctx.fillStyle = 'rgb(122, 204, 152)';
+    ctx.font = 'bold 22px monospace';
+    this.drawWrappedText(ctx, objetivo, w / 2, 124, w - 68, 28);
+
+    if (estado) {
+      // Fuse panel slots
+      const total = Math.max(1, estado.total);
+      const puestos = Math.max(0, Math.min(total, estado.puestos));
+      ctx.fillStyle = 'rgb(88, 196, 132)';
+      ctx.font = 'bold 22px monospace';
+      ctx.fillText(`FUSIBLES PUESTOS: ${puestos} / ${total}`, w / 2, 200);
+
+      const slotW = 74;
+      const slotH = 26;
+      const gap = 16;
+      const rowW = total * slotW + (total - 1) * gap;
+      const startX = (w - rowW) / 2;
+      for (let i = 0; i < total; i++) {
+        const filled = i < puestos;
+        const sx = startX + i * (slotW + gap);
+        ctx.fillStyle = filled ? 'rgb(52, 196, 120)' : 'rgba(20, 62, 36, 0.75)';
+        ctx.fillRect(sx, 224, slotW, slotH);
+        ctx.strokeStyle = filled ? 'rgb(134, 204, 160)' : 'rgb(42, 130, 82)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(sx, 224, slotW, slotH);
+      }
+
+      // Gate / Power status
+      ctx.fillStyle = estado.porton >= 1 ? 'rgb(134, 204, 160)' : 'rgb(88, 196, 132)';
+      ctx.font = 'bold 20px monospace';
+      const statusText =
+        estado.porton >= 1
+          ? 'PORTÓN NORTE ABIERTO'
+          : estado.porton > 0
+            ? `PORTÓN ABRIENDO: ${Math.round(estado.porton * 100)}%`
+            : estado.luz
+              ? 'ENERGÍA RESTAURADA'
+              : 'REVISA LA MESA PARA VER EL MAPA';
+      ctx.fillText(statusText, w / 2, 290);
+    }
+
     this.mainTex.needsUpdate = true;
   }
 

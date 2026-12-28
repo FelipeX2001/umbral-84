@@ -67,6 +67,7 @@ interface RemotePlayerActor {
   lightSlot: number;
   carriedPieceId: PieceId | null;
   carriedPieceNode: THREE.Object3D | null;
+  carriedFuseNode: THREE.Object3D | null;
   holdingMap: boolean;
   holdingMapNode: THREE.Object3D | null;
   holdingWalkieNode: THREE.Object3D | null;
@@ -329,6 +330,7 @@ export class RemotePlayerManager {
       lightSlot: -1,
       carriedPieceId: null,
       carriedPieceNode: null,
+      carriedFuseNode: null,
       holdingMap: Boolean(snap.holdingMap),
       holdingMapNode: null,
       holdingWalkieNode: null,
@@ -414,6 +416,63 @@ export class RemotePlayerManager {
         }
       }
     }
+  }
+
+  public syncTownCarriedFuses(
+    llevan: Record<string, number> | null,
+    cloneFuse: () => THREE.Object3D | null,
+  ): void {
+    for (const actor of this.actors.values()) {
+      const shouldCarry = Boolean(actor.connected && llevan && (llevan[actor.id] ?? 0) > 0);
+      if (shouldCarry) {
+        if (!actor.carriedFuseNode) {
+          const fuse = cloneFuse();
+          if (fuse) {
+            fuse.position.set(0.18, 0.24, -0.22);
+            fuse.rotation.set(0.18, 0.3, 0.35);
+            const attachParent = actor.rig.body ?? actor.rig.root;
+            attachParent.add(fuse);
+            actor.carriedFuseNode = fuse;
+          }
+        }
+        if (actor.carriedFuseNode) {
+          actor.carriedFuseNode.visible = true;
+        }
+      } else if (actor.carriedFuseNode) {
+        actor.carriedFuseNode.visible = false;
+      }
+    }
+  }
+
+  public clearTownCarriedFuses(): void {
+    for (const actor of this.actors.values()) {
+      if (actor.carriedFuseNode) {
+        actor.carriedFuseNode.parent?.remove(actor.carriedFuseNode);
+        actor.carriedFuseNode = null;
+      }
+    }
+  }
+
+  public getNearbyTeammates(
+    playerPos: THREE.Vector3,
+    maxDist: number,
+  ): Array<{ id: string; name: string; x: number; z: number; yaw: number; accentHex: string }> {
+    const out: Array<{ id: string; name: string; x: number; z: number; yaw: number; accentHex: string }> = [];
+    for (const actor of this.actors.values()) {
+      if (!actor.connected) continue;
+      const dist = Math.hypot(actor.pos.x - playerPos.x, actor.pos.z - playerPos.z);
+      if (dist < maxDist) {
+        out.push({
+          id: actor.id,
+          name: actor.name,
+          x: actor.pos.x,
+          z: actor.pos.z,
+          yaw: actor.yaw,
+          accentHex: actor.accentHex,
+        });
+      }
+    }
+    return out;
   }
 
   public syncHoldingMapNodes(
@@ -507,6 +566,10 @@ export class RemotePlayerManager {
       });
       actor.holdingMapNode.parent?.remove(actor.holdingMapNode);
       actor.holdingMapNode = null;
+    }
+    if (actor.carriedFuseNode) {
+      actor.carriedFuseNode.parent?.remove(actor.carriedFuseNode);
+      actor.carriedFuseNode = null;
     }
     if (actor.holdingWalkieNode) {
       actor.holdingWalkieNode.parent?.remove(actor.holdingWalkieNode);

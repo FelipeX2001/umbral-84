@@ -30,8 +30,10 @@ import {
   WifiOff,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import { CrtStaticCanvas } from './CapturedConsole';
+import { TownMap, sortTownFuseLocations } from './TownMap';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
 import { MAX_CHAT_LENGTH, ChatMessage, RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
@@ -373,8 +375,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
 
                 {hud.multiplayer.isPueblo ? (
-                  <span className="inline-flex items-center px-2.5 py-1 rounded-md border bg-[#04180c]/95 border-emerald-500/45 text-emerald-200 font-semibold">
-                    Valdeluna
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-[#04180c]/95 border-emerald-500/45 text-emerald-200 font-semibold font-mono-tabular">
+                    <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      Valdeluna · {hud.townHud?.puestos ?? 0}/{hud.townHud?.total ?? 3}
+                    </span>
                   </span>
                 ) : (
                   <span
@@ -547,36 +552,179 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
         )}
 
-        {/* Active Station Banner (Console / Clocks / Table Map) */}
-        {isZoomedOther && (
-          <div
-            data-ui-control="true"
-            className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-4 sm:bottom-6 z-20 w-[min(560px,92vw)] px-3.5 py-2.5 rounded-xl bg-[#031108]/92 border border-emerald-400/65 flex items-center justify-between gap-3 shadow-2xl font-mono"
-          >
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-bold text-emerald-100 truncate">
-                {hud.multiplayer.controlRoomStationLabel ?? 'Estación'}
-              </p>
-              {activeStation === 'table' &&
-                hud.multiplayer.controlRoomMapHasFragments &&
-                hud.multiplayer.controlRoomMapCooldownSec > 0 && (
-                  <p className="text-[11px] text-amber-300">
-                    Puedes mover la marca en {hud.multiplayer.controlRoomMapCooldownSec} s
-                  </p>
-                )}
-            </div>
-            {onCloseControlRoomStation && (
-              <button
-                type="button"
-                onClick={onCloseControlRoomStation}
-                className="h-9 px-3 rounded-lg border border-emerald-400/70 bg-emerald-950/90 hover:bg-emerald-900/90 text-emerald-100 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors"
+        {/* Valdeluna Captured Map & Fuse Info Overlay inside 3D Control Room (table or console station) */}
+        {hud.multiplayer.isPueblo &&
+          (activeStation === 'table' || activeStation === 'console') &&
+          !matchVictory &&
+          (() => {
+            const puestos = hud.townHud?.puestos ?? 0;
+            const total = Math.max(1, hud.townHud?.total ?? 3);
+            const porton = Math.max(0, Math.min(1, hud.townHud?.porton ?? 0));
+            const lugaresOrdenados = sortTownFuseLocations(hud.townHud?.lugares ?? []);
+            return (
+              <div
+                data-ui-control="true"
+                className="pointer-events-auto fixed inset-x-2 top-14 bottom-2 sm:inset-x-4 sm:top-16 sm:bottom-4 z-20 flex items-center justify-center"
               >
-                <X className="w-3.5 h-3.5" />
-                <span>Volver</span>
-              </button>
-            )}
-          </div>
-        )}
+                <div className="w-full max-w-4xl h-full max-h-[680px] rounded-xl border border-emerald-400/65 bg-[#031108]/95 shadow-2xl flex flex-col overflow-hidden font-mono">
+                  <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-emerald-500/35 bg-[#04190c] shrink-0">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Radio className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-emerald-100 truncate">
+                        Plano de Valdeluna · Capturado
+                      </span>
+                    </div>
+                    {onCloseControlRoomStation && (
+                      <button
+                        type="button"
+                        onClick={onCloseControlRoomStation}
+                        className="h-9 px-3 rounded-lg border border-emerald-400/70 bg-emerald-950/90 hover:bg-emerald-900/90 text-emerald-100 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Volver</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-3 p-3 sm:p-4 overflow-y-auto md:overflow-hidden">
+                    <div className="flex-1 min-h-[260px] md:min-h-0 flex items-center justify-center">
+                      <TownMap
+                        mode="captured"
+                        lugares={hud.townHud?.lugares ?? []}
+                        reducedMotion={hud.reducedMotion}
+                        className="h-full max-h-[540px] md:max-h-full w-auto max-w-full"
+                      />
+                    </div>
+
+                    <div className="md:w-64 shrink-0 flex flex-col gap-3 rounded-lg border border-emerald-500/35 bg-[#020d06]/95 p-3.5 text-left">
+                      <div>
+                        <div className="text-[10px] tracking-[0.2em] uppercase text-emerald-400 font-bold">
+                          Objetivo actual
+                        </div>
+                        <p className="mt-1 text-xs sm:text-sm font-bold text-emerald-100 leading-snug">
+                          {hud.townHud?.objetivo || hud.objectiveText}
+                        </p>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-emerald-500/25 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-emerald-400/90">
+                          <span>Fusiblera</span>
+                          <span className="font-mono-tabular font-bold text-emerald-200">
+                            {puestos}/{total}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {Array.from({ length: total }).map((_, idx) => {
+                            const placed = idx < puestos;
+                            return (
+                              <div
+                                key={idx}
+                                className={`h-7 rounded border flex items-center justify-center text-[11px] font-bold font-mono-tabular ${
+                                  placed
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                                    : 'bg-[#031208] border-emerald-500/30 text-emerald-600'
+                                }`}
+                              >
+                                {placed ? 'OK' : `F${idx + 1}`}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {porton > 0 && (
+                        <div className="pt-2 border-t border-emerald-500/25 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-emerald-300">
+                            <span>{porton >= 1 ? 'Portón abierto' : 'Abriendo portón'}</span>
+                            <span className="font-mono-tabular font-bold">
+                              {Math.round(porton * 100)}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-emerald-950/90 overflow-hidden border border-emerald-500/35">
+                            <div
+                              className="h-full bg-emerald-400 transition-[width] duration-150"
+                              style={{ width: `${Math.round(porton * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="pt-2.5 border-t border-emerald-500/25 flex-1 min-h-0 flex flex-col">
+                        <div className="text-[11px] uppercase tracking-wider text-amber-300 font-bold mb-1.5">
+                          Fusibles por encontrar
+                        </div>
+                        {lugaresOrdenados.length > 0 ? (
+                          <ul className="space-y-1.5 text-xs">
+                            {lugaresOrdenados.map((lugar, i) => {
+                              const carried = lugar === 'Lo lleva un compañero';
+                              return (
+                                <li
+                                  key={`${lugar}-${i}`}
+                                  className={`px-2.5 py-1.5 rounded border flex items-center gap-2 ${
+                                    carried
+                                      ? 'bg-sky-950/50 border-sky-400/45 text-sky-200'
+                                      : 'bg-amber-950/35 border-amber-400/45 text-amber-100'
+                                  }`}
+                                >
+                                  <Zap
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      carried ? 'text-sky-300' : 'text-amber-300'
+                                    }`}
+                                  />
+                                  <span className="leading-snug">{lugar}</span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
+                          <p className="text-xs text-emerald-300/85">
+                            {puestos >= total
+                              ? 'Todos los fusibles están colocados en la planta eléctrica.'
+                              : 'Sin lecturas de fusibles en este momento.'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* Active Station Banner (Console / Clocks / Table Map) */}
+        {isZoomedOther &&
+          !(
+            hud.multiplayer.isPueblo &&
+            (activeStation === 'table' || activeStation === 'console')
+          ) && (
+            <div
+              data-ui-control="true"
+              className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-4 sm:bottom-6 z-20 w-[min(560px,92vw)] px-3.5 py-2.5 rounded-xl bg-[#031108]/92 border border-emerald-400/65 flex items-center justify-between gap-3 shadow-2xl font-mono"
+            >
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-emerald-100 truncate">
+                  {hud.multiplayer.controlRoomStationLabel ?? 'Estación'}
+                </p>
+                {activeStation === 'table' &&
+                  hud.multiplayer.controlRoomMapHasFragments &&
+                  hud.multiplayer.controlRoomMapCooldownSec > 0 && (
+                    <p className="text-[11px] text-amber-300">
+                      Puedes mover la marca en {hud.multiplayer.controlRoomMapCooldownSec} s
+                    </p>
+                  )}
+              </div>
+              {onCloseControlRoomStation && (
+                <button
+                  type="button"
+                  onClick={onCloseControlRoomStation}
+                  className="h-9 px-3 rounded-lg border border-emerald-400/70 bg-emerald-950/90 hover:bg-emerald-900/90 text-emerald-100 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Volver</span>
+                </button>
+              )}
+            </div>
+          )}
 
         {/* Subtitle / Chat alert / Door locked message */}
         {hud.subtitle && (
@@ -600,29 +748,42 @@ export const GameHud: React.FC<GameHudProps> = ({
           >
             <div className="w-full max-w-md rounded-lg border-2 border-emerald-400/80 bg-[#031409] p-6 text-center space-y-5 shadow-[0_0_45px_rgba(52,211,153,0.22)] font-mono">
               <div className="text-xs tracking-[0.25em] uppercase text-emerald-400 font-bold">
-                SEÑAL RESTAURADA · PORTAL ABIERTO
+                {hud.multiplayer.isPueblo
+                  ? 'PORTÓN NORTE ABIERTO · VALDELUNA'
+                  : 'SEÑAL RESTAURADA · PORTAL ABIERTO'}
               </div>
               <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-emerald-100">
-                ¡ESCAPARON DEL OTRO LADO!
+                {hud.multiplayer.isPueblo ? 'Escaparon de Valdeluna' : '¡ESCAPARON DEL OTRO LADO!'}
               </h2>
               <p className="text-xs sm:text-sm text-emerald-300/90 leading-relaxed">
-                Todos los rescatadores quemaron los corazones y cruzaron el portal a tiempo.
+                {hud.multiplayer.isPueblo
+                  ? 'Todos los rescatadores devolvieron la luz a la planta y cruzaron el portón norte a tiempo.'
+                  : 'Todos los rescatadores quemaron los corazones y cruzaron el portal a tiempo.'}
               </p>
-              <div className="grid grid-cols-2 gap-3 text-left">
-                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+              {hud.multiplayer.isPueblo ? (
+                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3.5 text-center">
                   <div className="text-[10px] text-emerald-500 uppercase">Tiempo total</div>
-                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                  <div className="font-mono-tabular text-xl font-bold text-emerald-200 mt-0.5">
                     {formatClockMMSS(victory?.elapsedSec ?? 0)}
                   </div>
                 </div>
-                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
-                  <div className="text-[10px] text-emerald-500 uppercase">Corazones quemados</div>
-                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
-                    {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
-                    {hud.multiplayer.heartsRequired}
+              ) : (
+                <div className="grid grid-cols-2 gap-3 text-left">
+                  <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                    <div className="text-[10px] text-emerald-500 uppercase">Tiempo total</div>
+                    <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                      {formatClockMMSS(victory?.elapsedSec ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                    <div className="text-[10px] text-emerald-500 uppercase">Corazones quemados</div>
+                    <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                      {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
+                      {hud.multiplayer.heartsRequired}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 {isMultiplayerHost && onReturnToLobby && (
                   <button
@@ -1115,6 +1276,75 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
+          {/* Valdeluna Town Mission Strip: fuse slots, carried fuse count, gate bar, exit waiting */}
+          {isPueblo && hud.townHud && (
+            <div className="flex flex-col items-start gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#050a14]/88 border border-slate-700/75 text-[11px] font-semibold text-slate-200">
+                  <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="uppercase tracking-wider text-[10px] text-slate-400">
+                    Fusibles
+                  </span>
+                  <div className="flex items-center gap-1" aria-label={`${hud.townHud.puestos} de ${hud.townHud.total} fusibles puestos`}>
+                    {Array.from({ length: Math.max(1, hud.townHud.total) }).map((_, idx) => {
+                      const placed = idx < hud.townHud!.puestos;
+                      return (
+                        <span
+                          key={idx}
+                          className={`w-4 h-2.5 rounded-sm border ${
+                            placed
+                              ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_6px_rgba(52,211,153,0.65)]'
+                              : 'bg-slate-900 border-slate-600'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="font-mono-tabular text-slate-100">
+                    {hud.townHud.puestos}/{hud.townHud.total}
+                  </span>
+                </div>
+
+                {hud.townHud.llevo > 0 && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/90 border border-amber-400/75 text-amber-100 text-[11px] font-semibold">
+                    <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>
+                      {hud.townHud.llevo === 1
+                        ? 'Llevas 1 fusible'
+                        : `Llevas ${hud.townHud.llevo} fusibles`}
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {hud.townHud.porton > 0 && hud.townHud.porton < 1 && (
+                <div className="w-56 px-2.5 py-1.5 rounded-md bg-[#050a14]/90 border border-sky-500/60 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-sky-200">
+                    <span>Abriendo portón</span>
+                    <span className="font-mono-tabular">
+                      {Math.round(hud.townHud.porton * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400 transition-[width] duration-150"
+                      style={{ width: `${Math.round(hud.townHud.porton * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {hud.townHud.enSalida > 0 && hud.townHud.faltan > 0 && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-950/90 border border-emerald-400/75 text-emerald-100 text-xs font-semibold">
+                  <Users className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span>
+                    En la salida · {hud.townHud.faltan === 1 ? 'Falta 1' : `Faltan ${hud.townHud.faltan}`}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {!isPrologo &&
             (isPueblo
               ? hud.multiplayer.hasWalkie
@@ -1476,12 +1706,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </span>
                     </>
                   )}
-                  {hud.levelId === 'level2_other_side' ? (
+                  {hud.levelId === 'level2_other_side' || hud.levelId === 'level3_town' ? (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-sky-200">
-                        <strong>R</strong> Acción / Esconderse
+                        <strong>R</strong> {hud.levelId === 'level3_town' ? 'Acción' : 'Acción / Esconderse'}
                       </span>
+                      {hud.levelId === 'level3_town' && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className="whitespace-nowrap text-amber-200">
+                            <strong>N</strong> Mapa
+                          </span>
+                        </>
+                      )}
                       {hud.multiplayer ? (
                         <>
                           <span aria-hidden="true" className="text-slate-600">·</span>
@@ -1538,29 +1776,42 @@ export const GameHud: React.FC<GameHudProps> = ({
         >
           <div className="w-full max-w-md rounded-xl border border-emerald-400/60 bg-[#07111f] p-6 text-center space-y-5 shadow-2xl">
             <div className="text-xs font-semibold tracking-[0.22em] uppercase text-emerald-400">
-              Rescate completado · El Otro Lado
+              {isPueblo
+                ? 'Portón norte abierto · Valdeluna'
+                : 'Rescate completado · El Otro Lado'}
             </div>
             <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-50">
-              ¡CRUZARON EL PORTAL!
+              {isPueblo ? 'Escaparon de Valdeluna' : '¡CRUZARON EL PORTAL!'}
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Quemaron los corazones de raíz y abrieron la salida antes de que se agotara el tiempo.
+              {isPueblo
+                ? 'Restablecieron la planta eléctrica, abrieron el portón norte y salieron juntos del pueblo.'
+                : 'Quemaron los corazones de raíz y abrieron la salida antes de que se agotara el tiempo.'}
             </p>
-            <div className="grid grid-cols-2 gap-3 text-left">
-              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
+            {isPueblo ? (
+              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3.5 text-center">
                 <div className="text-[11px] text-slate-400">Tiempo empleado</div>
-                <div className="font-mono-tabular text-lg font-bold text-slate-100 mt-0.5">
+                <div className="font-mono-tabular text-xl font-bold text-slate-100 mt-0.5">
                   {formatClockMMSS(victory?.elapsedSec ?? 0)}
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
-                <div className="text-[11px] text-slate-400">Corazones quemados</div>
-                <div className="font-mono-tabular text-lg font-bold text-emerald-300 mt-0.5">
-                  {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
-                  {hud.multiplayer.heartsRequired}
+            ) : (
+              <div className="grid grid-cols-2 gap-3 text-left">
+                <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
+                  <div className="text-[11px] text-slate-400">Tiempo empleado</div>
+                  <div className="font-mono-tabular text-lg font-bold text-slate-100 mt-0.5">
+                    {formatClockMMSS(victory?.elapsedSec ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3">
+                  <div className="text-[11px] text-slate-400">Corazones quemados</div>
+                  <div className="font-mono-tabular text-lg font-bold text-emerald-300 mt-0.5">
+                    {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
+                    {hud.multiplayer.heartsRequired}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
               {isMultiplayerHost && onReturnToLobby && (
                 <button

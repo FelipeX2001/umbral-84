@@ -15,8 +15,10 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { RadioChat } from './RadioChat';
+import { TownMap, sortTownFuseLocations } from './TownMap';
 import { MAPA_PROPORCION } from '../game/assets/forest3d/forestMap';
 import { Signo } from '../game/assets/forest3d/forestPuzzles';
 import {
@@ -34,6 +36,7 @@ import {
   CapturedSecrets,
   ChatMessage,
   ClockId,
+  EstadoPueblo,
   formatClockMMSS,
   formatHora,
   MAP_MARK_COOLDOWN_MS,
@@ -178,6 +181,7 @@ interface CapturedConsoleProps {
   onClose?: () => void;
   isPrologo?: boolean;
   isPueblo?: boolean;
+  puebloState?: EstadoPueblo | null;
   prologoHint?: string | null;
   prologoSkipVotes?: number;
   prologoSkipEligible?: number;
@@ -212,6 +216,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   onClose,
   isPrologo = false,
   isPueblo = false,
+  puebloState = null,
   prologoHint = null,
   prologoSkipVotes = 0,
   prologoSkipEligible = 0,
@@ -418,8 +423,16 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
               </div>
 
               {isPueblo ? (
-                <div className="px-3 py-1.5 rounded border bg-[#041b0c] border-emerald-500/45 text-emerald-200 text-xs sm:text-sm font-bold tracking-wider uppercase">
-                  VALDELUNA
+                <div className="px-3 py-1.5 rounded border bg-[#041b0c] border-emerald-500/45 text-emerald-200 text-xs sm:text-sm font-bold tracking-wider uppercase flex items-center gap-2 font-mono-tabular">
+                  <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    VALDELUNA · {puebloState?.puestos ?? 0}/{puebloState?.total ?? 3}
+                  </span>
+                  {puebloState && puebloState.porton > 0 && puebloState.porton < 1 && (
+                    <span className="text-emerald-300">
+                      · {Math.round(puebloState.porton * 100)}%
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div
@@ -586,21 +599,120 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
               </div>
             )
           ) : isPueblo ? (
-            <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
-              <CrtStaticCanvas reducedMotion={reducedMotion} />
-              <div className="relative z-10 max-w-md rounded border border-emerald-400/60 bg-[#020d06]/92 px-6 py-7 space-y-4 shadow-[0_0_28px_rgba(16,185,129,0.18)]">
-                <div className="flex items-center justify-center gap-2 text-emerald-400 text-xs tracking-[0.22em] uppercase">
-                  <Radio className="w-4 h-4" />
-                  <span>SEÑAL DE VALDELUNA</span>
+            (() => {
+              const puestos = puebloState?.puestos ?? 0;
+              const total = Math.max(1, puebloState?.total ?? 3);
+              const porton = Math.max(0, Math.min(1, puebloState?.porton ?? 0));
+              const lugaresOrdenados = sortTownFuseLocations(puebloState?.lugares ?? []);
+              return (
+                <div className="flex-1 min-h-0 flex flex-col xl:flex-row gap-3 p-3 sm:p-4 overflow-y-auto xl:overflow-hidden">
+                  {/* Town Map (Captured mode: ONLY fuse buildings, NEVER monsters or teammates) */}
+                  <div className="flex-1 min-h-[260px] xl:min-h-0 flex items-center justify-center">
+                    <TownMap
+                      mode="captured"
+                      lugares={puebloState?.lugares ?? []}
+                      reducedMotion={reducedMotion}
+                      className="h-full max-h-[520px] xl:max-h-full w-auto max-w-full"
+                    />
+                  </div>
+
+                  {/* Mission Status & Fuse Locations */}
+                  <div className="xl:w-64 shrink-0 flex flex-col gap-3 rounded border border-emerald-500/35 bg-[#020d06]/95 p-3.5 text-left">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-[10px] tracking-[0.2em] uppercase text-emerald-400 font-bold">
+                        <Radio className="w-3.5 h-3.5 shrink-0" />
+                        <span>VALDELUNA · SEÑAL</span>
+                      </div>
+                      <p className="mt-1.5 text-xs sm:text-sm font-bold text-emerald-100 leading-snug">
+                        {puebloState?.objetivo || 'Busquen los fusibles en el pueblo'}
+                      </p>
+                    </div>
+
+                    {/* Installed fuses */}
+                    <div className="pt-2.5 border-t border-emerald-500/25 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-emerald-400/90">
+                        <span>Fusiblera</span>
+                        <span className="font-mono-tabular font-bold text-emerald-200">
+                          {puestos}/{total}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {Array.from({ length: total }).map((_, idx) => {
+                          const placed = idx < puestos;
+                          return (
+                            <div
+                              key={idx}
+                              className={`h-7 rounded border flex items-center justify-center text-[11px] font-bold font-mono-tabular ${
+                                placed
+                                  ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                                  : 'bg-[#031208] border-emerald-500/30 text-emerald-600'
+                              }`}
+                            >
+                              {placed ? 'OK' : `F${idx + 1}`}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Gate progress */}
+                    {porton > 0 && (
+                      <div className="pt-2 border-t border-emerald-500/25 space-y-1">
+                        <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-emerald-300">
+                          <span>{porton >= 1 ? 'Portón abierto' : 'Abriendo portón'}</span>
+                          <span className="font-mono-tabular font-bold">
+                            {Math.round(porton * 100)}%
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-emerald-950/90 overflow-hidden border border-emerald-500/35">
+                          <div
+                            className="h-full bg-emerald-400 transition-[width] duration-150"
+                            style={{ width: `${Math.round(porton * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Remaining fuses list ("Lo lleva un compañero" always sorted last) */}
+                    <div className="pt-2.5 border-t border-emerald-500/25 flex-1 min-h-0 flex flex-col">
+                      <div className="text-[11px] uppercase tracking-wider text-amber-300 font-bold mb-1.5">
+                        Fusibles por encontrar
+                      </div>
+                      {lugaresOrdenados.length > 0 ? (
+                        <ul className="space-y-1.5 text-xs">
+                          {lugaresOrdenados.map((lugar, i) => {
+                            const carried = lugar === 'Lo lleva un compañero';
+                            return (
+                              <li
+                                key={`${lugar}-${i}`}
+                                className={`px-2.5 py-1.5 rounded border flex items-center gap-2 ${
+                                  carried
+                                    ? 'bg-sky-950/50 border-sky-400/45 text-sky-200'
+                                    : 'bg-amber-950/35 border-amber-400/45 text-amber-100'
+                                }`}
+                              >
+                                <Zap
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    carried ? 'text-sky-300' : 'text-amber-300'
+                                  }`}
+                                />
+                                <span className="leading-snug">{lugar}</span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-emerald-300/85">
+                          {puestos >= total
+                            ? 'Todos los fusibles están colocados en la planta eléctrica.'
+                            : 'Sin lecturas de fusibles en este momento.'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <p className="text-base sm:text-lg font-bold text-emerald-200 leading-relaxed">
-                  Señal de Valdeluna
-                </p>
-                <p className="text-xs text-emerald-400/85 pt-2 border-t border-emerald-500/25">
-                  El chat y la voz siguen activos para comunicarte con tu equipo.
-                </p>
-              </div>
-            </div>
+              );
+            })()
           ) : isPrologo ? (
             <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
               <CrtStaticCanvas reducedMotion={reducedMotion} />
@@ -810,28 +922,41 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
         <div className="fixed inset-0 z-40 bg-[#010703]/90 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-lg border-2 border-emerald-400/80 bg-[#031409] p-6 text-center space-y-5 shadow-[0_0_45px_rgba(52,211,153,0.22)]">
             <div className="text-xs tracking-[0.25em] uppercase text-emerald-400 font-bold">
-              SEÑAL RESTAURADA · PORTAL ABIERTO
+              {isPueblo
+                ? 'PORTÓN NORTE ABIERTO · VALDELUNA'
+                : 'SEÑAL RESTAURADA · PORTAL ABIERTO'}
             </div>
             <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-emerald-100">
-              ¡ESCAPARON DEL OTRO LADO!
+              {isPueblo ? 'Escaparon de Valdeluna' : '¡ESCAPARON DEL OTRO LADO!'}
             </h2>
             <p className="text-xs sm:text-sm text-emerald-300/90 leading-relaxed">
-              Todos los rescatadores quemaron los corazones y cruzaron el portal a tiempo.
+              {isPueblo
+                ? 'Todos los rescatadores devolvieron la luz a la planta y cruzaron el portón norte a tiempo.'
+                : 'Todos los rescatadores quemaron los corazones y cruzaron el portal a tiempo.'}
             </p>
-            <div className="grid grid-cols-2 gap-3 text-left">
-              <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+            {isPueblo ? (
+              <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3.5 text-center">
                 <div className="text-[10px] text-emerald-500 uppercase">Tiempo total</div>
-                <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                <div className="font-mono-tabular text-xl font-bold text-emerald-200 mt-0.5">
                   {formatClockMMSS(victory?.elapsedSec ?? 0)}
                 </div>
               </div>
-              <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
-                <div className="text-[10px] text-emerald-500 uppercase">Corazones quemados</div>
-                <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
-                  {victory?.burnedHearts.length ?? burnedCount}/{heartsRequired}
+            ) : (
+              <div className="grid grid-cols-2 gap-3 text-left">
+                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                  <div className="text-[10px] text-emerald-500 uppercase">Tiempo total</div>
+                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                    {formatClockMMSS(victory?.elapsedSec ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                  <div className="text-[10px] text-emerald-500 uppercase">Corazones quemados</div>
+                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                    {victory?.burnedHearts.length ?? burnedCount}/{heartsRequired}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
               {isHost && (
                 <button

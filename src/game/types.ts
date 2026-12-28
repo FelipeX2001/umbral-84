@@ -231,6 +231,38 @@ export interface GameHudState {
   multiplayer: MultiplayerHudInfo | null;
   tornMapPanel: TornMapPanelState | null;
   tornMapView: TornMapViewState | null;
+  townHud: TownHudState | null;
+  townMapView: TownMapViewState | null;
+}
+
+export interface TownHudState {
+  total: number;
+  puestos: number;
+  llevo: number;
+  luz: boolean;
+  porton: number;
+  campana: number;
+  enSalida: number;
+  faltan: number;
+  objetivo: string;
+  lugares: string[];
+}
+
+export interface TownMapTeammate {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  yaw: number;
+  accentHex: string;
+}
+
+export interface TownMapViewState {
+  open: boolean;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  teammates: TownMapTeammate[];
 }
 
 export interface TornMapViewState {

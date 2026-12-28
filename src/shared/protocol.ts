@@ -22,6 +22,7 @@ export const CREATE_ROOM_COOLDOWN_MS = 5_000;
 export const SNAPSHOT_HZ = 15;
 export const MAX_CLIENT_PAYLOAD_BYTES = 4096;
 export const MAX_CHAT_LENGTH = 80;
+export const MAP_MARK_COOLDOWN_MS = 5_000;
 
 export type DifficultyId = 'normal' | 'hard' | 'nightmare';
 
@@ -155,20 +156,33 @@ export interface PublicAlijoMapa {
   pilasRestantes: number;
 }
 
+export interface CapturedMapMark {
+  u: number;
+  v: number;
+  zona: Zona;
+  at: number;
+}
+
 /** Public torn map state. NEVER includes secret solutions or stash location before all 3 fragments. */
 export interface PublicTornMapState {
   cajas: PublicCajaMapa[];
   completo: boolean;
   alijo: PublicAlijoMapa | null;
+  marcaCapturado?: CapturedMapMark | null;
 }
 
-export interface TornMapEvent {
-  tipo: 'fragmento_encontrado';
-  zona: Zona;
-  total: number;
-  catName: string;
-  completo: boolean;
-}
+export type TornMapEvent =
+  | {
+      tipo: 'fragmento_encontrado';
+      zona: Zona;
+      total: number;
+      catName: string;
+      completo: boolean;
+    }
+  | {
+      tipo: 'marca_capturado';
+      at: number;
+    };
 
 export type MapBoxActionPayload =
   | { zona: Zona; action: 'try_signos'; intento: [SignoMapa, SignoMapa, SignoMapa] }
@@ -239,6 +253,7 @@ export interface PlayerStateSample {
   isSprinting: boolean;
   aplastado: number;
   oculto?: boolean;
+  holdingMap?: boolean;
   beamOrigin?: [number, number, number];
   beamDir?: [number, number, number];
 }
@@ -316,6 +331,7 @@ export type ClientMessage =
   | { type: 'puzzle_action'; payload: PuzzleActionPayload }
   | { type: 'map_box_action'; payload: MapBoxActionPayload }
   | { type: 'map_stash_action'; payload: MapStashActionPayload }
+  | { type: 'map_set_mark'; u: number; v: number }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'ping'; t: number };
@@ -827,6 +843,7 @@ export function parseClientMessage(
             isSprinting: s.isSprinting,
             aplastado: s.aplastado,
             oculto: typeof s.oculto === 'boolean' ? s.oculto : false,
+            holdingMap: typeof s.holdingMap === 'boolean' ? s.holdingMap : false,
             ...(beamOrigin ? { beamOrigin } : {}),
             ...(beamDir ? { beamDir } : {}),
           },
@@ -877,6 +894,13 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de alijo inválida.' };
       }
       return { ok: true, msg: { type: 'map_stash_action', payload } };
+    }
+
+    case 'map_set_mark': {
+      if (!isFiniteNum(obj.u, 0, 1) || !isFiniteNum(obj.v, 0, 1)) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Marca del mapa fuera de rango.' };
+      }
+      return { ok: true, msg: { type: 'map_set_mark', u: obj.u, v: obj.v } };
     }
 
     case 'send_chat': {

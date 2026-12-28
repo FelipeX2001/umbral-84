@@ -127,6 +127,8 @@ export const TornMapLockPanel: React.FC<TornMapLockPanelProps> = ({
         else if (e.code === 'Digit4' || e.code === 'Numpad4') onAction({ zona, action: 'press_luz', index: 3 });
         else if (e.code === 'Digit5' || e.code === 'Numpad5') onAction({ zona, action: 'press_luz', index: 4 });
       } else if (cierre.tipo === 'signos' && e.code === 'Enter') {
+        if (e.repeat || e.target instanceof HTMLButtonElement) return;
+        e.preventDefault();
         submitSignos();
       }
     };

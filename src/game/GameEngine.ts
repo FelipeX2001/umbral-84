@@ -14,6 +14,7 @@ import {
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
 import { INICIO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
+import { hasAnyFragment, TornMapTextureManager } from './assets/tornMapCanvas';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -383,6 +384,10 @@ export class GameEngine {
   private tornMapMelodiaPlaying = false;
   private tornMapErrorNonce = 0;
   private tornMapMelodiaTimers: number[] = [];
+  private holdingMap = false;
+  private localHoldingMapNode: THREE.Object3D | null = null;
+  private readonly tornMapTexManager = new TornMapTextureManager();
+  private lastMapMarkNoticeAt = 0;
   private showDebugStats = false;
   private liveFps = 60;
   private liveFpsAccum = 0;
@@ -1918,8 +1923,10 @@ export class GameEngine {
             this.syncCarriedPiecesVisuals(puzzleState);
           }
           this.level2OtherSide.syncTornMap(tornMap ?? st.tornMap ?? null, true);
+          this.tornMapTexManager.sync(tornMap ?? st.tornMap ?? null);
           this.remotePlayers.syncFromSnapshot(playersState, st.playerId, serverTime);
           this.remotePlayers.resetInterpolationAfterTabResume(serverTime);
+          this.syncHoldingMapVisuals();
           this.mpSendAccum = 0;
           this.showSubtitle(
             { speaker: 'Conexión', text: 'Reconectado a la sala.', tone: 'system' },
@@ -1942,6 +1949,9 @@ export class GameEngine {
             this.remotePlayers.syncCarriedPieces(pState, (pid) =>
               this.level2OtherSide!.getPieceTemplate(pid),
             );
+          }
+          if (this.level2OtherSide?.isLoaded) {
+            this.syncHoldingMapVisuals();
           }
           if (heartBurnProgress && this.level2OtherSide?.isLoaded) {
             this.level2OtherSide.updateHeartBurnProgress(heartBurnProgress);
@@ -1971,6 +1981,9 @@ export class GameEngine {
             if (this.tornMapOpenZona) {
               this.closeTornMapPanel();
             }
+            if (this.holdingMap) {
+              this.setHoldingMap(false);
+            }
             this.emitHud();
           } else if (event.tipo === 'apagar_linterna') {
             this.flashlightOn = false;
@@ -1991,8 +2004,11 @@ export class GameEngine {
             this.oculto = false;
             if (this.tornMapOpenZona) {
               this.closeTornMapPanel();
-              this.emitHud();
             }
+            if (this.holdingMap) {
+              this.setHoldingMap(false);
+            }
+            this.emitHud();
           }
         }
       },
@@ -2074,8 +2090,10 @@ export class GameEngine {
         if (!this.isMultiplayer) return;
         const st = client.getState();
         const isCaptured = st.myRole === 'capturado';
+        this.tornMapTexManager.sync(tornMap);
         if (!isCaptured && this.level2OtherSide?.isLoaded) {
           this.level2OtherSide.syncTornMap(tornMap, false);
+          this.syncHoldingMapVisuals();
         }
         if (this.tornMapOpenZona) {
           const openBox = tornMap.cajas.find((c) => c.zona === this.tornMapOpenZona);
@@ -2101,6 +2119,19 @@ export class GameEngine {
             },
             event.completo ? 6.0 : 4.2,
           );
+        } else if (event?.tipo === 'marca_capturado' && !isCaptured) {
+          const nowMs = Date.now();
+          if (nowMs - this.lastMapMarkNoticeAt >= 5000) {
+            this.lastMapMarkNoticeAt = nowMs;
+            this.showSubtitle(
+              {
+                speaker: 'Mapa',
+                text: 'El capturado marcó un lugar en el mapa',
+                tone: 'ally',
+              },
+              4.2,
+            );
+          }
         }
         this.emitHud();
       },
@@ -2467,6 +2498,86 @@ export class GameEngine {
         attachParent.add(clone);
         this.localCarriedPieceNode = clone;
       }
+    }
+  }
+
+  private setHoldingMap(open: boolean): void {
+    if (this.holdingMap === open) return;
+    this.holdingMap = open;
+    if (open) {
+      this.flashlightFocused = false;
+      this.batSwingTimer = 0;
+    }
+    this.syncHoldingMapVisuals();
+  }
+
+  public triggerToggleMap(): void {
+    if (!this.isMultiplayer || !this.mpClient || this.screen !== 'playing') return;
+    const st = this.mpClient.getState();
+    if (st.myRole === 'capturado') return;
+    if (this.holdingMap) {
+      this.setHoldingMap(false);
+      this.emitHud();
+      return;
+    }
+    // Cannot pull out while hidden or while a lock panel is open
+    if (this.hidingState !== 'none' || this.activeHidingSpot || this.tornMapOpenZona) return;
+    if (!hasAnyFragment(st.tornMap)) {
+      this.showSubtitle(
+        { speaker: 'Mapa', text: 'Aún no tienen ningún fragmento', tone: 'system' },
+        2.6,
+      );
+      this.emitHud();
+      return;
+    }
+    this.tornMapTexManager.sync(st.tornMap);
+    this.setHoldingMap(true);
+    this.emitHud();
+  }
+
+  public closeTornMapView(): void {
+    if (!this.holdingMap) return;
+    this.setHoldingMap(false);
+    this.emitHud();
+  }
+
+  private syncHoldingMapVisuals(): void {
+    if (!this.level2OtherSide?.isLoaded) return;
+    const getTpl = () => this.level2OtherSide?.getOpenMapTemplate() ?? null;
+    const applyTex = (obj: THREE.Object3D) => this.tornMapTexManager.applyToObject(obj);
+
+    this.remotePlayers.syncHoldingMapNodes(getTpl, applyTex);
+
+    if (this.holdingMap) {
+      if (!this.localHoldingMapNode) {
+        const tpl = getTpl();
+        if (tpl) {
+          const clone = tpl.clone(true);
+          clone.traverse((c) => {
+            if (c instanceof THREE.Mesh) {
+              c.castShadow = false;
+              c.receiveShadow = false;
+              c.userData.sharedGeometry = true;
+              if (Array.isArray(c.material)) {
+                c.material = c.material.map((m) => m.clone());
+              } else if (c.material) {
+                c.material = c.material.clone();
+              }
+            }
+          });
+          applyTex(clone);
+          clone.position.set(0, 0.2, 0.34);
+          clone.rotation.set(-0.32, 0, 0);
+          const attachParent = this.playerRig.body ?? this.playerRig.root;
+          attachParent.add(clone);
+          this.localHoldingMapNode = clone;
+        }
+      }
+      if (this.localHoldingMapNode) {
+        this.localHoldingMapNode.visible = this.settings.cameraView !== 'first_person';
+      }
+    } else if (this.localHoldingMapNode) {
+      this.localHoldingMapNode.visible = false;
     }
   }
 
@@ -3242,10 +3353,12 @@ export class GameEngine {
       this.level2OtherSide.applyPuzzleState(activePuzzle, true);
     }
     const activeTornMap = tornMap ?? this.mpClient?.getState().tornMap ?? null;
+    this.tornMapTexManager.sync(activeTornMap);
     this.level2OtherSide.syncTornMap(activeTornMap, true);
     this.remotePlayers.clear();
     this.remotePlayers.syncFromSnapshot(playersState, myId, serverTime);
     this.syncCarriedPiecesVisuals(activePuzzle);
+    this.syncHoldingMapVisuals();
 
     this.setActiveSceneVisibility('level2_other_side');
     this.screen = 'playing';
@@ -3341,6 +3454,19 @@ export class GameEngine {
       this.localCarriedPieceNode = null;
     }
     this.localCarriedPieceId = null;
+    this.holdingMap = false;
+    this.lastMapMarkNoticeAt = 0;
+    if (this.localHoldingMapNode) {
+      this.localHoldingMapNode.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          for (const m of mats) m?.dispose();
+        }
+      });
+      this.localHoldingMapNode.parent?.remove(this.localHoldingMapNode);
+      this.localHoldingMapNode = null;
+    }
+    this.tornMapTexManager.sync(null);
     this.playerRig.root.visible = true;
     this.remotePlayers.clear();
     this.monsterView.clear();
@@ -3445,6 +3571,9 @@ export class GameEngine {
       this.mpClient.sendEnterHiding(spot.id);
     }
 
+    if (this.holdingMap) {
+      this.setHoldingMap(false);
+    }
     this.hidingState = 'entering';
     this.activeHidingSpot = spot;
     this.hidingGlideStartPos.copy(this.playerPos);
@@ -4144,6 +4273,10 @@ export class GameEngine {
         this.closeTornMapPanel();
         return;
       }
+      if (this.screen === 'playing' && this.holdingMap) {
+        this.closeTornMapView();
+        return;
+      }
       if (this.screen === 'playing') this.setPaused(true);
       else if (this.screen === 'paused') this.setPaused(false);
     }
@@ -4179,6 +4312,9 @@ export class GameEngine {
     }
     if (e.code === 'KeyM' && !e.repeat) {
       this.pendingMeow = true;
+    }
+    if (e.code === 'KeyN' && !e.repeat) {
+      this.triggerToggleMap();
     }
 
     // Exploration test tools (ONLY active in solo El Otro Lado, disabled in multiplayer)
@@ -4963,7 +5099,8 @@ export class GameEngine {
       }
     }
 
-    const wantFocus = !isHiding && input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
+    const wantFocus =
+      !isHiding && !this.holdingMap && input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
     this.flashlightFocused = wantFocus;
 
     if (this.flashlightOn) {
@@ -5054,8 +5191,8 @@ export class GameEngine {
       this.proneWeight = Math.max(targetProne, this.proneWeight - postureStep);
     }
 
-    // Hide & disable the improvised bat whenever crouched, prone, or hidden (Part A.5)
-    const canUseBat = this.hasBat && this.postura === 'de_pie' && !isHiding;
+    // Hide & disable the improvised bat whenever crouched, prone, hidden, or holding the map
+    const canUseBat = this.hasBat && this.postura === 'de_pie' && !isHiding && !this.holdingMap;
     if (this.playerRig.batMesh) {
       this.playerRig.batMesh.visible = canUseBat;
     }
@@ -5147,6 +5284,9 @@ export class GameEngine {
         : baseSpeed;
       if (inWater) {
         moveSpeed *= 0.6;
+      }
+      if (this.holdingMap) {
+        moveSpeed *= 0.5;
       }
       const resolved = activeWorld.moveActor(
         this.playerPos.x,
@@ -5586,6 +5726,9 @@ export class GameEngine {
 
         if (input.interactPressed && chosenTarget) {
           if (chosenTarget.kind === 'torn_map_box') {
+            if (this.holdingMap) {
+              this.setHoldingMap(false);
+            }
             this.tornMapOpenZona = chosenTarget.zona;
             this.tornMapMelodiaFlashIndex = null;
             this.tornMapMelodiaPlaying = false;
@@ -5770,11 +5913,11 @@ export class GameEngine {
       proneWeight: this.proneWeight,
       aplastado: this.lowCeilingSquish,
       dangerLevel: this.dangerLevel,
-      holdingFlashlight: true,
-      flashlightOn: lightActive,
-      flashlightFocused: this.flashlightFocused,
+      holdingFlashlight: !this.holdingMap,
+      flashlightOn: lightActive && !this.holdingMap,
+      flashlightFocused: this.flashlightFocused && !this.holdingMap,
       aimTwistYaw: this.currentAimTwistYaw,
-      aimPitch: this.currentAimPitch,
+      aimPitch: this.holdingMap ? -0.65 : this.currentAimPitch,
       walkBackward,
       lookTargetWorld: lightActive ? null : nearestThreatPos,
       skipLeftArm: this.batSwingTimer > 0,
@@ -6138,7 +6281,8 @@ export class GameEngine {
       Math.sin(this.elapsed * 34) > 0.72
         ? 0.35
         : 1.0;
-    this.flashlight.intensity = flIntensity * lowBatFlicker;
+    const mapLightScale = this.holdingMap ? 0.25 : 1.0;
+    this.flashlight.intensity = flIntensity * lowBatFlicker * mapLightScale;
     this.flashlight.angle = flAngle;
     this.flashlight.distance = flDist;
     this.flashlight.color.setHex(this.flashlightFocused ? 0xf0f9ff : 0xdbeafe);
@@ -6175,16 +6319,20 @@ export class GameEngine {
       this._lightDir
         .set(
           Math.sin(actualFlashlightYaw),
-          -Math.sin(this.currentAimPitch) * 0.42 - 0.04,
+          this.holdingMap ? -0.78 : -Math.sin(this.currentAimPitch) * 0.42 - 0.04,
           Math.cos(actualFlashlightYaw),
         )
         .normalize();
     }
 
+    if (this.holdingMap && inFirstPerson) {
+      this._lightDir.y = -0.78;
+      this._lightDir.normalize();
+    }
     this.flashlight.position.copy(this._lightOrigin);
     this.flashlightTarget.position.copy(this._lightOrigin).addScaledVector(this._lightDir, 12);
 
-    this.flashlightBeamCone.visible = this.flashlightOn && flIntensity > 1;
+    this.flashlightBeamCone.visible = this.flashlightOn && !this.holdingMap && flIntensity > 1;
     if (this.flashlightBeamCone.visible) {
       this.flashlightBeamCone.position.copy(this._lightOrigin);
       this.flashlightBeamCone.lookAt(this.flashlightTarget.position);
@@ -6677,6 +6825,7 @@ export class GameEngine {
           isSprinting,
           aplastado: this.lowCeilingSquish,
           oculto: this.oculto,
+          holdingMap: this.holdingMap,
           beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
           beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
         });
@@ -6874,6 +7023,19 @@ export class GameEngine {
           melodiaFlashNonce: this.tornMapMelodiaFlashNonce,
           melodiaPlaying: this.tornMapMelodiaPlaying,
           errorNonce: this.tornMapErrorNonce,
+        };
+      })(),
+      tornMapView: (() => {
+        if (!this.isMultiplayer || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        if (st.myRole === 'capturado' || !st.tornMap || !st.room) return null;
+        return {
+          open: this.holdingMap,
+          hasAnyFragment: hasAnyFragment(st.tornMap),
+          tornMap: st.tornMap,
+          playerX: this.playerPos.x,
+          playerZ: this.playerPos.z,
+          difficulty: st.room.difficulty,
         };
       })(),
     });
@@ -7086,6 +7248,17 @@ export class GameEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.clearTornMapMelodyTimers();
+    this.tornMapTexManager.dispose();
+    if (this.localHoldingMapNode) {
+      this.localHoldingMapNode.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          for (const m of mats) m?.dispose();
+        }
+      });
+      this.localHoldingMapNode.parent?.remove(this.localHoldingMapNode);
+      this.localHoldingMapNode = null;
+    }
     this.mpUnsubEvents?.();
     this.mpUnsubEvents = null;
     this.remotePlayers.dispose();

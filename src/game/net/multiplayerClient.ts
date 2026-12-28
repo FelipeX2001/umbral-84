@@ -1189,6 +1189,13 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'map_stash_action', payload });
   }
 
+  public sendMapSetMark(u: number, v: number): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+      return;
+    }
+    this.sendRaw({ type: 'map_set_mark', u, v });
+  }
+
   public sendChat(text: string): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
       return;

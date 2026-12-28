@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { DoorOpen, Eye, Flashlight, Footprints, Radio, ShieldAlert, Sun } from 'lucide-react';
+import { DoorOpen, Eye, Flashlight, Footprints, Map as MapIcon, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
 
 const TouchPostureIcon: React.FC<{ postura: Postura }> = ({ postura }) => {
@@ -45,6 +45,7 @@ interface TouchControlsProps {
   onAllyDistract: () => void;
   onInteract: () => void;
   onMeow?: () => void;
+  onToggleMap?: () => void;
 }
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
@@ -61,6 +62,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onAllyDistract,
   onInteract,
   onMeow,
+  onToggleMap,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
@@ -354,6 +356,26 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             >
               <Radio className="w-4 h-4" />
               <span>{distractReady ? 'Distraer' : `${Math.ceil(hud.allyDistractCooldown)}s`}</span>
+            </button>
+          )}
+
+          {/* Torn Map Toggle (appears once the 1st fragment is found) */}
+          {hud.multiplayer && hud.tornMapView?.hasAnyFragment && onToggleMap && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onToggleMap();
+              }}
+              className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                hud.tornMapView.open
+                  ? 'bg-amber-500/90 border-amber-200 text-slate-950'
+                  : 'bg-[#0b1526]/90 border-amber-500/60 text-amber-200'
+              }`}
+              aria-label={hud.tornMapView.open ? 'Guardar mapa' : 'Ver mapa'}
+            >
+              <MapIcon className="w-4 h-4" />
+              <span>Mapa</span>
             </button>
           )}
 

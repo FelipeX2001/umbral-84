@@ -66,6 +66,8 @@ interface RemotePlayerActor {
   lightSlot: number;
   carriedPieceId: PieceId | null;
   carriedPieceNode: THREE.Object3D | null;
+  holdingMap: boolean;
+  holdingMapNode: THREE.Object3D | null;
 }
 
 interface PooledFlashlight {
@@ -289,6 +291,8 @@ export class RemotePlayerManager {
       lightSlot: -1,
       carriedPieceId: null,
       carriedPieceNode: null,
+      holdingMap: Boolean(snap.holdingMap),
+      holdingMapNode: null,
     };
 
     setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
@@ -341,6 +345,46 @@ export class RemotePlayerManager {
     }
   }
 
+  public syncHoldingMapNodes(
+    getOpenMapTemplate: () => THREE.Object3D | null,
+    applyTexture: (obj: THREE.Object3D) => void,
+  ): void {
+    for (const actor of this.actors.values()) {
+      const shouldShow = actor.connected && actor.holdingMap;
+      if (shouldShow) {
+        if (!actor.holdingMapNode) {
+          const tpl = getOpenMapTemplate();
+          if (tpl) {
+            const clone = tpl.clone(true);
+            clone.traverse((c) => {
+              if (c instanceof THREE.Mesh) {
+                c.castShadow = false;
+                c.receiveShadow = false;
+                c.userData.sharedGeometry = true;
+                if (Array.isArray(c.material)) {
+                  c.material = c.material.map((m) => m.clone());
+                } else if (c.material) {
+                  c.material = c.material.clone();
+                }
+              }
+            });
+            applyTexture(clone);
+            clone.position.set(0, 0.2, 0.34);
+            clone.rotation.set(-0.32, 0, 0);
+            const attachParent = actor.rig.body ?? actor.rig.root;
+            attachParent.add(clone);
+            actor.holdingMapNode = clone;
+          }
+        }
+        if (actor.holdingMapNode) {
+          actor.holdingMapNode.visible = true;
+        }
+      } else if (actor.holdingMapNode) {
+        actor.holdingMapNode.visible = false;
+      }
+    }
+  }
+
   private setGhostVisual(actor: RemotePlayerActor, ghost: boolean): void {
     if (actor.isGhost === ghost) return;
     actor.isGhost = ghost;
@@ -353,6 +397,16 @@ export class RemotePlayerManager {
     if (!actor) return;
     this.group.remove(actor.rig.root);
     this.group.remove(actor.nameplate);
+    if (actor.holdingMapNode) {
+      actor.holdingMapNode.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          for (const m of mats) m?.dispose();
+        }
+      });
+      actor.holdingMapNode.parent?.remove(actor.holdingMapNode);
+      actor.holdingMapNode = null;
+    }
     disposeCharacterRig(actor.rig);
     actor.nameplateTex.dispose();
     (actor.nameplate.material as THREE.SpriteMaterial).dispose();
@@ -417,6 +471,7 @@ export class RemotePlayerManager {
           actor.isSprinting = d.isSprinting;
           actor.flashlightOn = d.flashlightOn;
           actor.flashlightFocused = d.flashlightFocused;
+          actor.holdingMap = Boolean(d.holdingMap);
           actor.animPhase = d.animPhase;
         } else if (renderTs >= s1.ts) {
           const d = s1.data;
@@ -432,6 +487,7 @@ export class RemotePlayerManager {
           actor.isSprinting = d.isSprinting;
           actor.flashlightOn = d.flashlightOn;
           actor.flashlightFocused = d.flashlightFocused;
+          actor.holdingMap = Boolean(d.holdingMap);
           actor.animPhase = d.animPhase;
         } else {
           const span = Math.max(1, s1.ts - s0.ts);
@@ -451,11 +507,13 @@ export class RemotePlayerManager {
           actor.isSprinting = t < 0.5 ? a.isSprinting : b.isSprinting;
           actor.flashlightOn = t < 0.5 ? a.flashlightOn : b.flashlightOn;
           actor.flashlightFocused = t < 0.5 ? a.flashlightFocused : b.flashlightFocused;
+          actor.holdingMap = Boolean(t < 0.5 ? a.holdingMap : b.holdingMap);
           actor.animPhase = THREE.MathUtils.lerp(a.animPhase, b.animPhase, t);
         }
       } else if (!actor.connected) {
         actor.moveMag = 0;
         actor.isSprinting = false;
+        actor.holdingMap = false;
       }
 
       // Compute actual horizontal displacement & walk direction relative to facing yaw
@@ -489,11 +547,11 @@ export class RemotePlayerManager {
         proneWeight: actor.proneWeight,
         aplastado: actor.aplastado,
         dangerLevel: 0,
-        holdingFlashlight: true,
-        flashlightOn: actor.flashlightOn && actor.connected,
-        flashlightFocused: actor.flashlightFocused && actor.connected,
+        holdingFlashlight: !actor.holdingMap,
+        flashlightOn: actor.flashlightOn && actor.connected && !actor.holdingMap,
+        flashlightFocused: actor.flashlightFocused && actor.connected && !actor.holdingMap,
         aimTwistYaw: 0,
-        aimPitch: actor.pitch,
+        aimPitch: actor.holdingMap ? -0.65 : actor.pitch,
         walkBackward,
       });
 

@@ -37,6 +37,7 @@ import {
   revisarMapa,
   RUIDO_ERROR,
   Zona,
+  zonaDe,
 } from '../game/assets/forest3d/forestMap';
 import { getPropBuffer, PropName } from '../game/assets/forest3d/forestProps';
 import { PROP_INFO } from '../game/assets/forest3d/forestPropInfo';
@@ -44,11 +45,13 @@ import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/w
 import { aJugadorVisto, JugadorVisto, MonsterDirector, PuertaMonstruo, RUIDO } from './monsterDirector';
 import { DISTANCIA_ENVIO, MonsterEvent } from '../shared/monsterShared';
 import {
+  CapturedMapMark,
   CapturedSecrets,
   ChatMessage,
   ClientMessage,
   ClockId,
   CREATE_ROOM_COOLDOWN_MS,
+  MAP_MARK_COOLDOWN_MS,
   DIFFICULTY_PRESETS,
   DifficultyId,
   DoorSyncState,
@@ -223,6 +226,8 @@ interface InternalTornMapState {
   completo: boolean;
   alijoAbierto: boolean;
   pilasRestantes: number;
+  marcaCapturado: CapturedMapMark | null;
+  lastMapMarkAt: number;
 }
 
 function createInitialTornMapState(mapa: MapaPartida): InternalTornMapState {
@@ -239,6 +244,8 @@ function createInitialTornMapState(mapa: MapaPartida): InternalTornMapState {
     completo: false,
     alijoAbierto: false,
     pilasRestantes: ALIJO_PILAS,
+    marcaCapturado: null,
+    lastMapMarkAt: 0,
   };
 }
 
@@ -258,6 +265,7 @@ function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw:
     isSprinting: false,
     aplastado: 0,
     oculto: false,
+    holdingMap: false,
   };
 }
 
@@ -792,6 +800,7 @@ export class RoomManager {
             pilasRestantes: st.pilasRestantes,
           }
         : null,
+      marcaCapturado: st.marcaCapturado ? { ...st.marcaCapturado } : null,
     };
   }
 
@@ -2019,6 +2028,12 @@ export class RoomManager {
         this.handleMapStashAction(room, player, msg.payload);
         return;
       }
+
+      case 'map_set_mark': {
+        if (room.phase !== 'playing') return;
+        this.handleMapSetMark(room, player, msg.u, msg.v, now);
+        return;
+      }
     }
   }
 
@@ -2422,12 +2437,29 @@ export class RoomManager {
       return;
     }
 
+    const hasAnyOpenFragment = Boolean(
+      room.tornMap &&
+        (room.tornMap.openByZona.sur ||
+          room.tornMap.openByZona.centro ||
+          room.tornMap.openByZona.norte),
+    );
+    const holdingMapAllowed =
+      player.role === 'rescatador' &&
+      player.hidingSpotId === null &&
+      hasAnyOpenFragment &&
+      Boolean(next.holdingMap);
+    const sanitizedNext: PlayerStateSample = {
+      ...next,
+      holdingMap: holdingMapAllowed,
+      ...(holdingMapAllowed ? { flashlightFocused: false } : {}),
+    };
+
     // While hidden, accept position ONLY if horizontally < 2.6 m from the hiding spot
     if (player.hidingSpotId !== null) {
       const spot = this.hidingSpots.get(player.hidingSpotId);
       if (spot) {
-        const spotHoriz = Math.hypot(next.x - spot.x, next.z - spot.z);
-        const spotVert = Math.abs(next.y - spot.y);
+        const spotHoriz = Math.hypot(sanitizedNext.x - spot.x, sanitizedNext.z - spot.z);
+        const spotVert = Math.abs(sanitizedNext.y - spot.y);
         if (spotHoriz >= HIDING_MAX_HORIZ_DIST || spotVert > 1.8) {
           player.lastStateServerMs = now;
           player.sink?.send({
@@ -2440,31 +2472,37 @@ export class RoomManager {
           return;
         }
       }
-      player.state = next;
+      player.state = { ...sanitizedNext, holdingMap: false };
       player.lastStateServerMs = now;
       return;
     }
 
-    const alto = POSTURAS[next.postura].alto;
-    const fitsAtNext = room.collision.cabe(next.x, next.z, next.y, PLAYER_COLLISION_RADIUS * 0.65, alto * 0.85);
+    const alto = POSTURAS[sanitizedNext.postura].alto;
+    const fitsAtNext = room.collision.cabe(
+      sanitizedNext.x,
+      sanitizedNext.z,
+      sanitizedNext.y,
+      PLAYER_COLLISION_RADIUS * 0.65,
+      alto * 0.85,
+    );
     if (!fitsAtNext && horizDist > 0.25 && !isLadderJump) {
       const moved = room.collision.mover(
         prev.x,
         prev.z,
         prev.y,
-        next.x - prev.x,
-        next.z - prev.z,
+        sanitizedNext.x - prev.x,
+        sanitizedNext.z - prev.z,
         PLAYER_COLLISION_RADIUS,
         alto,
       );
       player.state = {
-        ...next,
+        ...sanitizedNext,
         x: moved.x,
         y: moved.y,
         z: moved.z,
       };
       player.lastStateServerMs = now;
-      if (Math.hypot(moved.x - next.x, moved.z - next.z) > 0.7) {
+      if (Math.hypot(moved.x - sanitizedNext.x, moved.z - sanitizedNext.z) > 0.7) {
         player.sink?.send({
           type: 'pos_correction',
           x: moved.x,
@@ -2476,7 +2514,7 @@ export class RoomManager {
       return;
     }
 
-    player.state = next;
+    player.state = sanitizedNext;
     player.lastStateServerMs = now;
   }
 
@@ -2720,6 +2758,47 @@ export class RoomManager {
       actor.sink?.send({ type: 'map_battery_granted' });
       this.broadcastTornMapState(room);
     }
+  }
+
+  private handleMapSetMark(
+    room: Room,
+    actor: ServerPlayer,
+    u: number,
+    v: number,
+    now: number,
+  ): void {
+    const mapa = room.mapa;
+    const st = room.tornMap;
+    if (!mapa || !st || room.puzzle?.matchVictory) return;
+    if (actor.role !== 'capturado') {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'WRONG_ROLE', 'Solo el capturado puede marcar el mapa.');
+      }
+      return;
+    }
+    if (!Number.isFinite(u) || !Number.isFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'ACTION_INVALID', 'La marca debe estar dentro del mapa.');
+      }
+      return;
+    }
+    if (st.lastMapMarkAt > 0 && now - st.lastMapMarkAt < MAP_MARK_COOLDOWN_MS) {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'RATE_LIMITED', 'Espera unos segundos antes de mover la marca.');
+      }
+      return;
+    }
+    const worldZ = (v * 1600 - 1398.6) / 3.72;
+    const zona = zonaDe(worldZ);
+    if (!st.openByZona[zona]) {
+      if (actor.sink) {
+        this.sendError(actor.sink, 'ACTION_INVALID', 'Solo puedes marcar sobre fragmentos encontrados.');
+      }
+      return;
+    }
+    st.marcaCapturado = { u, v, zona, at: now };
+    st.lastMapMarkAt = now;
+    this.broadcastTornMapState(room, { tipo: 'marca_capturado', at: now });
   }
 
   private handlePuzzleAction(room: Room, actor: ServerPlayer, payload: PuzzleActionPayload): void {

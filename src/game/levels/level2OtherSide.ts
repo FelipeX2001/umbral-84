@@ -479,6 +479,7 @@ export class Level2OtherSideScene {
     estaca: THREE.Object3D;
     fragmento: THREE.Object3D;
     alijo: THREE.Object3D;
+    mapaAbierto: THREE.Object3D | null;
   } | null = null;
   private tornMapGroup = new THREE.Group();
   private tornMapBoxes = new Map<Zona, TornMapBoxEntry>();
@@ -609,11 +610,17 @@ export class Level2OtherSideScene {
       findNodeByOriginalName(root, 'fragmento_mapa') ?? root.getObjectByName('fragmento_mapa');
     const alijo =
       findNodeByOriginalName(root, 'alijo_secreto') ?? root.getObjectByName('alijo_secreto');
+    const mapaAbierto =
+      findNodeByOriginalName(root, 'mapa_abierto') ?? root.getObjectByName('mapa_abierto') ?? null;
     if (caja && estaca && fragmento && alijo) {
-      this.tornMapTemplates = { caja, estaca, fragmento, alijo };
+      this.tornMapTemplates = { caja, estaca, fragmento, alijo, mapaAbierto };
     } else {
       console.warn('[TornMap] Faltan nodos raíz en el GLB del mapa rasgado.');
     }
+  }
+
+  public getOpenMapTemplate(): THREE.Object3D | null {
+    return this.tornMapTemplates?.mapaAbierto ?? null;
   }
 
   private cloneMeshesMaterials(

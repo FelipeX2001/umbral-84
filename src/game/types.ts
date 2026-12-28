@@ -1,5 +1,5 @@
 import { CatModelId } from './characters';
-import { PublicCajaMapa, Zona } from '../shared/protocol';
+import { DifficultyId, PublicCajaMapa, PublicTornMapState, Zona } from '../shared/protocol';
 
 export type GameScreen =
   | 'title'
@@ -190,6 +190,16 @@ export interface GameHudState {
   debugStats: DebugStats | null;
   multiplayer: MultiplayerHudInfo | null;
   tornMapPanel: TornMapPanelState | null;
+  tornMapView: TornMapViewState | null;
+}
+
+export interface TornMapViewState {
+  open: boolean;
+  hasAnyFragment: boolean;
+  tornMap: PublicTornMapState;
+  playerX: number;
+  playerZ: number;
+  difficulty: DifficultyId;
 }
 
 export interface TornMapPanelState {

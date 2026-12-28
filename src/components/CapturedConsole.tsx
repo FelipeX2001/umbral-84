@@ -5,6 +5,7 @@ import {
   Flame,
   Lightbulb,
   LogOut,
+  Map as MapIcon,
   Pause,
   Radio,
   RotateCcw,
@@ -14,7 +15,18 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { MAPA_PROPORCION } from '../game/assets/forest3d/forestMap';
 import { Signo } from '../game/assets/forest3d/forestPuzzles';
+import {
+  getOpenZones,
+  getOpenZonesKey,
+  hasAnyFragment,
+  isHojaPointVisible,
+  loadTornMapImages,
+  paintTornMapComposite,
+  TORN_MAP_CANVAS_H,
+  TORN_MAP_CANVAS_W,
+} from '../game/assets/tornMapCanvas';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import {
   CapturedSecrets,
@@ -22,8 +34,10 @@ import {
   ClockId,
   formatClockMMSS,
   formatHora,
+  MAP_MARK_COOLDOWN_MS,
   MAX_CHAT_LENGTH,
   PublicPuzzleState,
+  PublicTornMapState,
 } from '../shared/protocol';
 
 const SIGNO_META: Record<Signo, { label: string }> = {
@@ -144,6 +158,7 @@ interface CapturedConsoleProps {
   pingMs: number | null;
   connectionStatus: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
   puzzleState: PublicPuzzleState | null;
+  tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
   chatMessages: ChatMessage[];
   myPlayerId: string | null;
@@ -152,6 +167,7 @@ interface CapturedConsoleProps {
   muted: boolean;
   reducedMotion: boolean;
   onToggleMineLamp: () => void;
+  onSetMapMark: (u: number, v: number) => void;
   onSendChat: (text: string) => void;
   onToggleMute: () => void;
   onPause: () => void;
@@ -167,6 +183,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   pingMs,
   connectionStatus,
   puzzleState,
+  tornMap,
   capturedSecrets,
   chatMessages,
   myPlayerId,
@@ -175,6 +192,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   muted,
   reducedMotion,
   onToggleMineLamp,
+  onSetMapMark,
   onSendChat,
   onToggleMute,
   onPause,
@@ -182,7 +200,79 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   onLeaveMatch,
 }) => {
   const [draft, setDraft] = useState('');
+  const [leftTab, setLeftTab] = useState<'signal' | 'map'>('signal');
+  const [mapReady, setMapReady] = useState(false);
+  const [lastLocalMarkAt, setLastLocalMarkAt] = useState(0);
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now());
+  const [mapHint, setMapHint] = useState<string | null>(null);
+  const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const openZones = React.useMemo(() => getOpenZones(tornMap), [tornMap]);
+  const openKey = React.useMemo(() => getOpenZonesKey(openZones), [openZones]);
+  const hasMapFragments = hasAnyFragment(tornMap);
+  const activeMarkAt = Math.max(lastLocalMarkAt, tornMap?.marcaCapturado?.at ?? 0);
+  const cooldownRemainingMs = Math.max(0, MAP_MARK_COOLDOWN_MS - (cooldownNow - activeMarkAt));
+  const cooldownActive = activeMarkAt > 0 && cooldownRemainingMs > 0;
+
+  // Tick local cooldown display cleanly only while cooldown is active
+  useEffect(() => {
+    if (!cooldownActive) return;
+    const t = window.setInterval(() => {
+      setCooldownNow(Date.now());
+    }, 250);
+    return () => window.clearInterval(t);
+  }, [cooldownActive]);
+
+  // Repaint CRT map canvas ONLY when switching to the map tab or when fragments change
+  useEffect(() => {
+    if (leftTab !== 'map' || !hasMapFragments) return;
+    let cancelled = false;
+    loadTornMapImages()
+      .then((imgs) => {
+        if (cancelled) return;
+        const canvas = mapCanvasRef.current;
+        if (canvas) {
+          paintTornMapComposite(canvas, imgs, openZones);
+        }
+        setMapReady(true);
+      })
+      .catch((err) => {
+        console.warn('[CapturedConsole] Error cargando imágenes del mapa.', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leftTab, openKey, hasMapFragments]);
+
+  const handleMapClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!hasMapFragments) return;
+    const now = Date.now();
+    setCooldownNow(now);
+    if (activeMarkAt > 0 && now - activeMarkAt < MAP_MARK_COOLDOWN_MS) {
+      const waitSec = Math.ceil((MAP_MARK_COOLDOWN_MS - (now - activeMarkAt)) / 1000);
+      setMapHint(`Espera ${waitSec} s para mover la marca`);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = (e.clientX - rect.left) / rect.width;
+    const v = (e.clientY - rect.top) / rect.height;
+    if (!isHojaPointVisible(openZones, u, v)) {
+      setMapHint('Solo puedes marcar sobre fragmentos encontrados');
+      return;
+    }
+    setMapHint(null);
+    setLastLocalMarkAt(now);
+    onSetMapMark(u, v);
+  };
+
+  const visibleMark =
+    tornMap?.marcaCapturado &&
+    isHojaPointVisible(openZones, tornMap.marcaCapturado.u, tornMap.marcaCapturado.v)
+      ? tornMap.marcaCapturado
+      : null;
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
@@ -301,9 +391,103 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
 
       {/* Main Split Workspace */}
       <div className="relative z-20 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1.28fr_1fr] gap-4 p-4 sm:p-6 overflow-y-auto lg:overflow-hidden">
-        {/* LEFT: Signal / Puzzle Codes & Controls */}
+        {/* LEFT: Signal / Puzzle Codes & Map Tab */}
         <section className="relative rounded-lg border border-emerald-500/40 bg-[#031108] flex flex-col min-h-[340px] lg:min-h-0 overflow-hidden shadow-[inset_0_0_40px_rgba(16,185,129,0.08)]">
-          {!radioPowered || !capturedSecrets ? (
+          {/* Tab Strip */}
+          <div className="relative z-20 flex items-center gap-1 border-b border-emerald-500/35 bg-[#04180b] px-3 py-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLeftTab('signal')}
+              className={`flex min-h-[38px] items-center gap-1.5 rounded border px-3.5 text-xs font-bold uppercase tracking-wider transition-colors ${
+                leftTab === 'signal'
+                  ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100'
+                  : 'border-emerald-500/25 bg-[#020d06] text-emerald-400/80 hover:border-emerald-400/50 hover:text-emerald-200'
+              }`}
+            >
+              <Radio className="h-3.5 w-3.5" />
+              <span>Señal</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('map')}
+              className={`flex min-h-[38px] items-center gap-1.5 rounded border px-3.5 text-xs font-bold uppercase tracking-wider transition-colors ${
+                leftTab === 'map'
+                  ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100'
+                  : 'border-emerald-500/25 bg-[#020d06] text-emerald-400/80 hover:border-emerald-400/50 hover:text-emerald-200'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              <span>Mapa</span>
+            </button>
+          </div>
+
+          {leftTab === 'map' ? (
+            !hasMapFragments ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+                <div className="max-w-sm rounded border border-emerald-500/40 bg-[#020d06]/90 px-6 py-7 space-y-2">
+                  <MapIcon className="mx-auto h-7 w-7 text-emerald-500/80" />
+                  <p className="text-sm sm:text-base font-bold text-emerald-200">
+                    Tus amigos no han encontrado el mapa
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-2.5 p-3 sm:p-4 overflow-y-auto">
+                <div className="text-[11px] uppercase tracking-wider text-emerald-400/90 text-center">
+                  {cooldownActive
+                    ? `Marca enviada · Puedes moverla en ${Math.ceil(cooldownRemainingMs / 1000)} s`
+                    : 'Toca un fragmento encontrado para marcarlo en el mapa'}
+                </div>
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={handleMapClick}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                    }
+                  }}
+                  aria-label="Mapa del bosque para marcar"
+                  className={`relative overflow-hidden rounded-sm border border-emerald-400/60 bg-[#020d06] shadow-[0_0_24px_rgba(16,185,129,0.18)] select-none ${
+                    cooldownActive ? 'cursor-wait' : 'cursor-crosshair'
+                  }`}
+                  style={{
+                    aspectRatio: String(MAPA_PROPORCION),
+                    width: 'min(100%, 380px, calc((100dvh - 19rem) * 0.8))',
+                  }}
+                >
+                  <canvas
+                    ref={mapCanvasRef}
+                    width={TORN_MAP_CANVAS_W}
+                    height={TORN_MAP_CANVAS_H}
+                    className={`block h-full w-full transition-opacity duration-200 ${
+                      mapReady ? 'opacity-100' : 'opacity-0'
+                    }`}
+                    style={{
+                      filter:
+                        'grayscale(1) sepia(1) hue-rotate(82deg) saturate(2.6) brightness(0.9) contrast(1.15)',
+                    }}
+                  />
+
+                  {visibleMark && (
+                    <div
+                      aria-label="Marca activa"
+                      className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.9)]"
+                      style={{
+                        left: `${visibleMark.u * 100}%`,
+                        top: `${visibleMark.v * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+
+                {mapHint && (
+                  <p className="text-[11px] font-medium text-amber-300/95">{mapHint}</p>
+                )}
+              </div>
+            )
+          ) : !radioPowered || !capturedSecrets ? (
             <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
               <CrtStaticCanvas reducedMotion={reducedMotion} />
               <div className="relative z-10 max-w-md rounded border border-emerald-400/55 bg-[#020d06]/92 px-6 py-7 space-y-4 shadow-[0_0_28px_rgba(16,185,129,0.16)]">

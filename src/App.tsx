@@ -9,6 +9,7 @@ import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { TornMapLockPanel } from './components/TornMapLockPanel';
+import { TornMapOverlay } from './components/TornMapOverlay';
 import { TouchControls } from './components/TouchControls';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
 import { normalizeRoomCode } from './shared/protocol';
@@ -77,6 +78,7 @@ const INITIAL_HUD: GameHudState = {
   debugStats: null,
   multiplayer: null,
   tornMapPanel: null,
+  tornMapView: null,
 };
 
 interface ModelLoadState {
@@ -399,6 +401,7 @@ export default function App() {
             pingMs={hud.multiplayer.pingMs}
             connectionStatus={hud.multiplayer.connectionStatus}
             puzzleState={mpState.puzzleState}
+            tornMap={mpState.tornMap}
             capturedSecrets={mpState.capturedSecrets}
             chatMessages={mpState.chatMessages}
             myPlayerId={mpState.playerId}
@@ -407,6 +410,7 @@ export default function App() {
             muted={hud.muted}
             reducedMotion={hud.reducedMotion}
             onToggleMineLamp={() => mpClient.sendPuzzleAction({ action: 'toggle_mine_lamp' })}
+            onSetMapMark={(u, v) => mpClient.sendMapSetMark(u, v)}
             onSendChat={(text) => mpClient.sendChat(text)}
             onToggleMute={() => engineRef.current?.toggleMute()}
             onPause={() => engineRef.current?.setPaused(true)}
@@ -456,6 +460,20 @@ export default function App() {
             onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onMeow={() => engineRef.current?.triggerMeow()}
+            onToggleMap={() => engineRef.current?.triggerToggleMap()}
+          />
+        )}
+
+      {/* Torn Map Sheet Overlay (non-pausing; thumbstick stays active on touch devices) */}
+      {loadState.status === 'ready' &&
+        hud.screen === 'playing' &&
+        !isCapturedRole &&
+        !hud.tornMapPanel &&
+        hud.tornMapView?.open && (
+          <TornMapOverlay
+            view={hud.tornMapView}
+            showTouchControls={showTouchControls}
+            onClose={() => engineRef.current?.closeTornMapView()}
           />
         )}
 

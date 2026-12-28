@@ -9,13 +9,13 @@ import {
   Pause,
   Radio,
   RotateCcw,
-  Send,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
+import { RadioChat } from './RadioChat';
 import { MAPA_PROPORCION } from '../game/assets/forest3d/forestMap';
 import { Signo } from '../game/assets/forest3d/forestPuzzles';
 import {
@@ -36,7 +36,6 @@ import {
   formatClockMMSS,
   formatHora,
   MAP_MARK_COOLDOWN_MS,
-  MAX_CHAT_LENGTH,
   PublicPuzzleState,
   PublicTornMapState,
 } from '../shared/protocol';
@@ -204,7 +203,6 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   inControlRoom = false,
   onClose,
 }) => {
-  const [draft, setDraft] = useState('');
   const [leftTab, setLeftTab] = useState<'signal' | 'map'>('signal');
   const [mapReady, setMapReady] = useState(false);
   const [lastClientMarkMs, setLastClientMarkMs] = useState(0);
@@ -212,7 +210,6 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   const [mapHint, setMapHint] = useState<string | null>(null);
   const lastSeenServerMarkAtRef = useRef<number | null>(null);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const openZones = React.useMemo(() => getOpenZones(tornMap), [tornMap]);
   const openKey = React.useMemo(() => getOpenZonesKey(openZones), [openZones]);
@@ -326,10 +323,6 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
       ? tornMap.marcaCapturado
       : null;
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [chatMessages.length, reducedMotion]);
-
   const burnedCount = puzzleState?.burnedHearts.length ?? 0;
   const heartsRequired = puzzleState?.heartsRequired ?? 3;
   const placedPieces = puzzleState
@@ -341,14 +334,6 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   const lakeDrained = Boolean(puzzleState?.lakeDrained);
   const clocksSolved = Boolean(puzzleState?.clocksSolved);
   const matchVictory = Boolean(victory || puzzleState?.matchVictory);
-
-  const handleSubmitChat = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = draft.trim().slice(0, MAX_CHAT_LENGTH);
-    if (!cleaned) return;
-    onSendChat(cleaned);
-    setDraft('');
-  };
 
   return (
     <div
@@ -725,92 +710,17 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
           )}
         </section>
 
-        {/* RIGHT: 80-char Short Text Chat */}
-        <section className="rounded-lg border border-emerald-500/40 bg-[#031108] flex flex-col min-h-[280px] lg:min-h-0 overflow-hidden">
-          <div className="px-4 py-3 border-b border-emerald-500/30 bg-[#04180b] flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-emerald-300">
-                Canal de radio · Chat
-              </h2>
-              <p className="text-[11px] text-emerald-500/80">
-                Máximo {MAX_CHAT_LENGTH} caracteres · Siempre disponible para ti
-              </p>
-            </div>
-          </div>
-
-          {/* Messages */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 text-xs sm:text-sm">
-            {chatMessages.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-center text-emerald-600 text-xs px-4">
-                Sin mensajes aún. Escribe para coordinarte con el equipo cuando lleguen a un
-                teléfono o recojan el walkie.
-              </div>
-            ) : (
-              chatMessages.map((msg) => {
-                const isMine = msg.senderId === myPlayerId;
-                return (
-                  <div
-                    key={msg.id}
-                    className={`rounded border px-3 py-2 ${
-                      isMine
-                        ? 'bg-emerald-950/55 border-emerald-400/45 text-emerald-100'
-                        : 'bg-[#020d06] border-emerald-500/25 text-emerald-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-emerald-400/80 mb-0.5">
-                      <span className="font-bold uppercase tracking-wider truncate">
-                        {msg.senderRole === 'capturado' ? '[CAP] ' : '[RES] '}
-                        {msg.senderName}
-                      </span>
-                    </div>
-                    <p className="break-words leading-snug">{msg.text}</p>
-                  </div>
-                );
-              })
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          {/* Chat Input */}
-          <form
-            onSubmit={handleSubmitChat}
-            className="p-3 border-t border-emerald-500/30 bg-[#04180b] space-y-1.5"
-          >
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                maxLength={MAX_CHAT_LENGTH}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && inControlRoom && onClose) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onClose();
-                    return;
-                  }
-                  e.stopPropagation();
-                }}
-                placeholder="Escribe un mensaje corto..."
-                className="flex-1 min-w-0 rounded bg-[#020b05] border border-emerald-500/45 px-3 py-2 text-xs sm:text-sm text-emerald-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-300"
-              />
-              <button
-                type="submit"
-                disabled={draft.trim().length === 0}
-                className="h-9 px-3.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-[#021207] text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Enviar</span>
-              </button>
-            </div>
-            <div className="flex items-center justify-between text-[10px] text-emerald-500/75 font-mono-tabular">
-              <span>Enter para enviar</span>
-              <span>
-                {draft.length}/{MAX_CHAT_LENGTH}
-              </span>
-            </div>
-          </form>
-        </section>
+        {/* RIGHT: Shared 80-char Short Text Chat */}
+        <RadioChat
+          messages={chatMessages}
+          myPlayerId={myPlayerId}
+          reducedMotion={reducedMotion}
+          onSendChat={onSendChat}
+          onClose={inControlRoom ? onClose : undefined}
+          closeLabel="Volver"
+          variant="console"
+          className="min-h-[280px] lg:min-h-0"
+        />
       </div>
 
       {/* Victory Overlay */}

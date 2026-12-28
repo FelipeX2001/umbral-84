@@ -14,7 +14,12 @@ import {
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
 import { INICIO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
-import { hasAnyFragment, TornMapTextureManager } from './assets/tornMapCanvas';
+import { getOpenZones, hasAnyFragment, isHojaPointVisible, TornMapTextureManager } from './assets/tornMapCanvas';
+import {
+  createWalkieInstance,
+  setWalkieSignalVisible,
+  WALKIE_SIGNAL_DURATION_SEC,
+} from './assets/walkieModel';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -42,7 +47,12 @@ import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { MonsterView } from './entities/monsterView';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
-import { CONTROL_ROOM_LIMITS, ControlRoomInteractKind, ControlRoomLevel } from './levels/controlRoom';
+import {
+  CONTROL_ROOM_LIMITS,
+  ControlRoomActiveStation,
+  ControlRoomInteractTarget,
+  ControlRoomLevel,
+} from './levels/controlRoom';
 import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
@@ -53,6 +63,7 @@ import {
   ClockId,
   DoorSyncState,
   IntroSyncState,
+  MAP_MARK_COOLDOWN_MS,
   MP_INTRO_DURATION_SEC,
   MP_INTRO_POOL_DURATION_SEC,
   MapBoxActionPayload,
@@ -163,9 +174,13 @@ export class GameEngine {
   private controlRoomFallback = false;
   private controlRoomActive = false;
   private controlRoomConsoleOpen = false;
-  private controlRoomZoomT = 0; // 0 walking .. 1 zoomed onto pantalla_principal
+  private controlRoomStation: ControlRoomActiveStation = null;
+  private controlRoomLastStation: ControlRoomActiveStation = null;
+  private controlRoomLastClientMarkMs = 0;
+  private controlRoomLastSeenServerMarkAt: number | null = null;
+  private controlRoomZoomT = 0; // 0 walking .. 1 zoomed onto active station
   private controlRoomStaticBurst = 0; // 0..1 arrival/transition static overlay
-  private controlRoomInteractKind: ControlRoomInteractKind | null = null;
+  private controlRoomInteractTarget: ControlRoomInteractTarget | null = null;
   private controlRoomInteractPrompt: string | null = null;
   private readonly _ctrlSavedWalkCamPos = new THREE.Vector3();
   private readonly _ctrlSavedWalkCamLook = new THREE.Vector3();
@@ -401,6 +416,8 @@ export class GameEngine {
   private tornMapMelodiaTimers: number[] = [];
   private holdingMap = false;
   private localHoldingMapNode: THREE.Object3D | null = null;
+  private localHoldingWalkieNode: THREE.Object3D | null = null;
+  private walkieSignalTimer = 0;
   private readonly tornMapTexManager = new TornMapTextureManager();
   private lastMapMarkNoticeAt = 0;
   private showDebugStats = false;
@@ -2296,13 +2313,17 @@ export class GameEngine {
       onChatMessage: (message) => {
         if (!this.isMultiplayer) return;
         const st = client.getState();
+        if (message.senderId !== st.playerId) {
+          this.walkieSignalTimer = WALKIE_SIGNAL_DURATION_SEC;
+        }
         if (st.myRole !== 'capturado') return;
         if (message.senderId === st.playerId) return;
-        if (this.controlRoomActive && !this.controlRoomConsoleOpen) {
+        if (this.controlRoomActive && this.controlRoomStation !== 'phone') {
           this.audio.playWalkieCue();
+          this.controlRoom?.triggerPhoneIncoming();
           this.showSubtitle(
             {
-              speaker: 'Radio',
+              speaker: 'Teléfono',
               text: `Mensaje de ${message.senderName}`,
               tone: 'ally',
             },
@@ -2600,6 +2621,40 @@ export class GameEngine {
       }
     } else if (this.localHoldingMapNode) {
       this.localHoldingMapNode.visible = false;
+    }
+  }
+
+  private syncHeldWalkieVisuals(dt: number): void {
+    if (this.walkieSignalTimer > 0) {
+      this.walkieSignalTimer = Math.max(0, this.walkieSignalTimer - dt);
+    }
+    const signalVisible = this.walkieSignalTimer > 0;
+    const st = this.mpClient?.getState();
+    const holderId = st?.puzzleState?.walkieHolderId ?? null;
+    const myId = st?.playerId ?? null;
+
+    this.remotePlayers.syncWalkieNodes(holderId, signalVisible);
+    this.level2OtherSide?.setWalkieSignal(signalVisible && holderId === null);
+
+    const localHasWalkie = Boolean(holderId && myId && holderId === myId && !this.controlRoomActive);
+    if (localHasWalkie) {
+      if (!this.localHoldingWalkieNode) {
+        const walkie = createWalkieInstance({ held: true });
+        if (walkie) {
+          walkie.position.set(0, -0.14, 0.08);
+          walkie.rotation.set(-0.35, 0, 0);
+          const attachParent = this.playerRig.leftArm ?? this.playerRig.body ?? this.playerRig.root;
+          attachParent.add(walkie);
+          this.localHoldingWalkieNode = walkie;
+        }
+      }
+      if (this.localHoldingWalkieNode) {
+        this.localHoldingWalkieNode.visible = this.settings.cameraView !== 'first_person';
+        setWalkieSignalVisible(this.localHoldingWalkieNode, signalVisible);
+      }
+    } else if (this.localHoldingWalkieNode) {
+      this.localHoldingWalkieNode.visible = false;
+      setWalkieSignalVisible(this.localHoldingWalkieNode, false);
     }
   }
 
@@ -3519,8 +3574,12 @@ export class GameEngine {
     this.controlRoomActive = true;
     this.controlRoomFallback = false;
     this.controlRoomConsoleOpen = false;
+    this.controlRoomStation = null;
+    this.controlRoomLastStation = null;
+    this.controlRoomLastClientMarkMs = 0;
+    this.controlRoomLastSeenServerMarkAt = this.mpClient?.getState().tornMap?.marcaCapturado?.at ?? null;
     this.controlRoomZoomT = 0;
-    this.controlRoomInteractKind = null;
+    this.controlRoomInteractTarget = null;
     this.controlRoomInteractPrompt = null;
     this.controlRoomStaticBurst = withArrivalStatic ? 1.0 : 0;
 
@@ -3559,9 +3618,11 @@ export class GameEngine {
       this.localCarriedPieceNode.visible = false;
     }
 
-    // Keep room dimly lit by its own 3 real lights only
+    // Keep room dimly lit by its own 3 real lights only and skip unused shadow map passes
     this.hemiLight.intensity = 0;
     this.moonLight.intensity = 0;
+    this.moonLight.shadow.autoUpdate = false;
+    this.flashlight.shadow.autoUpdate = false;
     this.scene.environmentIntensity = 0.08;
     this.sceneBgColor.setHex(0x020504);
     this.sceneFog.color.setHex(0x020504);
@@ -3615,9 +3676,11 @@ export class GameEngine {
     this.controlRoomActive = false;
     this.controlRoomFallback = true;
     this.controlRoomConsoleOpen = true;
+    this.controlRoomStation = null;
+    this.controlRoomLastStation = null;
     this.controlRoomZoomT = 0;
     this.controlRoomStaticBurst = 0;
-    this.controlRoomInteractKind = null;
+    this.controlRoomInteractTarget = null;
     this.controlRoomInteractPrompt = null;
     this.playerRig.root.visible = false;
     this.ally.rig.root.visible = false;
@@ -3674,33 +3737,48 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public openControlRoomConsole(): void {
-    if (!this.controlRoomActive || this.controlRoomConsoleOpen) return;
+  public openControlRoomStation(station: Exclude<ControlRoomActiveStation, null>): void {
+    if (!this.controlRoomActive || this.controlRoomStation === station) return;
+    if (!this.controlRoomStation) {
+      this._ctrlSavedWalkCamPos.copy(this.cameraCurrentPos);
+      this._ctrlSavedWalkCamLook.copy(this.cameraLookAtCurrent);
+    }
+    this.controlRoomStation = station;
+    this.controlRoomLastStation = station;
     this.controlRoomConsoleOpen = true;
-    this.controlRoomInteractKind = null;
+    this.controlRoomInteractTarget = null;
     this.controlRoomInteractPrompt = null;
-    this._ctrlSavedWalkCamPos.copy(this.cameraCurrentPos);
-    this._ctrlSavedWalkCamLook.copy(this.cameraLookAtCurrent);
     this.clearInputs();
     this.exitPointerLockSafely();
     this.audio.playWalkieCue();
     this.emitHud();
   }
 
+  public openControlRoomConsole(): void {
+    this.openControlRoomStation('console');
+  }
+
   public closeControlRoomConsole(): void {
     if (!this.controlRoomActive || !this.controlRoomConsoleOpen) return;
     this.controlRoomConsoleOpen = false;
+    this.controlRoomStation = null;
     this.clearInputs();
     this.emitHud();
+  }
+
+  public triggerControlRoomChatSent(): void {
+    this.controlRoom?.triggerPhoneDialSpin();
   }
 
   private disposeControlRoom(): void {
     this.controlRoomActive = false;
     this.controlRoomConsoleOpen = false;
+    this.controlRoomStation = null;
+    this.controlRoomLastStation = null;
     this.controlRoomFallback = false;
     this.controlRoomZoomT = 0;
     this.controlRoomStaticBurst = 0;
-    this.controlRoomInteractKind = null;
+    this.controlRoomInteractTarget = null;
     this.controlRoomInteractPrompt = null;
     this.controlRoomRoleSwitching = false;
     this.controlRoomLoadPromise = null;
@@ -3710,6 +3788,10 @@ export class GameEngine {
     }
     this.remotePlayers.group.visible = true;
     this.scene.environmentIntensity = 0.24;
+    this.moonLight.shadow.autoUpdate = true;
+    this.moonLight.shadow.needsUpdate = true;
+    this.flashlight.shadow.autoUpdate = true;
+    this.flashlight.shadow.needsUpdate = true;
     if (this.playerRig.flashlightPivot) {
       this.playerRig.flashlightPivot.visible = true;
     }
@@ -3814,25 +3896,53 @@ export class GameEngine {
       }
       movedHorizDist = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
 
-      // Update nearest interaction target
-      const target = room.getInteractTarget(this.playerPos);
-      const nextKind = target?.kind ?? null;
+      // Update nearest interaction target strictly within < 1.3 m
+      const radioPoweredNow = Boolean(this.mpClient?.getState().puzzleState?.radioPowered);
+      const target = room.getInteractTarget(this.playerPos, radioPoweredNow);
+      const prevId = this.controlRoomInteractTarget?.id ?? null;
+      const nextId = target?.id ?? null;
       const nextPrompt = target?.prompt ?? null;
-      if (nextKind !== this.controlRoomInteractKind || nextPrompt !== this.controlRoomInteractPrompt) {
-        this.controlRoomInteractKind = nextKind;
+      if (nextId !== prevId || nextPrompt !== this.controlRoomInteractPrompt) {
+        this.controlRoomInteractTarget = target;
         this.controlRoomInteractPrompt = nextPrompt;
         this.emitHud();
       }
 
-      if (input.interactPressed && nextKind) {
-        if (nextKind === 'main_console') {
-          this.openControlRoomConsole();
-        } else if (nextKind === 'cell_door') {
+      if (input.interactPressed && target) {
+        if (target.kind === 'mine_lever') {
+          if (!radioPoweredNow) {
+            this.showSubtitle(
+              { speaker: 'Palanca de la mina', text: 'No responde', tone: 'warning' },
+              2.2,
+            );
+            this.emitHud();
+          } else {
+            this.mpClient?.sendPuzzleAction({ action: 'toggle_mine_lamp' });
+            const currentlyOn = Boolean(this.mpClient?.getState().puzzleState?.mineLampOn);
+            this.showSubtitle(
+              {
+                speaker: 'Mina',
+                text: currentlyOn ? 'Apagando lámpara de la mina...' : 'Encendiendo lámpara de la mina...',
+                tone: 'ally',
+              },
+              2.0,
+            );
+            this.emitHud();
+          }
+        } else if (target.kind === 'cell_door') {
           this.showSubtitle(
             { speaker: 'Puerta', text: 'Está cerrada por fuera.', tone: 'system' },
             2.6,
           );
           this.emitHud();
+        } else if (target.kind === 'offline') {
+          this.showSubtitle(
+            { speaker: 'Estación', text: 'Sin conexión', tone: 'system' },
+            2.0,
+          );
+          this.emitHud();
+        } else if (target.station) {
+          this.openControlRoomStation(target.station);
         }
       }
     }
@@ -3955,7 +4065,7 @@ export class GameEngine {
       this.camera.lookAt(this.cameraLookAtCurrent);
     }
 
-    // Smooth 0.4 s camera zoom to/from pantalla_principal
+    // Smooth 0.4 s camera zoom to/from active station
     const zoomTarget = this.controlRoomConsoleOpen ? 1 : 0;
     const zoomStep = this.reducedMotion ? 1 : dt / CONTROL_ROOM_LIMITS.CONSOLE_ZOOM_DURATION_SEC;
     if (this.controlRoomZoomT < zoomTarget) {
@@ -3965,7 +4075,8 @@ export class GameEngine {
     }
     if (this.controlRoomZoomT > 0.001) {
       const eased = easeInOutCubic(this.controlRoomZoomT);
-      const pose = room.getMainConsoleCameraPose();
+      const activePoseStation = this.controlRoomStation ?? this.controlRoomLastStation ?? 'console';
+      const pose = room.getStationCameraPose(activePoseStation, this.camera.aspect || 1.6);
       this._ctrlZoomPos.lerpVectors(this._ctrlSavedWalkCamPos, pose.position, eased);
       this._ctrlZoomLook.lerpVectors(this._ctrlSavedWalkCamLook, pose.lookAt, eased);
       this._ctrlZoomPos.y = THREE.MathUtils.clamp(
@@ -3978,9 +4089,30 @@ export class GameEngine {
     }
     this.camera.updateMatrixWorld(true);
 
-    // Update control room lights and frustum-gated <= 8 Hz / 1 Hz screens
-    const radioPowered = Boolean(this.mpClient?.getState().puzzleState?.radioPowered);
-    room.update(dt, this.elapsed, this.camera, this.mpRemainingSec, radioPowered, this.reducedMotion);
+    // Sync client-clock cooldown token when a new mark arrives from server
+    const mpState = this.mpClient?.getState();
+    const serverMarkAt = mpState?.tornMap?.marcaCapturado?.at ?? null;
+    if (serverMarkAt !== null && serverMarkAt !== this.controlRoomLastSeenServerMarkAt) {
+      this.controlRoomLastSeenServerMarkAt = serverMarkAt;
+      this.controlRoomLastClientMarkMs = Date.now();
+    } else if (serverMarkAt === null) {
+      this.controlRoomLastSeenServerMarkAt = null;
+    }
+
+    // Update control room stations, lights, and frustum-gated <= 8 Hz / 1 Hz screens
+    room.update(
+      dt,
+      this.elapsed,
+      this.camera,
+      {
+        puzzleState: mpState?.puzzleState ?? null,
+        tornMap: mpState?.tornMap ?? null,
+        capturedSecrets: mpState?.capturedSecrets ?? null,
+        activeStation: this.controlRoomStation,
+        remainingSec: this.mpRemainingSec,
+      },
+      this.reducedMotion,
+    );
   }
 
   private exitMultiplayerMatch(reopenLobby: boolean): void {
@@ -4017,6 +4149,11 @@ export class GameEngine {
       this.localHoldingMapNode.parent?.remove(this.localHoldingMapNode);
       this.localHoldingMapNode = null;
     }
+    if (this.localHoldingWalkieNode) {
+      this.localHoldingWalkieNode.parent?.remove(this.localHoldingWalkieNode);
+      this.localHoldingWalkieNode = null;
+    }
+    this.walkieSignalTimer = 0;
     this.tornMapTexManager.sync(null);
     this.disposeControlRoom();
     this.playerRig.root.visible = true;
@@ -4789,11 +4926,13 @@ export class GameEngine {
     }
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
       if (!this.controlRoomActive || this.controlRoomConsoleOpen) {
-        if (e.code === 'Escape') {
-          if (this.controlRoomActive && this.controlRoomConsoleOpen) {
+        if (this.controlRoomActive && this.controlRoomConsoleOpen) {
+          if ((e.code === 'Escape' || e.code === 'KeyR') && !e.repeat) {
+            e.preventDefault();
             this.closeControlRoomConsole();
             return;
           }
+        } else if (e.code === 'Escape') {
           if (this.screen === 'playing') this.setPaused(true);
           else if (this.screen === 'paused') this.setPaused(false);
         }
@@ -4994,6 +5133,59 @@ export class GameEngine {
   }
 
   private readonly onCanvasPointerDown = (e: PointerEvent) => {
+    // Allow touching/clicking the 3D table map sheet when zoomed into `table`
+    if (
+      this.controlRoomActive &&
+      this.controlRoomStation === 'table' &&
+      this.controlRoom?.isLoaded &&
+      this.mpClient
+    ) {
+      const tornMap = this.mpClient.getState().tornMap;
+      if (!hasAnyFragment(tornMap)) {
+        this.showSubtitle(
+          { speaker: 'Mapa', text: 'Tus amigos no han encontrado el mapa', tone: 'system' },
+          2.6,
+        );
+        this.emitHud();
+        return;
+      }
+      const now = Date.now();
+      if (
+        this.controlRoomLastClientMarkMs > 0 &&
+        now - this.controlRoomLastClientMarkMs < MAP_MARK_COOLDOWN_MS
+      ) {
+        const waitSec = Math.ceil((MAP_MARK_COOLDOWN_MS - (now - this.controlRoomLastClientMarkMs)) / 1000);
+        this.showSubtitle(
+          { speaker: 'Mapa', text: `Espera ${waitSec} s para mover la marca`, tone: 'warning' },
+          2.0,
+        );
+        this.emitHud();
+        return;
+      }
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this._raycaster.setFromCamera(this._ndc, this.camera);
+      const uv = this.controlRoom.raycastMapSheet(this._raycaster);
+      if (!uv) return;
+      const openZones = getOpenZones(tornMap);
+      if (!isHojaPointVisible(openZones, uv.u, uv.v)) {
+        this.showSubtitle(
+          { speaker: 'Mapa', text: 'Solo puedes marcar sobre fragmentos encontrados', tone: 'warning' },
+          2.2,
+        );
+        this.emitHud();
+        return;
+      }
+      this.controlRoomLastClientMarkMs = now;
+      this.mpClient.sendMapSetMark(uv.u, uv.v);
+      this.audio.playWalkieCue();
+      this.showSubtitle({ speaker: 'Mapa', text: 'Marca enviada al equipo', tone: 'ally' }, 2.0);
+      this.emitHud();
+      return;
+    }
+
     if (this.screen !== 'character_select') return;
     this.selectPointerActive = true;
     this.selectPointerId = e.pointerId;
@@ -7365,6 +7557,7 @@ export class GameEngine {
       this.level2OtherSide.world,
       this.audio,
     );
+    this.syncHeldWalkieVisuals(dt);
     this.monsterView.update(dt, estServerTime, this.camera.position, this.audio);
 
     // 1.5s fade-to-black transition after multiplayer respawn
@@ -7608,6 +7801,31 @@ export class GameEngine {
             isIntro && this.mpIntroActive ? this.mpIntroCapturedBootSec : null,
           controlRoomActive: this.controlRoomActive,
           controlRoomConsoleOpen: this.controlRoomConsoleOpen,
+          controlRoomStation: this.controlRoomStation,
+          controlRoomStationLabel: (() => {
+            if (!this.controlRoomActive || !this.controlRoomStation || !this.controlRoom) return null;
+            if (this.controlRoomStation === 'console') {
+              return ps?.radioPowered ? 'Consola central' : 'Tus amigos deben encender la torre de radio';
+            }
+            if (this.controlRoomStation === 'table') {
+              return hasAnyFragment(st.tornMap)
+                ? 'Toca un fragmento encontrado para marcar'
+                : 'Tus amigos no han encontrado el mapa';
+            }
+            if (this.controlRoomStation === 'phone') {
+              return 'Teléfono';
+            }
+            return this.controlRoom.getClockTargetLabel(
+              this.controlRoomStation,
+              st.capturedSecrets,
+              Boolean(ps?.radioPowered),
+            );
+          })(),
+          controlRoomMapHasFragments: hasAnyFragment(st.tornMap),
+          controlRoomMapCooldownSec:
+            this.controlRoomLastClientMarkMs > 0
+              ? Math.max(0, Math.ceil((MAP_MARK_COOLDOWN_MS - (Date.now() - this.controlRoomLastClientMarkMs)) / 1000))
+              : 0,
           controlRoomFallback: this.controlRoomFallback,
           controlRoomStaticBurst: this.controlRoomStaticBurst,
         };
@@ -7863,6 +8081,10 @@ export class GameEngine {
       });
       this.localHoldingMapNode.parent?.remove(this.localHoldingMapNode);
       this.localHoldingMapNode = null;
+    }
+    if (this.localHoldingWalkieNode) {
+      this.localHoldingWalkieNode.parent?.remove(this.localHoldingWalkieNode);
+      this.localHoldingWalkieNode = null;
     }
     this.mpUnsubEvents?.();
     this.mpUnsubEvents = null;

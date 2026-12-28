@@ -9,6 +9,7 @@ import {
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from '../assets/fxShaders';
 import { RetroSynthAudio } from '../audio/synthAudio';
 import { CatModelId, getCatProfile } from '../characters';
+import { createWalkieInstance, setWalkieSignalVisible } from '../assets/walkieModel';
 import { WorldAdapter } from '../levels/worldAdapter';
 import { Postura, QualityLevel } from '../types';
 import { PieceId, PublicPuzzleState, RemotePlayerSnapshot } from '../../shared/protocol';
@@ -68,6 +69,7 @@ interface RemotePlayerActor {
   carriedPieceNode: THREE.Object3D | null;
   holdingMap: boolean;
   holdingMapNode: THREE.Object3D | null;
+  holdingWalkieNode: THREE.Object3D | null;
 }
 
 interface PooledFlashlight {
@@ -293,6 +295,7 @@ export class RemotePlayerManager {
       carriedPieceNode: null,
       holdingMap: Boolean(snap.holdingMap),
       holdingMapNode: null,
+      holdingWalkieNode: null,
     };
 
     setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
@@ -386,6 +389,32 @@ export class RemotePlayerManager {
     }
   }
 
+  public syncWalkieNodes(walkieHolderId: string | null, signalVisible: boolean): void {
+    for (const actor of this.actors.values()) {
+      const shouldHold = Boolean(actor.connected && walkieHolderId && actor.id === walkieHolderId);
+      if (shouldHold) {
+        if (!actor.holdingWalkieNode) {
+          const walkie = createWalkieInstance({ held: true });
+          if (walkie) {
+            // Attach to left paw so it never clips the flashlight/bat on the right arm
+            walkie.position.set(0, -0.14, 0.08);
+            walkie.rotation.set(-0.35, 0, 0);
+            const attachParent = actor.rig.leftArm ?? actor.rig.body ?? actor.rig.root;
+            attachParent.add(walkie);
+            actor.holdingWalkieNode = walkie;
+          }
+        }
+        if (actor.holdingWalkieNode) {
+          actor.holdingWalkieNode.visible = true;
+          setWalkieSignalVisible(actor.holdingWalkieNode, signalVisible);
+        }
+      } else if (actor.holdingWalkieNode) {
+        actor.holdingWalkieNode.visible = false;
+        setWalkieSignalVisible(actor.holdingWalkieNode, false);
+      }
+    }
+  }
+
   private setGhostVisual(actor: RemotePlayerActor, ghost: boolean): void {
     if (actor.isGhost === ghost) return;
     actor.isGhost = ghost;
@@ -410,6 +439,10 @@ export class RemotePlayerManager {
       });
       actor.holdingMapNode.parent?.remove(actor.holdingMapNode);
       actor.holdingMapNode = null;
+    }
+    if (actor.holdingWalkieNode) {
+      actor.holdingWalkieNode.parent?.remove(actor.holdingWalkieNode);
+      actor.holdingWalkieNode = null;
     }
     disposeCharacterRig(actor.rig);
     actor.nameplateTex.dispose();

@@ -26,6 +26,7 @@ import {
   Wifi,
   WifiOff,
   Wind,
+  X,
 } from 'lucide-react';
 import { CrtStaticCanvas } from './CapturedConsole';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
@@ -90,6 +91,7 @@ interface GameHudProps {
   onSendChat?: (text: string) => void;
   onReturnToLobby?: () => void;
   onLeaveMultiplayerRoom?: () => void;
+  onCloseControlRoomStation?: () => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -108,6 +110,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSendChat,
   onReturnToLobby,
   onLeaveMultiplayerRoom,
+  onCloseControlRoomStation,
 }) => {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [chatExpanded, setChatExpanded] = useState(!showTouchControls);
@@ -298,9 +301,12 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   if (hud.screen !== 'playing') return null;
   if (hud.multiplayer?.role === 'capturado') {
-    if (!hud.multiplayer.controlRoomActive || hud.multiplayer.controlRoomConsoleOpen) {
+    if (!hud.multiplayer.controlRoomActive) {
       return null;
     }
+    const activeStation = hud.multiplayer.controlRoomStation;
+    const isPhoneOpen = activeStation === 'phone';
+    const isZoomedOther = Boolean(activeStation && !isPhoneOpen);
     return (
       <div className="fixed inset-0 pointer-events-none z-20">
         {/* Minimal Control Room Top Bar: clock, burned hearts, connection warning, mute & pause ONLY */}
@@ -383,8 +389,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </header>
 
-        {/* Contextual Interact Button (Desktop) */}
-        {!showTouchControls && hud.interactPrompt && (
+        {/* Contextual Interact Button (Desktop, walking only) */}
+        {!showTouchControls && !activeStation && hud.interactPrompt && (
           <button
             type="button"
             data-ui-control="true"
@@ -398,11 +404,42 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
         )}
 
+        {/* Active Station Banner (Console / Clocks / Table Map) */}
+        {isZoomedOther && (
+          <div
+            data-ui-control="true"
+            className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-4 sm:bottom-6 z-20 w-[min(560px,92vw)] px-3.5 py-2.5 rounded-xl bg-[#031108]/92 border border-emerald-400/65 flex items-center justify-between gap-3 shadow-2xl font-mono"
+          >
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-bold text-emerald-100 truncate">
+                {hud.multiplayer.controlRoomStationLabel ?? 'Estación'}
+              </p>
+              {activeStation === 'table' &&
+                hud.multiplayer.controlRoomMapHasFragments &&
+                hud.multiplayer.controlRoomMapCooldownSec > 0 && (
+                  <p className="text-[11px] text-amber-300">
+                    Puedes mover la marca en {hud.multiplayer.controlRoomMapCooldownSec} s
+                  </p>
+                )}
+            </div>
+            {onCloseControlRoomStation && (
+              <button
+                type="button"
+                onClick={onCloseControlRoomStation}
+                className="h-9 px-3 rounded-lg border border-emerald-400/70 bg-emerald-950/90 hover:bg-emerald-900/90 text-emerald-100 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Volver</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Subtitle / Chat alert / Door locked message */}
         {hud.subtitle && (
           <div
             className={`fixed left-1/2 -translate-x-1/2 z-20 w-[min(520px,92vw)] px-4 py-2.5 rounded-lg bg-[#030b06]/92 border border-emerald-500/45 text-center ${
-              showTouchControls ? 'top-16' : 'bottom-6'
+              showTouchControls || isPhoneOpen ? 'top-16' : isZoomedOther ? 'bottom-20 sm:bottom-24' : 'bottom-6'
             }`}
           >
             <p className="text-[11px] font-semibold tracking-wide mb-0.5 text-emerald-400">

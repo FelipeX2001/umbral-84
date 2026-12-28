@@ -140,6 +140,10 @@ export interface MultiplayerHudInfo {
   capturedIntroBootSec: number | null;
   controlRoomActive: boolean;
   controlRoomConsoleOpen: boolean;
+  controlRoomStation: 'console' | 'clock_1' | 'clock_2' | 'clock_3' | 'phone' | 'table' | null;
+  controlRoomStationLabel: string | null;
+  controlRoomMapHasFragments: boolean;
+  controlRoomMapCooldownSec: number;
   controlRoomFallback: boolean;
   controlRoomStaticBurst: number;
 }

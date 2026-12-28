@@ -31,6 +31,11 @@ import {
 import { ALIJO_INFO, CAJA_INFO, SIGNOS_MAPA, Zona } from '../assets/forest3d/forestMap';
 import { agujas, giroCristal } from '../assets/forest3d/forestPuzzles';
 import {
+  createWalkieInstance,
+  loadWalkieTemplate,
+  setWalkieSignalVisible,
+} from '../assets/walkieModel';
+import {
   ClockId,
   HeartId,
   PieceId,
@@ -584,6 +589,8 @@ export class Level2OtherSideScene {
 
     onProgress?.({ progress: 0.985, label: 'Preparando cajas del mapa...' });
     await this.loadTornMapAssets();
+    await loadWalkieTemplate();
+    this.replaceGroundWalkieWithItemModel();
 
     this.initPooledLights();
 
@@ -2339,6 +2346,37 @@ export class Level2OtherSideScene {
     for (const pa of this.portalRuneAnchors) {
       pa.intensity = this.portalActive ? 14.0 : 5.5;
     }
+  }
+
+  private replaceGroundWalkieWithItemModel(): void {
+    let targetMaxDim = 0.28;
+    if (this.walkiePickupNode) {
+      const box = new THREE.Box3().setFromObject(this.walkiePickupNode);
+      if (!box.isEmpty()) {
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        targetMaxDim = Math.max(0.18, size.x, size.y, size.z);
+      }
+    }
+    const replacement = createWalkieInstance({ targetMaxDim });
+    if (!replacement) return;
+    replacement.visible = false;
+    const baseY = this.walkiePickupNode
+      ? (this.pickupBaseY.get(this.walkiePickupNode) ?? WALKIE.y + 0.12)
+      : WALKIE.y + 0.12;
+    const prevPos = this.walkiePickupNode?.position.clone() ?? new THREE.Vector3(WALKIE.x, baseY, WALKIE.z);
+    if (this.walkiePickupNode) {
+      this.pickupBaseY.delete(this.walkiePickupNode);
+      this.group.remove(this.walkiePickupNode);
+    }
+    replacement.position.copy(prevPos);
+    this.group.add(replacement);
+    this.pickupBaseY.set(replacement, baseY);
+    this.walkiePickupNode = replacement;
+  }
+
+  public setWalkieSignal(visible: boolean): void {
+    setWalkieSignalVisible(this.walkiePickupNode, visible);
   }
 
   public updateHeartBurnProgress(progress: Record<HeartId, number>): void {

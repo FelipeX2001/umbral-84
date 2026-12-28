@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { CapturedConsole, CrtStaticCanvas } from './components/CapturedConsole';
+import { RadioChat } from './components/RadioChat';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
@@ -402,13 +403,12 @@ export default function App() {
           </div>
         )}
 
-      {/* Captured Player 1984 CRT Console (overlay when zoomed into pantalla_principal, or full-screen fallback) */}
+      {/* Captured Player 1984 CRT Console (ONLY as fallback if 3D control room fails to load) */}
       {loadState.status === 'ready' &&
         isCapturedRole &&
         (hud.screen === 'playing' || hud.screen === 'paused') &&
         hud.multiplayer &&
-        (hud.multiplayer.controlRoomFallback ||
-          (hud.multiplayer.controlRoomActive && hud.multiplayer.controlRoomConsoleOpen)) && (
+        hud.multiplayer.controlRoomFallback && (
           <CapturedConsole
             roomCode={hud.multiplayer.roomCode}
             remainingSec={hud.multiplayer.remainingSec}
@@ -425,10 +425,6 @@ export default function App() {
             victory={mpState.victory}
             muted={hud.muted}
             reducedMotion={hud.reducedMotion}
-            inControlRoom={
-              hud.multiplayer.controlRoomActive && !hud.multiplayer.controlRoomFallback
-            }
-            onClose={() => engineRef.current?.closeControlRoomConsole()}
             onToggleMineLamp={() => mpClient.sendPuzzleAction({ action: 'toggle_mine_lamp' })}
             onSetMapMark={(u, v) => mpClient.sendMapSetMark(u, v)}
             onSendChat={(text) => mpClient.sendChat(text)}
@@ -436,6 +432,29 @@ export default function App() {
             onPause={() => engineRef.current?.setPaused(true)}
             onReturnToLobby={() => mpClient.returnToLobby()}
             onLeaveMatch={handleLeaveMultiplayerRoom}
+          />
+        )}
+
+      {/* Side-docked Phone Chat inside 3D Control Room (keeps the room visible) */}
+      {loadState.status === 'ready' &&
+        isCapturedRole &&
+        hud.screen === 'playing' &&
+        hud.multiplayer?.controlRoomActive &&
+        hud.multiplayer.controlRoomStation === 'phone' && (
+          <RadioChat
+            messages={mpState.chatMessages}
+            myPlayerId={mpState.playerId}
+            reducedMotion={hud.reducedMotion}
+            onSendChat={(text) => {
+              mpClient.sendChat(text);
+              engineRef.current?.triggerControlRoomChatSent();
+            }}
+            onClose={() => engineRef.current?.closeControlRoomConsole()}
+            closeLabel="Colgar"
+            title="Teléfono · Radio"
+            autoFocusInput
+            variant="side"
+            className="fixed z-20 right-2 bottom-2 sm:right-4 sm:top-14 sm:bottom-3 w-[min(340px,92vw)] sm:w-[min(340px,46vw)] md:w-[340px] max-h-[54dvh] sm:max-h-none"
           />
         )}
 
@@ -457,6 +476,7 @@ export default function App() {
           onSendChat={(text) => mpClient.sendChat(text)}
           onReturnToLobby={() => mpClient.returnToLobby()}
           onLeaveMultiplayerRoom={handleLeaveMultiplayerRoom}
+          onCloseControlRoomStation={() => engineRef.current?.closeControlRoomConsole()}
         />
       )}
 

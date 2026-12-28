@@ -1005,7 +1005,12 @@ export class Level1PoolScene {
       }
 
       type TreeSlot = { x: number; z: number; s: number; rotY: number };
-      const buckets: Record<'pino_alto' | 'pino_joven' | 'roble_viejo', TreeSlot[]> = {
+      const nearBuckets: Record<'pino_alto' | 'pino_joven' | 'roble_viejo', TreeSlot[]> = {
+        pino_alto: [],
+        pino_joven: [],
+        roble_viejo: [],
+      };
+      const farBuckets: Record<'pino_alto' | 'pino_joven' | 'roble_viejo', TreeSlot[]> = {
         pino_alto: [],
         pino_joven: [],
         roble_viejo: [],
@@ -1018,12 +1023,13 @@ export class Level1PoolScene {
         return seed / 4294967296;
       };
 
-      const rings: { count: number; minR: number; maxR: number; scaleMul: number }[] = [
-        { count: 32, minR: 18.5, maxR: 25.0, scaleMul: 1.0 },
-        { count: 38, minR: 26.0, maxR: 38.0, scaleMul: 1.08 },
-        { count: 56, minR: 39.5, maxR: 58.0, scaleMul: 1.26 },
+      const rings: { count: number; minR: number; maxR: number; scaleMul: number; castShadow: boolean }[] = [
+        { count: 32, minR: 18.5, maxR: 25.0, scaleMul: 1.0, castShadow: true },
+        { count: 38, minR: 26.0, maxR: 38.0, scaleMul: 1.08, castShadow: false },
+        { count: 56, minR: 39.5, maxR: 58.0, scaleMul: 1.26, castShadow: false },
       ];
       for (const ring of rings) {
+        const targetBuckets = ring.castShadow ? nearBuckets : farBuckets;
         for (let i = 0; i < ring.count; i++) {
           const baseAngle = (i / ring.count) * Math.PI * 2 + (rand() - 0.5) * 0.14;
           const radius = ring.minR + rand() * (ring.maxR - ring.minR);
@@ -1036,7 +1042,7 @@ export class Level1PoolScene {
             r < 0.44 ? 'pino_alto' : r < 0.76 ? 'pino_joven' : 'roble_viejo';
           const baseScale =
             kind === 'roble_viejo' ? 0.88 + rand() * 0.24 : 0.86 + rand() * 0.30;
-          buckets[kind].push({ x, z, s: baseScale * ring.scaleMul, rotY: rand() * Math.PI * 2 });
+          targetBuckets[kind].push({ x, z, s: baseScale * ring.scaleMul, rotY: rand() * Math.PI * 2 });
         }
       }
 
@@ -1047,27 +1053,37 @@ export class Level1PoolScene {
       const scl = new THREE.Vector3();
       const yAxis = new THREE.Vector3(0, 1, 0);
 
-      for (const kind of ['pino_alto', 'pino_joven', 'roble_viejo'] as const) {
-        const parts = templateParts.get(kind);
-        const list = buckets[kind];
-        if (!parts || parts.length === 0 || list.length === 0) continue;
+      const groupsToBuild: {
+        buckets: Record<'pino_alto' | 'pino_joven' | 'roble_viejo', TreeSlot[]>;
+        castShadow: boolean;
+      }[] = [
+        { buckets: nearBuckets, castShadow: true },
+        { buckets: farBuckets, castShadow: false },
+      ];
 
-        for (const part of parts) {
-          const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
-          inst.castShadow = true;
-          inst.receiveShadow = true;
-          for (let j = 0; j < list.length; j++) {
-            const slot = list[j];
-            pos.set(slot.x, -0.04, slot.z);
-            quat.setFromAxisAngle(yAxis, slot.rotY);
-            scl.set(slot.s, slot.s, slot.s);
-            instMatrix.compose(pos, quat, scl);
-            finalMatrix.multiplyMatrices(instMatrix, part.localMatrix);
-            inst.setMatrixAt(j, finalMatrix);
+      for (const grp of groupsToBuild) {
+        for (const kind of ['pino_alto', 'pino_joven', 'roble_viejo'] as const) {
+          const parts = templateParts.get(kind);
+          const list = grp.buckets[kind];
+          if (!parts || parts.length === 0 || list.length === 0) continue;
+
+          for (const part of parts) {
+            const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+            inst.castShadow = grp.castShadow;
+            inst.receiveShadow = true;
+            for (let j = 0; j < list.length; j++) {
+              const slot = list[j];
+              pos.set(slot.x, -0.04, slot.z);
+              quat.setFromAxisAngle(yAxis, slot.rotY);
+              scl.set(slot.s, slot.s, slot.s);
+              instMatrix.compose(pos, quat, scl);
+              finalMatrix.multiplyMatrices(instMatrix, part.localMatrix);
+              inst.setMatrixAt(j, finalMatrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            this.forestEnvGroup.add(inst);
           }
-          inst.instanceMatrix.needsUpdate = true;
-          inst.computeBoundingSphere();
-          this.forestEnvGroup.add(inst);
         }
       }
     }

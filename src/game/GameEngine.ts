@@ -39,6 +39,7 @@ import {
 } from './cinematics/introSequence';
 import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
+import { MonsterView } from './entities/monsterView';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
 import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
@@ -61,6 +62,7 @@ import {
   SNAPSHOT_HZ,
   ValveId,
 } from '../shared/protocol';
+import { MonsterEvent, MonsterSnapshot, VIDA_MAXIMA } from '../shared/monsterShared';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
 import { TitleScene } from './scenes/titleScene';
 import {
@@ -148,6 +150,7 @@ export class GameEngine {
   private gameplayActorsGroup = new THREE.Group();
   private mapLoadingProgress: number | null = null;
   private mapLoadingLabel = '';
+  private mapLoadingError: string | null = null;
   private titleScene: TitleScene;
   private characterSelectGroup = new THREE.Group();
   private showcaseCats: ShowcaseCatEntry[] = [];
@@ -206,6 +209,7 @@ export class GameEngine {
   private ally: AllyAgent;
   private enemies: EnemyAgent[] = [];
   private remotePlayers!: RemotePlayerManager;
+  private monsterView!: MonsterView;
 
   // Online multiplayer session state (El Otro Lado)
   private mpClient: MultiplayerClient | null = null;
@@ -221,6 +225,9 @@ export class GameEngine {
   private mpLastMoveMag = 0;
   private mpLastSprinting = false;
   private mpNearPhonePost = false;
+  private mpFlashlightLockTimer = 0;
+  private mpRespawnFadeTimer = 0;
+  private mpBlackoutCreakDelays: number[] = [];
   private localCarriedPieceId: PieceId | null = null;
   private localCarriedPieceNode: THREE.Object3D | null = null;
   private pendingMeow = false;
@@ -594,6 +601,7 @@ export class GameEngine {
       this.settings.quality,
     );
     this.gameplayActorsGroup.add(this.remotePlayers.group);
+    this.monsterView = new MonsterView(this.settings.quality, this.isSoftwareGl);
 
     // 8. Shot-based 42s intro & lair rescue player
     this.introContext = {
@@ -1847,12 +1855,13 @@ export class GameEngine {
         }
       },
 
-      onWorldSnapshot: ({ serverTime, remainingSec, players, heartBurnProgress }) => {
+      onWorldSnapshot: ({ serverTime, remainingSec, players, heartBurnProgress, monsters, vida }) => {
         if (!this.isMultiplayer) return;
         this.mpRemainingSec = remainingSec;
-        if (client.getState().myRole !== 'capturado') {
-          this.remotePlayers.syncFromSnapshot(players, client.getState().playerId, serverTime);
-          const pState = client.getState().puzzleState;
+        const st = client.getState();
+        if (st.myRole !== 'capturado') {
+          this.remotePlayers.syncFromSnapshot(players, st.playerId, serverTime);
+          const pState = st.puzzleState;
           if (pState && this.level2OtherSide?.isLoaded) {
             this.remotePlayers.syncCarriedPieces(pState, (pid) =>
               this.level2OtherSide!.getPieceTemplate(pid),
@@ -1861,7 +1870,109 @@ export class GameEngine {
           if (heartBurnProgress && this.level2OtherSide?.isLoaded) {
             this.level2OtherSide.updateHeartBurnProgress(heartBurnProgress);
           }
+          if (typeof vida === 'number') {
+            this.health = THREE.MathUtils.clamp(vida, 0, this.maxHealth);
+          }
+          if (monsters) {
+            this.syncMonstersFromSnapshot(monsters, serverTime);
+          }
         }
+      },
+
+      onMonsterEvent: (event: MonsterEvent) => {
+        if (!this.isMultiplayer) return;
+        const st = client.getState();
+        if (st.myRole === 'capturado') return;
+        this.monsterView.evento(event, this.audio);
+
+        if ('jugadorId' in event && event.jugadorId === st.playerId) {
+          if (event.tipo === 'golpe') {
+            this.health = THREE.MathUtils.clamp(event.vida, 0, this.maxHealth);
+            this.damageFlash = 1.0;
+            this.damageShakeTimer = 0.36;
+            this.audio.playPlayerHit();
+            this.audio.playCatMeow(this.selectedCatId, 'hurt');
+            this.emitHud();
+          } else if (event.tipo === 'apagar_linterna') {
+            this.flashlightOn = false;
+            this.flashlightFocused = false;
+            this.mpFlashlightLockTimer = Math.max(this.mpFlashlightLockTimer, event.segundos);
+            this.audio.playFlashlightClick(false);
+            this.emitHud();
+          } else if (event.tipo === 'descubierto') {
+            if (this.hidingState !== 'none' || this.activeHidingSpot) {
+              this.exitHidingSpot(false);
+            }
+            this.oculto = false;
+            this.emitHud();
+          } else if (event.tipo === 'derribado') {
+            if (this.hidingState !== 'none' || this.activeHidingSpot) {
+              this.resetHidingState();
+            }
+            this.oculto = false;
+          }
+        }
+      },
+
+      onPlayerRespawn: ({ x, y, z, yaw }) => {
+        if (!this.isMultiplayer) return;
+        const st = client.getState();
+        if (st.myRole === 'capturado') return;
+
+        this.resetHidingState();
+        this.oculto = false;
+        this.clearInputs();
+
+        this.playerPos.set(x, y, z);
+        this.playerVelY = 0;
+        this.postura = 'de_pie';
+        this.crouchWeight = 0;
+        this.proneWeight = 0;
+        this.lowCeilingSquish = 0;
+        this.playerYaw = yaw;
+        this.playerRig.root.position.copy(this.playerPos);
+        this.playerRig.root.rotation.set(0, yaw, 0);
+
+        this.cameraYaw = normalizeAngle(yaw - Math.PI);
+        this.cameraPitch = 0.24;
+        this.computeChaseCamera(
+          this.playerPos,
+          this.cameraYaw,
+          this.cameraPitch,
+          this.playerRig.height,
+          0,
+          0,
+          false,
+          this.cameraCurrentPos,
+          this.cameraLookAtCurrent,
+        );
+
+        this.health = VIDA_MAXIMA;
+        this.stamina = this.maxStamina;
+        this.exhausted = false;
+        this.flashlightOn = true;
+        this.flashlightFocused = false;
+        this.mpFlashlightLockTimer = 0;
+        this.damageFlash = 0;
+        this.damageShakeTimer = 0;
+
+        this.mpRespawnFadeTimer = 1.5;
+        this.cinematicFade = 1;
+        this.showSubtitle(
+          { speaker: 'El Otro Lado', text: 'El bosque te devolvió al agua.', tone: 'warning' },
+          4.2,
+        );
+        this.emitHud();
+      },
+
+      onPlayerRespawnNotice: ({ playerId, playerName }) => {
+        if (!this.isMultiplayer) return;
+        if (playerId === client.getState().playerId) return;
+        this.showSubtitle(
+          { speaker: 'El Otro Lado', text: `${playerName} volvió al inicio.`, tone: 'system' },
+          3.8,
+        );
+        this.emitHud();
       },
 
       onPuzzleState: (puzzleState, actorId, event) => {
@@ -1982,6 +2093,8 @@ export class GameEngine {
             this.mpLoadingActive = false;
             this.mapLoadingProgress = null;
             this.mapLoadingLabel = '';
+            this.mapLoadingError = null;
+            this.monsterView.clear();
             this.emitHud();
             return;
           }
@@ -1990,12 +2103,18 @@ export class GameEngine {
             this.mpLoadingActive = false;
             this.mapLoadingProgress = null;
             this.mapLoadingLabel = '';
+            this.mapLoadingError = null;
+            this.mpFlashlightLockTimer = 0;
+            this.mpRespawnFadeTimer = 0;
+            this.mpBlackoutCreakDelays.length = 0;
+            this.cinematicFade = 0;
             this.resetHidingState();
             this.clearInputs();
             this.isMultiplayer = true;
             this.mpRemainingSec = room.remainingSec;
             this.levelId = 'level2_other_side';
             this.remotePlayers.clear();
+            this.monsterView.clear();
             this.ally.rig.root.visible = false;
             this.playerRig.root.visible = false;
             this.fpHandRig.root.visible = false;
@@ -2067,6 +2186,22 @@ export class GameEngine {
     if (!event) return;
     if (event === 'key_collected') {
       if (isLocalActor) this.audio.playItemPickup();
+      if (!isCaptured && this.level2OtherSide?.isLoaded) {
+        this.level2OtherSide.triggerHouseBlackout(60);
+        const frontDoorPos = this.level2OtherSide.getHouseFrontDoorPos();
+        const doorAudioPos = frontDoorPos
+          ? { x: frontDoorPos.x, y: frontDoorPos.y, z: frontDoorPos.z }
+          : undefined;
+        this.audio.playFrontDoorKnock(doorAudioPos);
+        this.mpBlackoutCreakDelays = [1.8, 4.1, 7.2, 10.6];
+        if (this.level2OtherSide.isPointInHouse(this.playerPos)) {
+          this.showSubtitle(
+            { speaker: 'Casa', text: 'Algo entró. Escóndanse.', tone: 'warning' },
+            4.8,
+          );
+          return;
+        }
+      }
       this.showSubtitle({ speaker: 'Progreso', text: 'El grupo encontró la llave de la casa.', tone: 'ally' }, 3.2);
     } else if (event === 'back_door_unlocked') {
       this.showSubtitle({ speaker: 'Progreso', text: 'Puerta trasera destrabada. El bosque está abierto.', tone: 'ally' }, 3.2);
@@ -2188,12 +2323,22 @@ export class GameEngine {
     this.mpLoadSeq += 1;
     this.mpLoadingActive = false;
     this.resetMultiplayerIntroState();
+    this.monsterView.clear();
     if (!this.soloLoadingActive) {
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
+      this.mapLoadingError = null;
     }
     this.isMultiplayer = false;
     this.emitHud();
+  }
+
+  public retryMultiplayerLoad(): void {
+    const room = this.mpClient?.getState().room;
+    if (!room) return;
+    this.mapLoadingError = null;
+    this.emitHud();
+    void this.preloadMultiplayerMap(room);
   }
 
   private resetMultiplayerIntroState(): void {
@@ -2216,6 +2361,7 @@ export class GameEngine {
         this.renderer.capabilities.getMaxAnisotropy(),
         !this.isSoftwareGl,
       );
+      this.level2OtherSide.group.add(this.monsterView.group);
       this.scene.add(this.level2OtherSide.group);
     }
 
@@ -2291,6 +2437,7 @@ export class GameEngine {
     const seq = ++this.mpLoadSeq;
     const targetCode = room.code;
     this.mpLoadingActive = true;
+    this.mapLoadingError = null;
     this.clearInputs();
 
     const st = this.mpClient?.getState();
@@ -2320,11 +2467,12 @@ export class GameEngine {
       }
     }
 
-    // 2. Captured player watches the pool intro then enters the CRT console (no forest needed)
+    // 2. Captured player watches the pool intro then enters the CRT console (no forest or monsters needed)
     if (isCaptured) {
       this.mpLoadingActive = false;
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
+      this.mapLoadingError = null;
       this.emitHud();
       const currentRoom = this.mpClient?.getState().room;
       if (
@@ -2339,17 +2487,48 @@ export class GameEngine {
       return;
     }
 
-    // 3. Rescuers also load the full El Otro Lado forest before signaling ready
+    // 3. Rescuers load the full El Otro Lado forest AND monster models before signaling ready
     const loaded = await this.ensureOtherSideLoaded();
     if (seq !== this.mpLoadSeq) {
       return;
     }
+    if (!loaded) {
+      this.mpLoadingActive = false;
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+      this.mapLoadingError = 'No se pudo cargar el mapa de El Otro Lado. Intenta de nuevo.';
+      this.emitHud();
+      return;
+    }
+
+    this.mapLoadingProgress = 0.94;
+    this.mapLoadingLabel = 'Cargando criaturas del bosque...';
+    this.emitHud();
+    try {
+      await this.monsterView.cargar();
+    } catch (err) {
+      if (seq !== this.mpLoadSeq) return;
+      this.mpLoadingActive = false;
+      this.mapLoadingProgress = null;
+      this.mapLoadingLabel = '';
+      this.mapLoadingError =
+        err instanceof Error && err.message
+          ? `No se pudieron cargar los modelos del bosque: ${err.message}`
+          : 'No se pudieron cargar los modelos de criaturas. Intenta de nuevo.';
+      this.emitHud();
+      return;
+    }
+    if (seq !== this.mpLoadSeq) {
+      return;
+    }
+
     this.mpLoadingActive = false;
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
     this.emitHud();
 
-    if (!loaded || !this.mpClient) return;
+    if (!this.mpClient) return;
     const currentRoom = this.mpClient.getState().room;
     if (!currentRoom || currentRoom.code !== targetCode) {
       return;
@@ -2799,10 +2978,12 @@ export class GameEngine {
       this.mpLoadingActive = false;
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
+      this.mapLoadingError = null;
       this.isMultiplayer = true;
       this.mpRemainingSec = room.remainingSec;
       this.levelId = 'level2_other_side';
       this.remotePlayers.clear();
+      this.monsterView.clear();
       this.ally.rig.root.visible = false;
       this.playerRig.root.visible = false;
       this.fpHandRig.root.visible = false;
@@ -2814,16 +2995,40 @@ export class GameEngine {
       return;
     }
 
+    this.mapLoadingError = null;
     const loaded = await this.ensureOtherSideLoaded();
+    if (seq !== this.mpLoadSeq) {
+      return;
+    }
+    if (loaded) {
+      try {
+        await this.monsterView.cargar();
+      } catch (err) {
+        if (seq !== this.mpLoadSeq) return;
+        this.mpLoadingActive = false;
+        this.mapLoadingProgress = null;
+        this.mapLoadingLabel = '';
+        this.mapLoadingError =
+          err instanceof Error && err.message
+            ? `No se pudieron cargar los modelos del bosque: ${err.message}`
+            : 'No se pudieron cargar los modelos de criaturas. Intenta de nuevo.';
+        this.emitHud();
+        return;
+      }
+    }
     if (seq !== this.mpLoadSeq) {
       return;
     }
     this.mpLoadingActive = false;
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
 
     const currentRoom = this.mpClient?.getState().room;
     if (!loaded || !this.level2OtherSide || !currentRoom || currentRoom.code !== targetCode || currentRoom.phase !== 'playing') {
+      if (!loaded) {
+        this.mapLoadingError = 'No se pudo cargar el mapa de El Otro Lado. Intenta de nuevo.';
+      }
       this.emitHud();
       return;
     }
@@ -2834,8 +3039,13 @@ export class GameEngine {
     this.isMultiplayer = true;
     this.mpRemainingSec = room.remainingSec;
     this.mpSendAccum = 0;
+    this.mpFlashlightLockTimer = 0;
+    this.mpRespawnFadeTimer = 0;
+    this.mpBlackoutCreakDelays.length = 0;
     this.level2OtherSide.setQuality(this.settings.quality);
     this.remotePlayers.applyQuality(this.settings.quality);
+    this.monsterView.applyQuality(this.settings.quality);
+    this.monsterView.clear();
     this.resetOtherSideState();
     this.playerRig.root.visible = true;
 
@@ -2896,8 +3106,13 @@ export class GameEngine {
     this.resetMultiplayerIntroState();
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
     this.isMultiplayer = false;
     this.mpNearPhonePost = false;
+    this.mpFlashlightLockTimer = 0;
+    this.mpRespawnFadeTimer = 0;
+    this.mpBlackoutCreakDelays.length = 0;
+    this.cinematicFade = 0;
     if (this.localCarriedPieceNode) {
       this.localCarriedPieceNode.parent?.remove(this.localCarriedPieceNode);
       this.localCarriedPieceNode = null;
@@ -2905,6 +3120,8 @@ export class GameEngine {
     this.localCarriedPieceId = null;
     this.playerRig.root.visible = true;
     this.remotePlayers.clear();
+    this.monsterView.clear();
+    this.level2OtherSide?.clearHouseBlackout();
     this.ally.rig.root.visible = true;
     this.returnToTitle();
     if (reopenLobby) {
@@ -2923,7 +3140,11 @@ export class GameEngine {
     this.mpLoadingActive = false;
     this.soloLoadingActive = true;
     this.isMultiplayer = false;
+    this.mpFlashlightLockTimer = 0;
+    this.mpRespawnFadeTimer = 0;
+    this.mpBlackoutCreakDelays.length = 0;
     this.remotePlayers.clear();
+    this.monsterView.clear();
     this.ally.rig.root.visible = true;
     this.playerRig.root.visible = true;
 
@@ -3044,7 +3265,7 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private exitHidingSpot(): void {
+  private exitHidingSpot(notifyServer = true): void {
     const spot = this.activeHidingSpot;
     if (!spot) {
       this.resetHidingState();
@@ -3123,7 +3344,9 @@ export class GameEngine {
     }
 
     if (this.isMultiplayer && this.mpClient) {
-      this.mpClient.sendExitHiding();
+      if (notifyServer) {
+        this.mpClient.sendExitHiding();
+      }
     } else if (this.level2OtherSide && spot.wardrobeDoor) {
       const changed = this.level2OtherSide.setDoorClosed(spot.wardrobeDoor, false);
       if (changed) {
@@ -3462,6 +3685,7 @@ export class GameEngine {
     let msaaSamples = 2;
     let bloomScale = 0.55;
     let moonShadow = false;
+    let moonShadowSize = 1024;
     let flashShadow = false;
     let selectShadow = false;
 
@@ -3472,6 +3696,7 @@ export class GameEngine {
       msaaSamples = 4;
       bloomScale = 1.0;
       moonShadow = !this.isSoftwareGl;
+      moonShadowSize = 2048;
       flashShadow = !this.isSoftwareGl;
       selectShadow = !this.isSoftwareGl;
     } else if (tier === 'medium') {
@@ -3481,6 +3706,7 @@ export class GameEngine {
       msaaSamples = 2;
       bloomScale = 0.55;
       moonShadow = !this.isSoftwareGl;
+      moonShadowSize = 1024;
       flashShadow = !this.isSoftwareGl && !this.isTouchDevice;
       selectShadow = !this.isSoftwareGl;
     }
@@ -3491,6 +3717,16 @@ export class GameEngine {
     this.renderer.setSize(w, h, false);
 
     this.moonLight.castShadow = moonShadow;
+    if (
+      moonShadow &&
+      (this.moonLight.shadow.mapSize.x !== moonShadowSize ||
+        this.moonLight.shadow.mapSize.y !== moonShadowSize)
+    ) {
+      this.moonLight.shadow.mapSize.set(moonShadowSize, moonShadowSize);
+      this.moonLight.shadow.map?.dispose();
+      this.moonLight.shadow.map = null;
+      this.moonLight.shadow.needsUpdate = true;
+    }
     this.flashlight.castShadow = flashShadow;
     if (this.selectSpotLight) {
       this.selectSpotLight.castShadow = selectShadow;
@@ -3510,6 +3746,7 @@ export class GameEngine {
     this.level2Scene.setParticlePixelRatio(pixelRatio);
     this.level2OtherSide?.setQuality(quality);
     this.remotePlayers?.applyQuality(quality);
+    this.monsterView?.applyQuality(quality);
 
     this.fpsSampleTime = 0;
     this.fpsSampleFrames = 0;
@@ -3535,7 +3772,7 @@ export class GameEngine {
   public setVirtualFocus(held: boolean): void {
     this.audio.unlock();
     this.virtualFocusHeld = held;
-    if (held && !this.flashlightOn) {
+    if (held && !this.flashlightOn && this.mpFlashlightLockTimer <= 0) {
       this.flashlightOn = true;
       this.audio.playFlashlightClick(true);
     }
@@ -4433,7 +4670,14 @@ export class GameEngine {
     this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + input.lookDeltaY, pitchMin, pitchMax);
 
     // 2. Flashlight toggle, meow call (M), posture toggles & battery drain
-    if (input.flashlightTogglePressed) {
+    if (this.mpFlashlightLockTimer > 0) {
+      this.mpFlashlightLockTimer = Math.max(0, this.mpFlashlightLockTimer - dt);
+      this.flashlightOn = false;
+      this.flashlightFocused = false;
+      if (input.flashlightTogglePressed) {
+        this.audio.playFlashlightClick(false);
+      }
+    } else if (input.flashlightTogglePressed) {
       this.flashlightOn = !this.flashlightOn;
       this.audio.playFlashlightClick(this.flashlightOn);
       if (this.isMultiplayer && this.mpClient) {
@@ -6029,17 +6273,65 @@ export class GameEngine {
     }
   }
 
+  private syncMonstersFromSnapshot(monsters: MonsterSnapshot[], serverTime: number): void {
+    if (this.isTouchDevice && monsters.length > 6) {
+      const px = this.playerPos.x;
+      const pz = this.playerPos.z;
+      const nearest = [...monsters]
+        .sort((a, b) => {
+          const da = (a.x - px) * (a.x - px) + (a.z - pz) * (a.z - pz);
+          const db = (b.x - px) * (b.x - px) + (b.z - pz) * (b.z - pz);
+          return da - db;
+        })
+        .slice(0, 6);
+      this.monsterView.syncFromSnapshot(nearest, serverTime);
+      return;
+    }
+    this.monsterView.syncFromSnapshot(monsters, serverTime);
+  }
+
   private updateMultiplayerLive(dt: number, moveMag: number, isSprinting: boolean): void {
     if (!this.mpClient || !this.level2OtherSide?.isLoaded) return;
 
+    const estServerTime = this.mpClient.getEstimatedServerTime();
     this.remotePlayers.update(
       dt,
       this.elapsed,
-      this.mpClient.getEstimatedServerTime(),
+      estServerTime,
       this.camera.position,
       this.level2OtherSide.world,
       this.audio,
     );
+    this.monsterView.update(dt, estServerTime, this.camera.position, this.audio);
+
+    // 1.5s fade-to-black transition after multiplayer respawn
+    if (this.mpRespawnFadeTimer > 0) {
+      this.mpRespawnFadeTimer = Math.max(0, this.mpRespawnFadeTimer - dt);
+      if (this.mpRespawnFadeTimer > 1.05) {
+        this.cinematicFade = 1;
+      } else {
+        this.cinematicFade = smoothstep(0, 1.05, this.mpRespawnFadeTimer);
+      }
+    }
+
+    // Scheduled floorboard creaks inside the darkened house after key pickup
+    if (this.mpBlackoutCreakDelays.length > 0) {
+      for (let i = this.mpBlackoutCreakDelays.length - 1; i >= 0; i--) {
+        this.mpBlackoutCreakDelays[i] -= dt;
+        if (this.mpBlackoutCreakDelays[i] <= 0) {
+          this.mpBlackoutCreakDelays.splice(i, 1);
+          const housePos = this.level2OtherSide.getObjectWorldPos('casa');
+          const creakPos = housePos
+            ? {
+                x: housePos.x + (Math.random() - 0.5) * 6,
+                y: housePos.y + 0.5,
+                z: housePos.z + (Math.random() - 0.5) * 6,
+              }
+            : undefined;
+          this.audio.playFloorCreak(creakPos);
+        }
+      }
+    }
 
     // Send local state at 15 Hz (never burst while tab is hidden)
     if (!document.hidden) {
@@ -6164,6 +6456,7 @@ export class GameEngine {
       reducedMotion: this.reducedMotion,
       mapLoadingProgress: this.mapLoadingProgress,
       mapLoadingLabel: this.mapLoadingLabel,
+      mapLoadingError: this.mapLoadingError,
       interactPrompt: isOtherSide ? this.activeInteractPrompt : null,
       hidingMode: isOtherSide ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
@@ -6386,6 +6679,7 @@ export class GameEngine {
     this.mpUnsubEvents?.();
     this.mpUnsubEvents = null;
     this.remotePlayers.dispose();
+    this.monsterView.dispose();
     this.audio.dispose();
     this.textures.dispose();
     disposeFirstPersonHandRig(this.fpHandRig);

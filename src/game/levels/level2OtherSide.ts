@@ -428,6 +428,13 @@ export class Level2OtherSideScene {
   private sapEmberCursor = 0;
   private burnSizzleEmitAccum = 0;
 
+  // Ruined house interior bounds & 60s TV blackout state (triggered on key pickup)
+  private houseBounds: THREE.Box3 | null = null;
+  private houseTvMats: THREE.MeshStandardMaterial[] = [];
+  private houseTvAnchors: LampAnchor[] = [];
+  private houseBlackoutRemaining = 0;
+  private houseBlackoutElapsed = 0;
+
   private readonly _raycaster = new THREE.Raycaster();
   private readonly _rayDir = new THREE.Vector3();
   private readonly _tmpBox = new THREE.Box3();
@@ -1242,6 +1249,9 @@ export class Level2OtherSideScene {
         const b = new THREE.Box3().setFromObject(instance);
         b.expandByScalar(-0.2);
         this.indoorZones.push(b);
+        if (obj.id === 'casa') {
+          this.houseBounds = b.clone();
+        }
       }
 
       // 4b. Distance culling for large landmarks (mine strictly < 70 m; cabin/cave/ranger/sawmill follow draw distance)
@@ -1284,9 +1294,11 @@ export class Level2OtherSideScene {
 
       // 6. Lamps listed in PROP_INFO[prop].luces (emissive glow + anchors for 4 pooled PointLights)
       if (info?.luces && info.luces.length > 0) {
-        const isToggleableLamp =
-          obj.id === 'torre_radio' || obj.id === 'lampara_mina';
         for (const luzName of info.luces) {
+          const isToggleableLamp =
+            obj.id === 'torre_radio' ||
+            obj.id === 'lampara_mina' ||
+            (obj.id === 'casa' && luzName === 'luz_tele');
           const lampNodes = findAllNodesByOriginalName(instance, luzName);
           const style = getLampStyle(luzName);
           for (const lampNode of lampNodes) {
@@ -1301,6 +1313,7 @@ export class Level2OtherSideScene {
                     cloned.emissiveIntensity = style.emissiveIntensity;
                     if (obj.id === 'torre_radio') this.radioLightMats.push(cloned);
                     if (obj.id === 'lampara_mina') this.mineLampMats.push(cloned);
+                    if (obj.id === 'casa' && luzName === 'luz_tele') this.houseTvMats.push(cloned);
                   }
                   return cloned;
                 };
@@ -1340,6 +1353,7 @@ export class Level2OtherSideScene {
             this.lampAnchors.push(anchor);
             if (obj.id === 'torre_radio') this.radioLightAnchors.push(anchor);
             if (obj.id === 'lampara_mina') this.mineLampAnchors.push(anchor);
+            if (obj.id === 'casa' && luzName === 'luz_tele') this.houseTvAnchors.push(anchor);
             if (obj.id === 'ruina_portal') this.portalRuneAnchors.push(anchor);
             if (obj.id === 'corazon_lago' || obj.id === 'corazon_cabana' || obj.id === 'corazon_mina') {
               const he = this.heartEntries.get(obj.id);
@@ -1500,6 +1514,33 @@ export class Level2OtherSideScene {
     return this.objectPosMap.get(id) ?? null;
   }
 
+  public isPointInHouse(pos: THREE.Vector3): boolean {
+    if (!this.houseBounds) return false;
+    return this.houseBounds.containsPoint(pos);
+  }
+
+  public getHouseFrontDoorPos(): THREE.Vector3 | null {
+    const front = this.findDoor('casa', 'puerta_frente');
+    if (front) return front.worldCenter;
+    return this.objectPosMap.get('casa') ?? null;
+  }
+
+  public triggerHouseBlackout(durationSec = 60): void {
+    this.houseBlackoutRemaining = Math.max(this.houseBlackoutRemaining, durationSec);
+    this.houseBlackoutElapsed = 0;
+  }
+
+  public clearHouseBlackout(): void {
+    this.houseBlackoutRemaining = 0;
+    this.houseBlackoutElapsed = 0;
+    this.setToggleableLight(
+      this.houseTvMats,
+      this.houseTvAnchors,
+      true,
+      getLampStyle('luz_tele').emissiveIntensity,
+    );
+  }
+
   public isNearPhonePost(pos: THREE.Vector3, maxHoriz = 3.0): boolean {
     for (let i = 0; i < this.phonePosts.length; i++) {
       const pp = this.phonePosts[i].pos;
@@ -1582,6 +1623,7 @@ export class Level2OtherSideScene {
       getLampStyle('luz_torre').emissiveIntensity,
     );
     this.setToggleableLight(this.mineLampMats, this.mineLampAnchors, true, 2.8);
+    this.clearHouseBlackout();
 
     for (const he of this.heartEntries.values()) {
       he.burned = false;
@@ -1652,6 +1694,9 @@ export class Level2OtherSideScene {
     // 1. Key & walkie pickups
     if (this.keyPickupNode) {
       this.keyPickupNode.visible = !state.keyCollected;
+    }
+    if (snap && !state.keyCollected) {
+      this.clearHouseBlackout();
     }
     if (this.walkiePickupNode) {
       const showWalkie = state.walkieHolderId === null;
@@ -2494,6 +2539,29 @@ export class Level2OtherSideScene {
       }
     }
 
+    // 4b. Ruined house TV blackout sequence (flicker for ~1.4s, then off for remaining 60s)
+    if (this.houseBlackoutRemaining > 0) {
+      this.houseBlackoutElapsed += dt;
+      this.houseBlackoutRemaining = Math.max(0, this.houseBlackoutRemaining - dt);
+      const baseTvEmissive = getLampStyle('luz_tele').emissiveIntensity;
+      if (this.houseBlackoutRemaining <= 0) {
+        this.setToggleableLight(this.houseTvMats, this.houseTvAnchors, true, baseTvEmissive);
+      } else if (this.houseBlackoutElapsed < 1.4 && !reducedMotion) {
+        const wave =
+          Math.sin(this.houseBlackoutElapsed * 37.0) *
+          Math.cos(this.houseBlackoutElapsed * 23.0 + 0.7);
+        const on = wave > -0.15;
+        this.setToggleableLight(
+          this.houseTvMats,
+          this.houseTvAnchors,
+          on,
+          on ? baseTvEmissive * 1.15 : 0,
+        );
+      } else {
+        this.setToggleableLight(this.houseTvMats, this.houseTvAnchors, false, 0);
+      }
+    }
+
     // 5. Move fixed pool of 4 real PointLights onto the 4 nearest lamps (zero add/remove!)
     if (this.pooledLights.length > 0 && this.lampAnchors.length > 0) {
       const topIndices: number[] = [-1, -1, -1, -1];
@@ -2566,6 +2634,11 @@ export class Level2OtherSideScene {
     this.instancedBlocks.length = 0;
     this.occluders.length = 0;
     this.lampAnchors.length = 0;
+    this.houseTvMats.length = 0;
+    this.houseTvAnchors.length = 0;
+    this.houseBounds = null;
+    this.houseBlackoutRemaining = 0;
+    this.houseBlackoutElapsed = 0;
     this.pooledLights.length = 0;
     this.doors.length = 0;
     this.hidingSpots.length = 0;

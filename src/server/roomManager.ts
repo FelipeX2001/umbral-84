@@ -27,6 +27,8 @@ import {
 import { getPropBuffer, PropName } from '../game/assets/forest3d/forestProps';
 import { PROP_INFO } from '../game/assets/forest3d/forestPropInfo';
 import { localAMundo, POSTURAS, WorldCollision } from '../game/assets/forest3d/worldCollision';
+import { aJugadorVisto, JugadorVisto, MonsterDirector, PuertaMonstruo, RUIDO } from './monsterDirector';
+import { DISTANCIA_ENVIO, MonsterEvent } from '../shared/monsterShared';
 import {
   CapturedSecrets,
   ChatMessage,
@@ -184,9 +186,11 @@ interface Room {
   doors: Map<string, DoorRecord>;
   hidingOccupancy: Map<string, string>; // spotId -> playerId
   partida: Partida | null;
+  matchSeed: number | null;
   puzzle: PublicPuzzleState | null;
   heartBurnSec: Record<HeartId, number>;
   chatHistory: ChatMessage[];
+  monsterDirector: MonsterDirector | null;
 }
 
 function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw: number }): PlayerStateSample {
@@ -650,6 +654,173 @@ export class RoomManager {
     return col;
   }
 
+  private createRoomMonsterDirector(room: Room): MonsterDirector {
+    const capturado = Array.from(room.players.values()).find((p) => p.role === 'capturado');
+    const gatoInicial: CatModelId = capturado?.catId ?? CAT_ROSTER[0].id;
+    const semilla = room.matchSeed ?? 1;
+    return new MonsterDirector(
+      room.collision,
+      this.sharedVegetation,
+      room.difficulty,
+      semilla,
+      gatoInicial,
+      () => {
+        const doors: PuertaMonstruo[] = [];
+        const backDoorLocked = room.puzzle?.backDoorLocked ?? true;
+        for (const d of room.doors.values()) {
+          if (d.isFurniture) continue;
+          doors.push({
+            key: d.key,
+            x: d.centerX,
+            z: d.centerZ,
+            cerrada: d.closed,
+            conLlave: d.key === 'casa:puerta_atras' && backDoorLocked,
+          });
+        }
+        return doors;
+      },
+    );
+  }
+
+  private setRoomCollision(room: Room, collision: WorldCollision): void {
+    room.collision = collision;
+    if (room.monsterDirector) {
+      room.monsterDirector = this.createRoomMonsterDirector(room);
+    }
+  }
+
+  private getObjectXZ(objectId: string, fallback: { x: number; z: number }): { x: number; z: number } {
+    const obj = OBJETOS.find((o) => o.id === objectId);
+    return obj ? { x: obj.x, z: obj.z } : { x: fallback.x, z: fallback.z };
+  }
+
+  private findFreeRespawnPoint(
+    room: Room,
+    excludePlayerId: string,
+  ): { x: number; y: number; z: number; yaw: number } {
+    const candidates = this.findFreeSpawns(room.collision, MAX_ROOM_PLAYERS);
+    for (const sp of candidates) {
+      let occupied = false;
+      for (const p of room.players.values()) {
+        if (p.id === excludePlayerId || !p.connected || p.role === 'capturado') continue;
+        if (Math.hypot(p.state.x - sp.x, p.state.z - sp.z) < 1.0) {
+          occupied = true;
+          break;
+        }
+      }
+      if (!occupied) return sp;
+    }
+    return candidates[0];
+  }
+
+  private buildWorldSnapshotForPlayer(
+    room: Room,
+    player: ServerPlayer,
+    now: number,
+    serializedPlayers: Record<string, RemotePlayerSnapshot>,
+    heartBurnProgress?: Record<HeartId, number>,
+  ): ServerMessage {
+    const base = {
+      type: 'world_snapshot' as const,
+      serverTime: now,
+      remainingSec: Math.ceil(room.remainingSec),
+      players: serializedPlayers,
+      ...(heartBurnProgress ? { heartBurnProgress } : {}),
+    };
+    if (player.role === 'capturado' || !room.monsterDirector) {
+      return base;
+    }
+    return {
+      ...base,
+      monsters: room.monsterDirector.snapshot(player.state.x, player.state.z),
+      vida: room.monsterDirector.vidaDe(player.id),
+    };
+  }
+
+  private handleMonsterEvents(room: Room, events: MonsterEvent[], now: number): void {
+    for (const e of events) {
+      if (e.tipo === 'rompe_puerta') {
+        const door = room.doors.get(e.key);
+        if (door && door.closed) {
+          door.closed = false;
+          if (!door.isFurniture) {
+            room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
+          }
+          this.broadcastToRoom(room, {
+            type: 'door_updated',
+            door: {
+              key: door.key,
+              objectId: door.objectId,
+              nodeName: door.nodeName,
+              closed: false,
+            },
+            actorId: 'monster',
+          });
+        }
+        continue;
+      }
+
+      if (e.tipo === 'descubierto') {
+        const target = room.players.get(e.jugadorId);
+        if (target) {
+          this.releasePlayerHidingSpot(room, target, true);
+          target.state.oculto = false;
+        }
+      }
+
+      if (e.tipo === 'derribado') {
+        const target = room.players.get(e.jugadorId);
+        if (target) {
+          this.releasePlayerHidingSpot(room, target, true);
+          target.state.oculto = false;
+          const dropped = this.dropPlayerCarriedItems(room, target);
+          if (dropped) {
+            this.broadcastPuzzleState(room, target.id, 'item_dropped');
+          }
+          const spawn = this.findFreeRespawnPoint(room, target.id);
+          target.state = createInitialPlayerState(spawn);
+          target.lastStateServerMs = now;
+          if (target.connected && target.sink) {
+            target.sink.send({
+              type: 'player_respawn',
+              x: spawn.x,
+              y: spawn.y,
+              z: spawn.z,
+              yaw: spawn.yaw,
+            });
+          }
+          this.broadcastToRoom(room, {
+            type: 'player_respawn_notice',
+            playerId: target.id,
+            playerName: target.name,
+          });
+        }
+      }
+
+      const recipients = new Set<string>();
+      if ('x' in e) {
+        for (const p of room.players.values()) {
+          if (!p.connected || !p.loaded || !p.sink || p.role !== 'rescatador') continue;
+          if (Math.hypot(p.state.x - e.x, p.state.z - e.z) <= DISTANCIA_ENVIO) {
+            recipients.add(p.id);
+          }
+        }
+      }
+      if ('jugadorId' in e) {
+        const target = room.players.get(e.jugadorId);
+        if (target && target.connected && target.loaded && target.sink && target.role === 'rescatador') {
+          recipients.add(target.id);
+        }
+      }
+      if (recipients.size > 0) {
+        const msg: ServerMessage = { type: 'monster_event', event: e };
+        for (const pid of recipients) {
+          room.players.get(pid)?.sink?.send(msg);
+        }
+      }
+    }
+  }
+
   private generateUniqueRoomCode(): string {
     for (let attempt = 0; attempt < 200; attempt++) {
       let code = '';
@@ -972,6 +1143,7 @@ export class RoomManager {
     chosen.state.flashlightFocused = false;
     const dropped = this.dropPlayerCarriedItems(room, chosen);
     chosen.role = 'capturado';
+    room.monsterDirector?.olvidar(chosen.id);
     if (room.phase === 'loading') {
       chosen.loaded = true;
     }
@@ -1002,16 +1174,13 @@ export class RoomManager {
 
     // Immediately sync world snapshot so the promoted player disappears from the 3D forest
     if (room.phase === 'playing') {
-      const snapshot: ServerMessage = {
-        type: 'world_snapshot',
-        serverTime: now,
-        remainingSec: Math.ceil(room.remainingSec),
-        players: this.serializePlayersState(room),
-        ...(room.puzzle ? { heartBurnProgress: { ...room.puzzle.heartBurnProgress } } : {}),
-      };
+      const serializedPlayers = this.serializePlayersState(room);
+      const heartBurnProgress = room.puzzle ? { ...room.puzzle.heartBurnProgress } : undefined;
       for (const p of room.players.values()) {
         if (p.connected && p.loaded && p.sink && p.role !== 'capturado') {
-          p.sink.send(snapshot);
+          p.sink.send(
+            this.buildWorldSnapshotForPlayer(room, p, now, serializedPlayers, heartBurnProgress),
+          );
         }
       }
     }
@@ -1067,6 +1236,7 @@ export class RoomManager {
     }
     room.players.delete(playerId);
     room.introSkipVotes.delete(playerId);
+    room.monsterDirector?.olvidar(playerId);
 
     if (room.players.size === 0) {
       room.emptySince = now;
@@ -1207,9 +1377,11 @@ export class RoomManager {
         doors,
         hidingOccupancy: new Map(),
         partida: null,
+        matchSeed: null,
         puzzle: null,
         heartBurnSec: { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 },
         chatHistory: [],
+        monsterDirector: null,
       };
 
       this.rooms.set(code, room);
@@ -1285,6 +1457,9 @@ export class RoomManager {
       };
 
       room.players.set(playerId, player);
+      if (room.phase !== 'lobby' && player.role === 'rescatador') {
+        room.monsterDirector?.reiniciarVida(playerId);
+      }
       room.emptySince = null;
       this.ensureValidHost(room);
       this.updateInsufficientPlayersMarker(room, now);
@@ -1368,6 +1543,7 @@ export class RoomManager {
             };
 
             room.players.set(playerId, returningPlayer);
+            room.monsterDirector?.reiniciarVida(playerId);
             room.emptySince = null;
             this.ensureValidHost(room);
             this.updateInsufficientPlayersMarker(room, now);
@@ -1406,6 +1582,9 @@ export class RoomManager {
       found.lastSeq = 0;
       if (room.phase === 'loading') {
         found.loaded = false;
+      }
+      if (found.role === 'rescatador') {
+        room.monsterDirector?.reiniciarVida(found.id);
       }
       room.emptySince = null;
       this.updateInsufficientPlayersMarker(room, now);
@@ -1676,6 +1855,9 @@ export class RoomManager {
 
       case 'player_sound': {
         if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
+        if (msg.kind === 'meow') {
+          room.monsterDirector?.maullido(player.catId, player.state.x, player.state.z);
+        }
         this.broadcastToRoom(
           room,
           {
@@ -1726,7 +1908,9 @@ export class RoomManager {
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
     room.hidingOccupancy.clear();
     room.lago = { bajo: false };
-    room.collision = this.createRoomCollision(room.lago);
+    room.monsterDirector = null;
+    room.matchSeed = null;
+    this.setRoomCollision(room, this.createRoomCollision(room.lago));
     room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.partida = null;
     room.puzzle = null;
@@ -1757,7 +1941,8 @@ export class RoomManager {
 
     // Fresh per-room world state (lake, collisions, doors, puzzles, chat)
     room.lago = { bajo: false };
-    room.collision = this.createRoomCollision(room.lago);
+    room.monsterDirector = null;
+    this.setRoomCollision(room, this.createRoomCollision(room.lago));
     room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.hidingOccupancy.clear();
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
@@ -1765,6 +1950,7 @@ export class RoomManager {
 
     // Random match seed & puzzle layout (NEVER logged or sent to rescuers)
     const semilla = crypto.randomInt(1, 0x7fffffff);
+    room.matchSeed = semilla;
     room.partida = crearPartida(semilla);
     room.puzzle = createInitialPuzzleState(room.difficulty, room.partida);
 
@@ -1785,6 +1971,8 @@ export class RoomManager {
         rescuers.push(p);
       }
     }
+
+    room.monsterDirector = this.createRoomMonsterDirector(room);
 
     const spawnList = this.findFreeSpawns(room.collision, Math.max(1, rescuers.length));
     const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
@@ -1958,6 +2146,7 @@ export class RoomManager {
         chosen.state.flashlightFocused = false;
         this.dropPlayerCarriedItems(room, chosen);
         chosen.role = 'capturado';
+        room.monsterDirector?.olvidar(chosen.id);
         existingCapturado = chosen;
       }
     }
@@ -2195,6 +2384,7 @@ export class RoomManager {
       room.puzzle.backDoorLocked = false;
       door.closed = false;
       room.collision.cerrarPuerta(door.objectId, door.nodeName, false);
+      room.monsterDirector?.ruido(door.centerX, door.centerZ, RUIDO.puerta);
       this.broadcastToRoom(room, {
         type: 'door_updated',
         door: {
@@ -2225,6 +2415,7 @@ export class RoomManager {
     if (!door.isFurniture) {
       room.collision.cerrarPuerta(door.objectId, door.nodeName, nextClosed);
     }
+    room.monsterDirector?.ruido(door.centerX, door.centerZ, RUIDO.puerta);
 
     this.broadcastToRoom(room, {
       type: 'door_updated',
@@ -2275,6 +2466,7 @@ export class RoomManager {
           return;
         }
         puzzle.keyCollected = true;
+        room.monsterDirector?.apagon();
         this.broadcastPuzzleState(room, actor.id, 'key_collected');
         return;
       }
@@ -2365,6 +2557,8 @@ export class RoomManager {
         if (res.error) {
           puzzle.turnedValves = [];
           puzzle.valveErrorNonce += 1;
+          const vp = this.getObjectXZ(valveId, actor.state);
+          room.monsterDirector?.ruido(vp.x, vp.z, RUIDO.valvula_error);
           this.broadcastPuzzleState(room, actor.id, 'valve_error');
           return;
         }
@@ -2372,6 +2566,8 @@ export class RoomManager {
         if (res.abierto) {
           puzzle.lakeDrained = true;
           room.lago.bajo = true;
+          const cp = this.getObjectXZ('compuerta', actor.state);
+          room.monsterDirector?.ruido(cp.x, cp.z, RUIDO.compuerta);
           this.broadcastPuzzleState(room, actor.id, 'lake_drained');
         } else {
           this.broadcastPuzzleState(room, actor.id, `valve_turned:${valveId}`);
@@ -2388,6 +2584,8 @@ export class RoomManager {
           return;
         }
         puzzle.clocks[clockId] = adelantar(puzzle.clocks[clockId]);
+        const clkPos = this.getObjectXZ(clockId, actor.state);
+        room.monsterDirector?.ruido(clkPos.x, clkPos.z, RUIDO.reloj);
         const allMatch = CLOCK_IDS.every((id) => mismaHora(puzzle.clocks[id], partida.horaCorrecta[id]));
         if (allMatch) {
           puzzle.clocksSolved = true;
@@ -2603,6 +2801,7 @@ export class RoomManager {
     player.state.isSprinting = false;
     player.state.oculto = false;
     player.state.flashlightFocused = false;
+    room.monsterDirector?.olvidar(player.id);
 
     this.ensureValidHost(room);
     this.updateEmptyMarker(room, now);
@@ -2792,6 +2991,7 @@ export class RoomManager {
               capturadoExpired = true;
             }
             room.players.delete(pid);
+            room.monsterDirector?.olvidar(pid);
             roomChanged = true;
             if (room.hostId === pid) {
               this.ensureValidHost(room);
@@ -2855,11 +3055,24 @@ export class RoomManager {
         continue;
       }
 
-      // 4. Playing phase: hearts, portal, match clock, and 15 Hz world snapshot
+      // 4. Playing phase: hearts, portal, monsters, match clock, and 15 Hz world snapshot
       if (room.phase === 'playing') {
         if (!room.puzzle?.matchVictory) {
           room.remainingSec = Math.max(0, room.remainingSec - dtSec);
           this.updateHeartsAndPortal(room, dtSec, now);
+
+          if (!room.puzzle?.matchVictory && room.monsterDirector) {
+            const jugadores: JugadorVisto[] = [];
+            for (const p of room.players.values()) {
+              if (p.connected && p.loaded && p.role === 'rescatador') {
+                jugadores.push(aJugadorVisto(p.id, p.state, p.hidingSpotId !== null));
+              }
+            }
+            const monsterEvents = room.monsterDirector.tick(dtSec, jugadores);
+            if (monsterEvents.length > 0) {
+              this.handleMonsterEvents(room, monsterEvents, now);
+            }
+          }
 
           if (room.remainingSec <= 0 && !room.puzzle?.matchVictory) {
             this.resetRoomToLobby(room);
@@ -2872,16 +3085,13 @@ export class RoomManager {
           }
         }
 
-        const snapshot: ServerMessage = {
-          type: 'world_snapshot',
-          serverTime: now,
-          remainingSec: Math.ceil(room.remainingSec),
-          players: this.serializePlayersState(room),
-          ...(room.puzzle ? { heartBurnProgress: { ...room.puzzle.heartBurnProgress } } : {}),
-        };
+        const serializedPlayers = this.serializePlayersState(room);
+        const heartBurnProgress = room.puzzle ? { ...room.puzzle.heartBurnProgress } : undefined;
         for (const p of room.players.values()) {
           if (p.connected && p.loaded && p.sink) {
-            p.sink.send(snapshot);
+            p.sink.send(
+              this.buildWorldSnapshotForPlayer(room, p, now, serializedPlayers, heartBurnProgress),
+            );
           }
         }
       }

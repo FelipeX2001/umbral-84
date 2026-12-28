@@ -2070,6 +2070,89 @@ export class RetroSynthAudio {
     }
   }
 
+  /**
+   * Heavy hollow wooden bangs at the ruined house front door during the key-pickup blackout.
+   */
+  public playFrontDoorKnock(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const offsets = [0, 0.24, 0.5];
+    offsets.forEach((off, idx) => {
+      if (!this.ctx || !this.noiseBuffer) return;
+      const t = now + off;
+      const intensity = idx === 2 ? 1.15 : 0.9;
+
+      // Low hollow wood thump
+      const osc = this.ctx.createOscillator();
+      const oGain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(118 - idx * 7, t);
+      osc.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+      oGain.gain.setValueAtTime(0.001, t);
+      oGain.gain.linearRampToValueAtTime(0.32 * intensity, t + 0.008);
+      oGain.gain.exponentialRampToValueAtTime(0.0008, t + 0.2);
+      osc.connect(oGain);
+      oGain.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.22);
+
+      // Sharp wood slap transient
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(420, t);
+      filt.Q.value = 1.9;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, t);
+      nGain.gain.linearRampToValueAtTime(0.26 * intensity, t + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0008, t + 0.12);
+      noise.connect(filt);
+      filt.connect(nGain);
+      nGain.connect(dest);
+      noise.start(t, (idx * 0.37) % 1.2, 0.14);
+    });
+  }
+
+  /**
+   * Slow wooden floorboard creak inside the darkened house.
+   */
+  public playFloorCreak(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = this.getSfxDestination(pos);
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.62;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    const base = 165 + Math.random() * 55;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.linearRampToValueAtTime(base * 0.72, now + dur * 0.45);
+    osc.frequency.linearRampToValueAtTime(base * 0.88, now + dur * 0.72);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.56, now + dur);
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(620, now);
+    bp.frequency.linearRampToValueAtTime(340, now + dur);
+    bp.Q.value = 4.2;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.12);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.36);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    osc.connect(bp);
+    bp.connect(gain);
+    gain.connect(dest);
+    osc.start(now);
+    osc.stop(now + dur + 0.03);
+  }
+
   public dispose(): void {
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);

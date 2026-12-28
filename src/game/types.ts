@@ -182,6 +182,7 @@ export interface GameHudState {
   reducedMotion: boolean;
   mapLoadingProgress: number | null;
   mapLoadingLabel: string;
+  mapLoadingError: string | null;
   interactPrompt: string | null;
   hidingMode: 'none' | 'wardrobe' | 'under';
   oculto: boolean;

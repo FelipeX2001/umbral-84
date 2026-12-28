@@ -1,5 +1,6 @@
 import { CatModelId, isCatModelId } from '../game/characters';
 import { CameraViewMode, Postura } from '../game/types';
+import type { MonsterEvent, MonsterSnapshot } from './monsterShared';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_ROOM_PLAYERS = 5;
@@ -313,6 +314,24 @@ export type ServerMessage =
       remainingSec: number;
       players: Record<string, RemotePlayerSnapshot>;
       heartBurnProgress?: Record<HeartId, number>;
+      monsters?: MonsterSnapshot[];
+      vida?: number;
+    }
+  | {
+      type: 'monster_event';
+      event: MonsterEvent;
+    }
+  | {
+      type: 'player_respawn';
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+    }
+  | {
+      type: 'player_respawn_notice';
+      playerId: string;
+      playerName: string;
     }
   | {
       type: 'puzzle_state';

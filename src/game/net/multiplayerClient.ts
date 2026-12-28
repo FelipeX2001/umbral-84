@@ -20,6 +20,7 @@ import {
   ServerErrorCode,
   ServerMessage,
 } from '../../shared/protocol';
+import { MonsterEvent, MonsterSnapshot } from '../../shared/monsterShared';
 
 const SESSION_STORAGE_KEY = 'umbral84_mp_reconnect_session';
 
@@ -152,7 +153,12 @@ export interface MultiplayerEventHandlers {
     remainingSec: number;
     players: Record<string, RemotePlayerSnapshot>;
     heartBurnProgress?: Record<HeartId, number>;
+    monsters?: MonsterSnapshot[];
+    vida?: number;
   }) => void;
+  onMonsterEvent?: (event: MonsterEvent) => void;
+  onPlayerRespawn?: (payload: { x: number; y: number; z: number; yaw: number }) => void;
+  onPlayerRespawnNotice?: (payload: { playerId: string; playerName: string }) => void;
   onPuzzleState?: (puzzleState: PublicPuzzleState, actorId?: string, event?: string) => void;
   onCapturedSecrets?: (secrets: CapturedSecrets) => void;
   onHeartBurned?: (payload: {
@@ -720,6 +726,37 @@ export class MultiplayerClient {
             remainingSec: msg.remainingSec,
             players: msg.players,
             heartBurnProgress: msg.heartBurnProgress,
+            monsters: msg.monsters,
+            vida: msg.vida,
+          });
+        }
+        return;
+      }
+
+      case 'monster_event': {
+        for (const ev of this.eventListeners) {
+          ev.onMonsterEvent?.(msg.event);
+        }
+        return;
+      }
+
+      case 'player_respawn': {
+        for (const ev of this.eventListeners) {
+          ev.onPlayerRespawn?.({
+            x: msg.x,
+            y: msg.y,
+            z: msg.z,
+            yaw: msg.yaw,
+          });
+        }
+        return;
+      }
+
+      case 'player_respawn_notice': {
+        for (const ev of this.eventListeners) {
+          ev.onPlayerRespawnNotice?.({
+            playerId: msg.playerId,
+            playerName: msg.playerName,
           });
         }
         return;

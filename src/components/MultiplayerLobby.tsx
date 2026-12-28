@@ -6,6 +6,7 @@ import {
   Link2,
   LogOut,
   Play,
+  RotateCcw,
   Users,
   Wifi,
   WifiOff,
@@ -49,6 +50,8 @@ interface MultiplayerLobbyProps {
   initialJoinCode: string;
   mapLoadingProgress: number | null;
   mapLoadingLabel: string;
+  mapLoadingError: string | null;
+  onRetryMapLoad: () => void;
   onLeaveRoom: () => void;
   onClose: () => void;
 }
@@ -63,6 +66,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   initialJoinCode,
   mapLoadingProgress,
   mapLoadingLabel,
+  mapLoadingError,
+  onRetryMapLoad,
   onLeaveRoom,
   onClose,
 }) => {
@@ -383,40 +388,58 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
         {/* VIEW 3A: Loading Phase (downloading map & waiting for all connected players) */}
         {room && room.phase === 'loading' && (
           <div className="space-y-5">
-            <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="font-semibold text-sky-200">
-                  {mapLoadingProgress !== null
-                    ? mapLoadingLabel || 'Cargando El Otro Lado...'
-                    : 'Mapa cargado · Esperando al resto del grupo'}
-                </span>
-                <span className="font-mono-tabular text-slate-300">
-                  {mapLoadingProgress !== null
-                    ? `${Math.round(mapLoadingProgress * 100)}%`
-                    : '100%'}
-                </span>
+            {mapLoadingError ? (
+              <div
+                role="alert"
+                className="rounded-lg bg-red-950/60 border border-red-700/70 p-4 space-y-3"
+              >
+                <p className="text-xs font-semibold text-red-200">Error al cargar la partida</p>
+                <p className="text-xs text-red-100/90 leading-relaxed">{mapLoadingError}</p>
+                <button
+                  type="button"
+                  onClick={onRetryMapLoad}
+                  className="py-2 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reintentar carga</span>
+                </button>
               </div>
+            ) : (
+              <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span className="font-semibold text-sky-200">
+                    {mapLoadingProgress !== null
+                      ? mapLoadingLabel || 'Cargando El Otro Lado...'
+                      : 'Mapa cargado · Esperando al resto del grupo'}
+                  </span>
+                  <span className="font-mono-tabular text-slate-300">
+                    {mapLoadingProgress !== null
+                      ? `${Math.round(mapLoadingProgress * 100)}%`
+                      : '100%'}
+                  </span>
+                </div>
 
-              <div className="w-full h-1.5 bg-slate-800/90 overflow-hidden rounded-full">
-                <div
-                  className="h-full bg-sky-400 transition-transform duration-150 origin-left"
-                  style={{
-                    transform: `scaleX(${
-                      mapLoadingProgress !== null
-                        ? Math.max(0.04, Math.min(1, mapLoadingProgress))
-                        : 1
-                    })`,
-                  }}
-                />
-              </div>
+                <div className="w-full h-1.5 bg-slate-800/90 overflow-hidden rounded-full">
+                  <div
+                    className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                    style={{
+                      transform: `scaleX(${
+                        mapLoadingProgress !== null
+                          ? Math.max(0.04, Math.min(1, mapLoadingProgress))
+                          : 1
+                      })`,
+                    }}
+                  />
+                </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                <span>El reloj de la partida empezará cuando todos estén listos.</span>
-                <span className="font-mono-tabular text-amber-300">
-                  Inicio máx. en {room.loadingRemainingSec} s
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>El reloj de la partida empezará cuando todos estén listos.</span>
+                  <span className="font-mono-tabular text-amber-300">
+                    Inicio máx. en {room.loadingRemainingSec} s
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">

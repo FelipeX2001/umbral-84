@@ -69,6 +69,7 @@ const INITIAL_HUD: GameHudState = {
   reducedMotion: false,
   mapLoadingProgress: null,
   mapLoadingLabel: '',
+  mapLoadingError: null,
   interactPrompt: null,
   hidingMode: 'none',
   oculto: false,
@@ -296,9 +297,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Dynamic map loading progress bar (solo OR late-join multiplayer while match is already playing) */}
+      {/* Dynamic map loading progress bar / error retry (solo OR late-join multiplayer while match is already playing) */}
       {loadState.status === 'ready' &&
-        hud.mapLoadingProgress !== null &&
+        (hud.mapLoadingProgress !== null || hud.mapLoadingError !== null) &&
         mpState.room?.phase !== 'loading' && (
           <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
             <div className="w-full max-w-xs space-y-3">
@@ -311,17 +312,36 @@ export default function App() {
                   ? 'LA PISCINA · 1984'
                   : 'EL OTRO LADO'}
               </h2>
-              <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
-                <div
-                  className="h-full bg-sky-400 transition-transform duration-150 origin-left"
-                  style={{
-                    transform: `scaleX(${Math.max(0.03, Math.min(1, hud.mapLoadingProgress))})`,
-                  }}
-                />
-              </div>
-              <p className="text-xs tracking-wide text-slate-300">
-                {hud.mapLoadingLabel || 'Cargando mapa...'} ({Math.round(hud.mapLoadingProgress * 100)}%)
-              </p>
+              {hud.mapLoadingError ? (
+                <div className="space-y-3 pt-1">
+                  <p className="text-xs text-red-300 leading-relaxed">{hud.mapLoadingError}</p>
+                  {mpState.room && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.retryMultiplayerLoad()}
+                      className="w-full py-2.5 px-4 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reintentar</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="w-full h-[3px] bg-slate-800/90 overflow-hidden rounded-full">
+                    <div
+                      className="h-full bg-sky-400 transition-transform duration-150 origin-left"
+                      style={{
+                        transform: `scaleX(${Math.max(0.03, Math.min(1, hud.mapLoadingProgress ?? 0))})`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-xs tracking-wide text-slate-300">
+                    {hud.mapLoadingLabel || 'Cargando mapa...'} (
+                    {Math.round((hud.mapLoadingProgress ?? 0) * 100)}%)
+                  </p>
+                </>
+              )}
               {mpState.room && (
                 <button
                   type="button"
@@ -354,13 +374,15 @@ export default function App() {
           />
         )}
 
-      {/* Cinematic black transition fade (Shot 4 -> Shot 5) below letterbox bars */}
-      {loadState.status === 'ready' && hud.screen === 'cinematic_pool' && hud.cinematicFade > 0.005 && (
-        <div
-          className="fixed inset-0 pointer-events-none z-15 bg-black"
-          style={{ opacity: hud.cinematicFade }}
-        />
-      )}
+      {/* Cinematic & multiplayer respawn black transition fade */}
+      {loadState.status === 'ready' &&
+        (hud.screen === 'cinematic_pool' || hud.screen === 'playing') &&
+        hud.cinematicFade > 0.005 && (
+          <div
+            className="fixed inset-0 pointer-events-none z-15 bg-black"
+            style={{ opacity: hud.cinematicFade }}
+          />
+        )}
 
       {/* Captured Player 1984 CRT Console */}
       {loadState.status === 'ready' &&
@@ -486,6 +508,8 @@ export default function App() {
             initialJoinCode={mpInitialCode}
             mapLoadingProgress={hud.mapLoadingProgress}
             mapLoadingLabel={hud.mapLoadingLabel}
+            mapLoadingError={hud.mapLoadingError}
+            onRetryMapLoad={() => engineRef.current?.retryMultiplayerLoad()}
             onLeaveRoom={() => {
               engineRef.current?.cancelMultiplayerLoading();
               mpClient.leaveRoom();

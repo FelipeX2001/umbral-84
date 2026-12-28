@@ -1907,6 +1907,11 @@ export class Level1PoolScene {
   public setWaterLevel(y: number, visible = true): void {
     this.waterMesh.position.y = y;
     this.waterMesh.visible = visible;
+    const enabled = visible ? 1.0 : 0.0;
+    this.wallCausticUniforms.uWaterLevelY.value = y;
+    this.floorCausticUniforms.uWaterLevelY.value = y;
+    this.wallCausticUniforms.uWaterEnabled.value = enabled;
+    this.floorCausticUniforms.uWaterEnabled.value = enabled;
   }
 
   /**

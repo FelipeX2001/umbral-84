@@ -402,11 +402,13 @@ export interface PoolCausticsUniforms {
   uTime: { value: number };
   uCausticsStrength: { value: number };
   uDaylight: { value: number };
+  uWaterLevelY: { value: number };
+  uWaterEnabled: { value: number };
 }
 
 /**
- * Adds soft animated underwater caustics to pool basin walls & floor below y = -0.22.
- * Attenuates smoothly to zero as darkness rises or pool lights switch off.
+ * Adds soft animated underwater caustics to pool basin walls & floor below uWaterLevelY (default -0.22).
+ * Attenuates smoothly to zero as darkness rises, pool lights switch off, or water is hidden.
  */
 export function enhancePoolCausticsMaterial(
   mat: THREE.MeshStandardMaterial,
@@ -416,13 +418,17 @@ export function enhancePoolCausticsMaterial(
     uTime: { value: 0 },
     uCausticsStrength: { value: 0.45 },
     uDaylight: { value: 0.0 },
+    uWaterLevelY: { value: -0.22 },
+    uWaterEnabled: { value: 1.0 },
   };
 
-  mat.customProgramCacheKey = () => `${cacheKey}_v3`;
+  mat.customProgramCacheKey = () => `${cacheKey}_v4`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uCausticsStrength = uniforms.uCausticsStrength;
     shader.uniforms.uDaylight = uniforms.uDaylight;
+    shader.uniforms.uWaterLevelY = uniforms.uWaterLevelY;
+    shader.uniforms.uWaterEnabled = uniforms.uWaterEnabled;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -448,6 +454,8 @@ export function enhancePoolCausticsMaterial(
         uniform float uTime;
         uniform float uCausticsStrength;
         uniform float uDaylight;
+        uniform float uWaterLevelY;
+        uniform float uWaterEnabled;
         varying vec3 vCausticWorldPos;
 
         float evalCaustics(vec3 wp, float t) {
@@ -463,24 +471,24 @@ export function enhancePoolCausticsMaterial(
       .replace(
         '#include <dithering_fragment>',
         /* glsl */ `
-        {
-          float waveY = -0.22 + (sin(vCausticWorldPos.x * 1.6 + uTime * 2.3) * 0.032 + cos(vCausticWorldPos.z * 1.3 - uTime * 1.9) * 0.028) * mix(0.4, 1.0, uDaylight);
+        if (uWaterEnabled > 0.001) {
+          float waveY = uWaterLevelY + (sin(vCausticWorldPos.x * 1.6 + uTime * 2.3) * 0.032 + cos(vCausticWorldPos.z * 1.3 - uTime * 1.9) * 0.028) * mix(0.4, 1.0, uDaylight);
           float subMask = smoothstep(waveY + 0.02, waveY - 0.14, vCausticWorldPos.y);
 
           // Daylight underwater turquoise tint + wet-tile rim + crisp luminous waterline along pool walls
           if (uDaylight > 0.01) {
             float wetBand = smoothstep(waveY + 0.16, waveY + 0.02, vCausticWorldPos.y) * (1.0 - subMask);
-            gl_FragColor.rgb *= mix(1.0, 0.80, wetBand * uDaylight);
-            gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.44, 0.88, 0.96), subMask * 0.52 * uDaylight);
+            gl_FragColor.rgb *= mix(1.0, 0.80, wetBand * uDaylight * uWaterEnabled);
+            gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.44, 0.88, 0.96), subMask * 0.52 * uDaylight * uWaterEnabled);
             float meniscus = exp(-pow((vCausticWorldPos.y - waveY) * 22.0, 2.0));
-            gl_FragColor.rgb += vec3(0.55, 0.92, 0.98) * meniscus * 0.42 * uDaylight * clamp(uCausticsStrength * 1.5, 0.25, 1.0);
+            gl_FragColor.rgb += vec3(0.55, 0.92, 0.98) * meniscus * 0.42 * uDaylight * uWaterEnabled * clamp(uCausticsStrength * 1.5, 0.25, 1.0);
           }
 
           if (subMask > 0.001 && uCausticsStrength > 0.001) {
             float c = evalCaustics(vCausticWorldPos, uTime);
             float depthFade = mix(0.68, 1.0, smoothstep(-2.4, -0.45, vCausticWorldPos.y));
             vec3 causticTint = mix(vec3(0.24, 0.78, 0.96), vec3(0.68, 0.96, 1.0), uDaylight);
-            vec3 causticColor = causticTint * c * uCausticsStrength * subMask * depthFade;
+            vec3 causticColor = causticTint * c * uCausticsStrength * subMask * depthFade * uWaterEnabled;
             gl_FragColor.rgb += causticColor;
           }
         }

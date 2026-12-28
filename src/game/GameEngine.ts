@@ -343,7 +343,9 @@ export class GameEngine {
   private prologoLatestCapturedMsg: string | null = null;
   private prologoSinking = false;
   private prologoSinkTimer = 0;
+  private prologoSinkStartX = 0;
   private prologoSinkStartY = 0;
+  private prologoSinkStartZ = 0;
   private prologoCrossed = false;
   private prologoCicadaLastGain = -1;
   private readonly _prologueBulbWorldPos = new THREE.Vector3();
@@ -3441,7 +3443,15 @@ export class GameEngine {
             this.releasePrologueValveHold();
             this.prologoSinking = true;
             this.prologoSinkTimer = 0;
+            this.prologoSinkStartX = this.playerPos.x;
             this.prologoSinkStartY = this.playerPos.y;
+            this.prologoSinkStartZ = this.playerPos.z;
+            const dxPortal = PORTAL_FONDO.x - this.playerPos.x;
+            const dzPortal = PORTAL_FONDO.z - this.playerPos.z;
+            if (Math.hypot(dxPortal, dzPortal) > 0.01) {
+              this.playerYaw = Math.atan2(dxPortal, dzPortal);
+              this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+            }
             this.audio.playProloguePortalCross();
             if (this.reducedMotion) {
               this.prologoSinking = false;
@@ -3808,13 +3818,22 @@ export class GameEngine {
 
     const estado = this.prologoEstado;
 
-    // 1. Fade from black on entry, or sink-into-portal fade to black when crossing
+    // 1. Fade from black on entry, or jump-into-portal arc + fade to black when crossing
     if (this.prologoSinking) {
       this.prologoSinkTimer += dt;
-      const u = THREE.MathUtils.clamp(this.prologoSinkTimer / 0.5, 0, 1);
-      this.playerPos.y = this.prologoSinkStartY - 1.45 * u * u;
+      const u = THREE.MathUtils.clamp(this.prologoSinkTimer / 0.7, 0, 1);
+      const m = Math.min(1, u / 0.55);
+      this.playerPos.x = THREE.MathUtils.lerp(this.prologoSinkStartX, PORTAL_FONDO.x, m);
+      this.playerPos.z = THREE.MathUtils.lerp(this.prologoSinkStartZ, PORTAL_FONDO.z, m);
+      if (u < 0.55) {
+        this.playerPos.y = this.prologoSinkStartY + Math.sin((Math.PI * u) / 0.55) * 0.45;
+      } else {
+        const d = (u - 0.55) / 0.45;
+        this.playerPos.y = this.prologoSinkStartY - 1.45 * d * d;
+      }
       this.playerRig.root.position.copy(this.playerPos);
-      this.cinematicFade = u;
+      this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+      this.cinematicFade = THREE.MathUtils.clamp((u - 0.45) / 0.55, 0, 1);
       if (u >= 1) {
         this.prologoSinking = false;
         this.prologoCrossed = true;

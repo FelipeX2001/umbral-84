@@ -1,17 +1,30 @@
 // Umbral 84: comportamiento de los monstruos en multijugador. Corre SOLO en el servidor, uno por sala.
 // No depende de three.js. Probado aparte con Node sobre el mapa real.
-import { ENEMIGOS, MAPA, RUTA_DEMONIO_CASA, enAgua, terreno } from '../game/assets/forest3d/forestLayout';
+import { ENEMIGOS, MAPA, RUTA_DEMONIO_CASA, enAgua, terreno as terrenoBosque } from '../game/assets/forest3d/forestLayout';
 import type { Vegetacion } from '../game/assets/forest3d/forestLayout';
 import { POSTURAS } from '../game/assets/forest3d/worldCollision';
 import type { Postura, WorldCollision } from '../game/assets/forest3d/worldCollision';
 import { MONSTER_INFO } from '../game/assets/monsters3d/monsterData';
 import type { MonsterModel } from '../game/assets/monsters3d/monsterData';
-import { MODELO_DE, elegirLugarImitador } from '../game/assets/monsters3d/monsterSpawns';
+import { LUGARES_IMITADOR, MODELO_DE } from '../game/assets/monsters3d/monsterSpawns';
 import type { CatModelId } from '../game/characters';
 import { DISTANCIA_ENVIO, VIDA_MAXIMA } from '../shared/monsterShared';
 import type { MonsterEvent, MonsterSnapshot } from '../shared/monsterShared';
 
 export type DificultadMonstruos = 'normal' | 'hard' | 'nightmare';
+
+/** Lo que cambia entre el bosque, el pueblo y el laboratorio. Sin este dato el director usa el bosque. */
+export interface MundoMonstruos {
+  /** y: altura del piso donde empieza, solo si hay varios pisos. nivel: 0 aparece siempre, 1 desde dificil, 2 solo en pesadilla */
+  enemigos: { id: string; tipo: 'stalker' | 'runner' | 'phantom'; ruta: [number, number][]; y?: number; nivel?: 0 | 1 | 2 }[];
+  lugaresImitador: { id: string; x: number; z: number; yaw: number }[];
+  terreno: (x: number, z: number) => number;
+  /** nadie persigue ahi: donde llegan y reaparecen los jugadores */
+  zonaSegura: (x: number, z: number, y: number) => boolean;
+  limites: { x0: number; x1: number; z0: number; z1: number };
+  /** el edificio tiene luz: los monstruos ven el doble de lejos */
+  conLuz?: () => boolean;
+}
 
 /** Lo que el director necesita saber de cada rescatador en cada tick. */
 export interface JugadorVisto {
@@ -68,6 +81,10 @@ export const RUIDO = { correr: 14, caminar: 5.5, agachado: 1.6, acostado: 0.8, m
 
 /** La piscina y la casa de inicio: nadie entra persiguiendo, para que quien reaparece tenga respiro. */
 export function zonaSegura(x: number, z: number): boolean { return Math.abs(x) < 17 && z > -21; }
+const BOSQUE: MundoMonstruos = {
+  enemigos: ENEMIGOS.map((e) => ({ ...e, nivel: EN_NORMAL.has(e.id) ? 0 : EN_DIFICIL.has(e.id) ? 1 : 2 })),
+  lugaresImitador: LUGARES_IMITADOR, terreno: terrenoBosque, zonaSegura, limites: MAPA,
+};
 
 const VISION_COS = Math.cos((72 * Math.PI) / 180);
 const LUZ_ALCANCE = 14, LUZ_COS = Math.cos((15 * Math.PI) / 180);
@@ -124,14 +141,15 @@ export class MonsterDirector {
     semilla: number,
     gatoInicial: CatModelId,
     private readonly puertas: () => PuertaMonstruo[] = () => [],
+    private readonly mundo: MundoMonstruos = BOSQUE,
   ) {
     this.nivel = NIVEL[dificultad];
     this.s = semilla >>> 0 || 1;
     this.ultimoGato = gatoInicial;
     for (const p of vegetacion.plantas) if (p.prop === 'pasto_alto') this.pasto.add(this.celda(p.x, p.z));
-    for (const e of ENEMIGOS) {
-      if (dificultad === 'normal' ? !EN_NORMAL.has(e.id) : dificultad === 'hard' && !EN_DIFICIL.has(e.id)) continue;
-      this.crear(e.id, MODELO_DE[e.tipo], e.ruta.map(([x, z]) => ({ x, z })));
+    for (const e of mundo.enemigos) {
+      if ((e.nivel ?? 0) > (dificultad === 'normal' ? 0 : dificultad === 'hard' ? 1 : 2)) continue;
+      this.crear(e.id, MODELO_DE[e.tipo], e.ruta.map(([x, z]) => ({ x, z })), e.y);
     }
     const im = this.crear('imitador', 'imitador', [{ x: 0, z: -355 }]);
     this.pon(im, 'ido', 'disfraz');
@@ -141,8 +159,9 @@ export class MonsterDirector {
   // ---------- lo que llama el servidor ----------
 
   /** Un ruido puntual: puertas, valvulas, telefonos, alarmas. Los monstruos que lo oyen van a mirar. */
-  ruido(x: number, z: number, radio: number): void {
+  ruido(x: number, z: number, radio: number, y?: number): void {
     for (const e of this.monstruos) {
+      if (y !== undefined && Math.abs(e.y - y) > 3) continue; // otro piso
       if (e.m === 'imitador' || e.m === 'fantasma' || !this.libre(e)) continue;
       if (Math.hypot(e.x - x, e.z - z) > radio * e.t.oido * this.nivel.oido) continue;
       if (this.lejosDeCasa(e, x, z)) continue;
@@ -151,9 +170,9 @@ export class MonsterDirector {
   }
 
   /** Un maullido real. El Imitador lo copia, y puede contestar. */
-  maullido(catId: CatModelId, x: number, z: number, susurro = false): void {
+  maullido(catId: CatModelId, x: number, z: number, susurro = false, y?: number): void {
     this.ultimoGato = catId;
-    this.ruido(x, z, susurro ? 4 : RUIDO.maullido);
+    this.ruido(x, z, susurro ? 4 : RUIDO.maullido, y);
     const im = this.monstruos.find((e) => e.m === 'imitador');
     if (im && im.estado === 'disfraz' && !susurro && Math.hypot(im.x - x, im.z - z) < 45) im.sigMaullido = Math.min(im.sigMaullido, this.t + 1.8 + this.azar() * 1.8);
   }
@@ -166,6 +185,17 @@ export class MonsterDirector {
     e.guion = true;
     e.paso = 1;
     this.eventos.push({ tipo: 'alerta', id: e.id, m: e.m, x: e.x, y: e.y, z: e.z });
+  }
+
+  /** Dano que no viene de estos monstruos: el Guardian, el humo quimico. Los eventos salen en el siguiente tick. */
+  danar(id: string, dano: number, m: MonsterModel | 'guardian', x: number, y: number, z: number): boolean {
+    const v = this.vidas.get(id);
+    if (!v || this.t < v.invulnerable) return false;
+    const d = Math.round(dano * this.nivel.dano);
+    v.vida = Math.max(0, v.vida - d); v.sinDano = 0;
+    this.eventos.push({ tipo: 'golpe', jugadorId: id, m, dano: d, vida: Math.ceil(v.vida), x, y, z });
+    if (v.vida <= 0) { this.eventos.push({ tipo: 'derribado', jugadorId: id, m }); this.reiniciarVida(id); for (const o of this.monstruos) if (o.presa === id) this.soltar(o); } else v.invulnerable = this.t + 1.1;
+    return true;
   }
 
   vidaDe(id: string): number { return Math.ceil(this.vidas.get(id)?.vida ?? VIDA_MAXIMA); }
@@ -233,10 +263,10 @@ export class MonsterDirector {
   }
   private celda(x: number, z: number): number { return Math.round(x / 1.5 + 500) * 4096 + Math.round(z / 1.5 + 500); }
 
-  private crear(id: string, m: MonsterModel, ruta: Punto[]): Monstruo {
+  private crear(id: string, m: MonsterModel, ruta: Punto[], y0?: number): Monstruo {
     const p = ruta[0], c = ruta.reduce((a, q) => ({ x: a.x + q.x / ruta.length, z: a.z + q.z / ruta.length }), { x: 0, z: 0 });
     const e: Monstruo = {
-      id, m, t: TIPOS[m], x: p.x, z: p.z, y: this.w.pisoEn(p.x, p.z, terreno(p.x, p.z) + 0.3), yaw: 0, ruta, paso: 0, centro: c,
+      id, m, t: TIPOS[m], x: p.x, z: p.z, y: this.w.pisoEn(p.x, p.z, (y0 ?? this.mundo.terreno(p.x, p.z)) + 0.3), yaw: 0, ruta, paso: 0, centro: c,
       estado: 'patrulla', reloj: 0, presa: null, visto: { ...p }, perdido: 0, luz: 0, resiste: 0,
       camino: null, sigRuta: 0, trabado: 0, clip: m === 'fantasma' ? 'flotar' : 'reposo', n: 0, vel: 0, golpeo: false, espera: this.azar() * 3,
       sigAullido: 0, puerta: null, girado: 0, lugar: null, sigMaullido: 0, guion: false, edad: 0, calma: 0, acerto: false,
@@ -255,7 +285,7 @@ export class MonsterDirector {
   private libre(e: Monstruo): boolean { return e.estado === 'patrulla' || e.estado === 'buscar' || e.estado === 'investigar'; }
   private lejosDeCasa(e: Monstruo, x: number, z: number): boolean {
     if (e.guion) return !(Math.abs(x) < 7 && z > -5 && z < 14);
-    return Math.hypot(x - e.centro.x, z - e.centro.z) > e.t.correa || zonaSegura(x, z);
+    return Math.hypot(x - e.centro.x, z - e.centro.z) > e.t.correa || this.mundo.zonaSegura(x, z, e.y);
   }
   private jugador(id: string | null): JugadorVisto | undefined { return id === null ? undefined : this.jugadores.find((j) => j.id === id); }
   private valido(j: JugadorVisto): boolean { return this.t >= (this.vidas.get(j.id)?.invulnerable ?? 0); }
@@ -270,11 +300,11 @@ export class MonsterDirector {
     if (j.enfocada) return 20 * e.t.vista;
     if (j.linterna) return 15.5 * e.t.vista;
     if (j.postura !== 'de_pie' && this.pasto.has(this.celda(j.x, j.z))) return 2.5;
-    return (j.postura === 'de_pie' ? 6.8 : j.postura === 'agachado' ? 3.1 : 1.75) * (e.estado === 'caza' ? 2 : 1);
+    return (j.postura === 'de_pie' ? 6.8 : j.postura === 'agachado' ? 3.1 : 1.75) * (e.estado === 'caza' || this.mundo.conLuz?.() ? 2 : 1);
   }
   private ve(e: Monstruo, j: JugadorVisto): boolean {
     if (j.oculto || !this.valido(j) || Math.abs(j.y - e.y) > 1.8) return false;
-    if (!e.guion && zonaSegura(j.x, j.z)) return false;
+    if (!e.guion && this.mundo.zonaSegura(j.x, j.z, j.y)) return false;
     const dx = j.x - e.x, dz = j.z - e.z, d = Math.hypot(dx, dz);
     if (d > this.alcanceVista(e, j)) return false;
     // en caza no hace falta que este de frente
@@ -284,7 +314,7 @@ export class MonsterDirector {
   private oye(e: Monstruo, j: JugadorVisto): boolean {
     if (j.oculto || j.moveMag < 0.15 || !this.valido(j)) return false;
     const base = j.postura === 'acostado' ? RUIDO.acostado : j.postura === 'agachado' ? RUIDO.agachado : j.corriendo ? RUIDO.correr : RUIDO.caminar;
-    const agua = enAgua(j.x, j.z, j.y) ? 2 : 1;
+    const agua = this.mundo === BOSQUE && enAgua(j.x, j.z, j.y) ? 2 : 1;
     return Math.hypot(j.x - e.x, j.z - e.z) < base * agua * e.t.oido * this.nivel.oido && Math.abs(j.y - e.y) < 2.4;
   }
   /** Maximo dos monstruos persiguen a la misma persona. */
@@ -403,7 +433,7 @@ export class MonsterDirector {
     const j = this.jugador(e.presa);
     if (!j || !this.valido(j)) { this.soltar(e); return; }
     if (this.lejosDeCasa(e, j.x, j.z) && Math.hypot(e.x - e.centro.x, e.z - e.centro.z) > e.t.correa * 0.7) { this.volver(e); return; }
-    if (!e.guion && zonaSegura(j.x, j.z)) { this.volver(e); return; }
+    if (!e.guion && this.mundo.zonaSegura(j.x, j.z, j.y)) { this.volver(e); return; }
     const d = Math.hypot(j.x - e.x, j.z - e.z);
     if (j.oculto) {
       if (e.m === 'fantasma') { this.buscar(e); return; } // sin luz que seguir, lo pierde
@@ -520,6 +550,12 @@ export class MonsterDirector {
   }
 
   // ---------- el Imitador ----------
+  /** Nunca a menos de 25 m de un jugador ni en el lugar anterior; entre los 3 mas cercanos al grupo. */
+  private lugarImitador(anterior: string | null): MundoMonstruos['lugaresImitador'][number] | null {
+    const cerca = (l: Punto): number => this.jugadores.reduce((m, j) => Math.min(m, Math.hypot(j.x - l.x, j.z - l.z)), Infinity);
+    const v = this.mundo.lugaresImitador.filter((l) => l.id !== anterior && cerca(l) >= 25).sort((a, b) => cerca(a) - cerca(b)).slice(0, 3);
+    return v.length ? v[Math.min(v.length - 1, Math.floor(this.azar() * v.length))] : null;
+  }
   /** true si ya resolvio este tick */
   private pensarImitador(e: Monstruo, dt: number): boolean {
     let cerca = Infinity, quien: JugadorVisto | null = null;
@@ -527,9 +563,9 @@ export class MonsterDirector {
     switch (e.estado) {
       case 'ido': {
         if (e.reloj < 40) return true;
-        const l = elegirLugarImitador(this.jugadores, e.lugar, () => this.azar());
+        const l = this.lugarImitador(e.lugar);
         if (!l || !this.jugadores.length) { e.reloj = 34; return true; }
-        e.lugar = l.id; e.x = l.x; e.z = l.z; e.y = this.w.pisoEn(l.x, l.z, terreno(l.x, l.z) + 0.3); e.yaw = l.yaw; e.centro = { x: l.x, z: l.z }; e.ruta = [{ x: l.x, z: l.z }];
+        e.lugar = l.id; e.x = l.x; e.z = l.z; e.y = this.w.pisoEn(l.x, l.z, this.mundo.terreno(l.x, l.z) + 0.3); e.yaw = l.yaw; e.centro = { x: l.x, z: l.z }; e.ruta = [{ x: l.x, z: l.z }];
         e.vel = 0; e.luz = 0; e.resiste = 0; e.sigMaullido = this.t + 4 + this.azar() * 8;
         this.pon(e, 'disfraz', 'disfraz');
         return true;
@@ -585,7 +621,7 @@ export class MonsterDirector {
     if (d < 0.05) { e.vel = 0; return d; }
     if (e.m === 'fantasma') { // atraviesa arboles, rocas y paredes
       const p = Math.min(d, vel * dt), nx = e.x + ((x - e.x) / d) * p, nz = e.z + ((z - e.z) / d) * p;
-      if (nx > MAPA.x0 + 3 && nx < MAPA.x1 - 3 && nz > MAPA.z0 + 3 && nz < MAPA.z1 - 3) { e.x = nx; e.z = nz; }
+      if (nx > this.mundo.limites.x0 + 3 && nx < this.mundo.limites.x1 - 3 && nz > this.mundo.limites.z0 + 3 && nz < this.mundo.limites.z1 - 3) { e.x = nx; e.z = nz; }
       const piso = Math.max(-0.2, this.w.pisoEn(e.x, e.z, e.y + 0.3));
       e.y += lim(piso - e.y, -2 * dt, 2 * dt);
       this.girar(e, Math.atan2(x - e.x, z - e.z), dt * 3); e.vel = vel;
@@ -611,7 +647,7 @@ export class MonsterDirector {
     const l = Math.hypot(tx - e.x, tz - e.z) || 1, p = Math.min(l, vel * dt);
     const a = this.w.mover(e.x, e.z, e.y, ((tx - e.x) / l) * p, ((tz - e.z) / l) * p, e.t.radio, e.t.alto);
     const hecho = Math.hypot(a.x - e.x, a.z - e.z);
-    if (!e.guion && e.estado !== 'patrulla' && zonaSegura(a.x, a.z) && !zonaSegura(e.x, e.z)) { e.trabado += dt; e.vel = 0; return d; }
+    if (!e.guion && e.estado !== 'patrulla' && this.mundo.zonaSegura(a.x, a.z, a.y) && !this.mundo.zonaSegura(e.x, e.z, e.y)) { e.trabado += dt; e.vel = 0; return d; }
     this.girar(e, Math.atan2(tx - e.x, tz - e.z), dt * (e.m === 'demonio' ? 5 : 8));
     e.trabado = hecho < p * 0.35 ? e.trabado + dt : Math.max(0, e.trabado - dt * 2);
     e.vel += (hecho / dt - e.vel) * Math.min(1, dt * 10);

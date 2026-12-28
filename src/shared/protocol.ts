@@ -1,12 +1,23 @@
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
 import type { AccionPrologo, EstadoPrologo, EventoPrologo } from '../game/assets/prologue3d/prologo';
+import type { AccionPueblo, EstadoPueblo, EventoPueblo } from '../game/assets/town3d/townMision';
 
-export type { AccionPrologo, EstadoPrologo, EventoPrologo, SignoMapa, Zona };
+export type EventoPuebloCliente = Exclude<EventoPueblo, { tipo: 'ruido' }>;
+export type {
+  AccionPrologo,
+  AccionPueblo,
+  EstadoPrologo,
+  EstadoPueblo,
+  EventoPrologo,
+  EventoPueblo,
+  SignoMapa,
+  Zona,
+};
 import { CameraViewMode, Postura } from '../game/types';
 import type { MonsterEvent, MonsterSnapshot } from './monsterShared';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_ROOM_PLAYERS = 5;
 export const MIN_MATCH_PLAYERS = 2;
 export const ROOM_CODE_LENGTH = 4;
@@ -15,6 +26,7 @@ export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const RECONNECT_GRACE_MS = 60_000;
 export const EMPTY_ROOM_TTL_MS = 120_000;
 export const LOADING_TIMEOUT_MS = 60_000;
+export const ZONE_LOADING_TIMEOUT_MS = 45_000;
 export const MP_INTRO_POOL_DURATION_SEC = 25;
 export const MP_INTRO_WAKE_DURATION_SEC = 8;
 export const MP_INTRO_DURATION_SEC = MP_INTRO_POOL_DURATION_SEC + MP_INTRO_WAKE_DURATION_SEC;
@@ -45,6 +57,7 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
 };
 
 export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'prologo' | 'playing';
+export type ZonaPartida = 'bosque' | 'pueblo' | 'laboratorio';
 export type PlayerRole = 'capturado' | 'rescatador';
 export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
 export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';
@@ -296,6 +309,7 @@ export interface PrologoSkipState {
 export interface RoomSnapshot {
   code: string;
   phase: RoomPhase;
+  zona: ZonaPartida;
   difficulty: DifficultyId;
   maxPlayers: number;
   availableCatsCount: number;
@@ -329,6 +343,7 @@ export type ClientMessage =
       catId?: CatModelId;
       difficulty?: DifficultyId;
       preferredRole?: PlayerRole;
+      zonaInicial?: 'bosque' | 'pueblo';
     }
   | {
       type: 'join_room';
@@ -357,6 +372,8 @@ export type ClientMessage =
   | { type: 'map_stash_action'; payload: MapStashActionPayload }
   | { type: 'map_set_mark'; u: number; v: number }
   | { type: 'prologo_accion'; accion: AccionPrologo }
+  | { type: 'pueblo_accion'; accion: AccionPueblo }
+  | { type: 'zona_lista'; zona: ZonaPartida }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
   | { type: 'voz_estado'; activa: boolean }
@@ -437,6 +454,30 @@ export type ServerMessage =
       chatHistory?: ChatMessage[];
       remainingSec: number;
       serverTime: number;
+    }
+  | {
+      type: 'zona_inicio';
+      zona: ZonaPartida;
+      room: RoomSnapshot;
+      spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+      playersState: Record<string, RemotePlayerSnapshot>;
+      estado: EstadoPueblo;
+      remainingSec: number;
+      serverTime: number;
+    }
+  | {
+      type: 'pueblo_estado';
+      estado: EstadoPueblo;
+      serverTime: number;
+    }
+  | {
+      type: 'pueblo_evento';
+      evento: EventoPuebloCliente;
+      serverTime: number;
+    }
+  | {
+      type: 'pueblo_aviso';
+      texto: string;
     }
   | {
       type: 'world_snapshot';
@@ -577,6 +618,7 @@ const VALID_PIECES = new Set<string>(['plato', 'varilla', 'bobina']);
 const VALID_VALVES = new Set<string>(['valvula_1', 'valvula_2', 'valvula_3']);
 const VALID_CLOCKS = new Set<string>(['reloj_claro', 'reloj_guardabosques', 'reloj_cabana']);
 const VALID_ZONAS = new Set<string>(['sur', 'centro', 'norte']);
+const VALID_ZONAS_PARTIDA = new Set<string>(['bosque', 'pueblo', 'laboratorio']);
 const VALID_SIGNOS_MAPA = new Set<string>(['huella', 'campana', 'corona', 'vela', 'rayo', 'ojo']);
 
 export function isDifficultyId(value: unknown): value is DifficultyId {
@@ -593,6 +635,10 @@ export function isCameraViewMode(value: unknown): value is CameraViewMode {
 
 export function isPlayerRole(value: unknown): value is PlayerRole {
   return typeof value === 'string' && VALID_ROLES.has(value);
+}
+
+export function isZonaPartida(value: unknown): value is ZonaPartida {
+  return typeof value === 'string' && VALID_ZONAS_PARTIDA.has(value);
 }
 
 export function sanitizePlayerName(raw: unknown): string {
@@ -749,6 +795,24 @@ function parsePrologoAccion(raw: unknown): AccionPrologo | null {
   }
 }
 
+function parsePuebloAccion(raw: unknown): AccionPueblo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const a = raw as Record<string, unknown>;
+  switch (a.accion) {
+    case 'tomar_fusible':
+      if (!isSafeIdentifier(a.id, 40)) return null;
+      return { accion: 'tomar_fusible', id: a.id };
+    case 'poner_fusible':
+      return { accion: 'poner_fusible' };
+    case 'bajar_palanca':
+      return { accion: 'bajar_palanca' };
+    case 'tocar_campana':
+      return { accion: 'tocar_campana' };
+    default:
+      return null;
+  }
+}
+
 function parseVoiceSignalData(raw: unknown): VoiceSignalData | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
@@ -829,6 +893,13 @@ export function parseClientMessage(
       const difficulty =
         obj.difficulty !== undefined && isDifficultyId(obj.difficulty) ? obj.difficulty : undefined;
       const preferredRole = isPlayerRole(obj.preferredRole) ? obj.preferredRole : undefined;
+      let zonaInicial: 'bosque' | 'pueblo' | undefined;
+      if (obj.zonaInicial !== undefined) {
+        if (obj.zonaInicial !== 'bosque' && obj.zonaInicial !== 'pueblo') {
+          return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona inicial inválida.' };
+        }
+        zonaInicial = obj.zonaInicial;
+      }
       return {
         ok: true,
         msg: {
@@ -838,6 +909,7 @@ export function parseClientMessage(
           catId,
           difficulty,
           preferredRole,
+          ...(zonaInicial ? { zonaInicial } : {}),
         },
       };
     }
@@ -1033,6 +1105,21 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de prólogo inválida.' };
       }
       return { ok: true, msg: { type: 'prologo_accion', accion } };
+    }
+
+    case 'pueblo_accion': {
+      const accion = parsePuebloAccion(obj.accion);
+      if (!accion) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de pueblo inválida.' };
+      }
+      return { ok: true, msg: { type: 'pueblo_accion', accion } };
+    }
+
+    case 'zona_lista': {
+      if (!isZonaPartida(obj.zona)) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona de partida inválida.' };
+      }
+      return { ok: true, msg: { type: 'zona_lista', zona: obj.zona } };
     }
 
     case 'send_chat': {

@@ -26,11 +26,11 @@ export type MonsterEvent =
   | { tipo: 'maullido'; catId: CatModelId; x: number; y: number; z: number }
   | { tipo: 'revelado'; id: string; x: number; y: number; z: number }
   | { tipo: 'aturdido'; id: string; m: MonsterModel; x: number; y: number; z: number }
-  | { tipo: 'golpe'; jugadorId: string; m: MonsterModel; dano: number; vida: number; x: number; y: number; z: number }
+  | { tipo: 'golpe'; jugadorId: string; m: MonsterModel | 'guardian'; dano: number; vida: number; x: number; y: number; z: number }
   /** el Ahogado apaga la linterna de ese jugador durante unos segundos */
   | { tipo: 'apagar_linterna'; jugadorId: string; segundos: number }
   /** sin vida: vuelve al inicio del nivel */
-  | { tipo: 'derribado'; jugadorId: string; m: MonsterModel }
+  | { tipo: 'derribado'; jugadorId: string; m: MonsterModel | 'guardian' }
   /** el demonio saca a alguien de su escondite */
   | { tipo: 'descubierto'; jugadorId: string }
   | { tipo: 'golpea_puerta'; key: string; x: number; y: number; z: number }

@@ -35,6 +35,45 @@ function consumeRateToken(bucket: RateBucket, now: number): boolean {
   return true;
 }
 
+const SAFE_HOST_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::(\d{1,5}))?$/;
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveSiteUrl(req: express.Request): string {
+  const configured = process.env.SITE_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore invalid SITE_URL and fall back to validated Host header
+    }
+  }
+  const rawHost = String(req.headers.host ?? '').trim();
+  const match = SAFE_HOST_RE.exec(rawHost);
+  if (match && !rawHost.includes('..')) {
+    const portStr = match[1];
+    const validPort = !portStr || (Number(portStr) >= 1 && Number(portStr) <= 65535);
+    if (validPort) {
+      return `https://${rawHost}`;
+    }
+  }
+  return 'https://localhost';
+}
+
+function injectSiteUrl(html: string, req: express.Request): string {
+  return html.replace(/__SITE_URL__/g, escapeHtmlAttr(resolveSiteUrl(req)));
+}
+
 export async function startUmbralServer(): Promise<{
   server: http.Server;
   roomManager: RoomManager;
@@ -186,6 +225,51 @@ export async function startUmbralServer(): Promise<{
       });
     });
 
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    let cachedProdHtml: { mtimeMs: number; content: string } | null = null;
+    const sendProdIndexHtml = (req: express.Request, res: express.Response) => {
+      fs.stat(indexHtmlPath, (statErr, stats) => {
+        if (statErr || !stats.isFile()) {
+          res.status(404).end();
+          return;
+        }
+        const finalize = (rawHtml: string) => {
+          const rendered = injectSiteUrl(rawHtml, req);
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.status(200);
+          if (req.method === 'HEAD') {
+            res.end();
+          } else {
+            res.end(rendered);
+          }
+        };
+        if (cachedProdHtml && cachedProdHtml.mtimeMs === stats.mtimeMs) {
+          finalize(cachedProdHtml.content);
+          return;
+        }
+        fs.readFile(indexHtmlPath, 'utf8', (readErr, rawHtml) => {
+          if (readErr) {
+            res.status(500).end();
+            return;
+          }
+          cachedProdHtml = { mtimeMs: stats.mtimeMs, content: rawHtml };
+          finalize(rawHtml);
+        });
+      });
+    };
+
+    app.use((req, res, next) => {
+      if (
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        (req.path === '/' || req.path === '/index.html')
+      ) {
+        sendProdIndexHtml(req, res);
+        return;
+      }
+      next();
+    });
+
     app.use(
       express.static(distDir, {
         index: false,
@@ -195,17 +279,50 @@ export async function startUmbralServer(): Promise<{
         },
       }),
     );
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/') || req.path === '/ws') {
+        res.status(404).end();
+        return;
+      }
+      sendProdIndexHtml(req, res);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    const devIndexHtmlPath = path.resolve(__dirname, 'index.html');
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (req.path.startsWith('/api/') || req.path === '/ws') {
+        next();
+        return;
+      }
+      try {
+        const template = await fs.promises.readFile(devIndexHtmlPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const rendered = injectSiteUrl(transformed, req);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.status(200);
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(rendered);
+        }
+      } catch (err) {
+        if (err instanceof Error) {
+          vite.ssrFixStacktrace(err);
+        }
+        next(err);
+      }
+    });
   }
 
   const server = http.createServer(app);

@@ -12,6 +12,7 @@ import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TornMapOverlay } from './components/TornMapOverlay';
 import { TouchControls } from './components/TouchControls';
+import LogoNoMaulles from './components/LogoNoMaulles';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
 import { VoiceUiSnapshot } from './game/net/voiceChat';
 import { normalizeRoomCode } from './shared/protocol';
@@ -271,27 +272,20 @@ export default function App() {
       {/* Frameless Preload Screen matching Title typography & water reflection */}
       {loadState.status !== 'ready' && (
         <div className="fixed inset-0 z-40 bg-[#040812] flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-full max-w-md flex flex-col items-center">
+          <div className="w-full max-w-xl flex flex-col items-center">
             <div className="relative select-none flex flex-col items-center">
-              <h1 className="font-display font-bold tracking-tight text-slate-50 title-text-shadow flex flex-col items-center pt-[0.12em]">
-                <span className="text-[clamp(1.1rem,min(4.8vw,4.4vh),2.25rem)] leading-[1.05] tracking-[0.24em] text-slate-200/90">
-                  NO
-                </span>
-                <span className="text-[clamp(2.6rem,min(14vw,12vh),6rem)] leading-[1.1] pt-[0.08em]">
-                  MAÚLLES
+              <h1 className="m-0 flex justify-center">
+                <span className="sr-only">No Maúlles</span>
+                <span aria-hidden="true" className="block">
+                  <LogoNoMaulles className="block w-[clamp(220px,min(60vw,60vh),460px)] h-auto max-w-full title-logo-shadow" />
                 </span>
               </h1>
               <div
                 aria-hidden="true"
-                className="overflow-hidden h-[clamp(3.2rem,min(15vw,13vh),6.4rem)] -mt-1 pointer-events-none select-none"
+                className="overflow-hidden h-[clamp(64px,min(22vw,20vh),150px)] -mt-2 pointer-events-none select-none flex justify-center"
               >
-                <span className="flex flex-col items-center font-display font-bold tracking-tight pt-[0.12em] title-water-reflection">
-                  <span className="text-[clamp(1.1rem,min(4.8vw,4.4vh),2.25rem)] leading-[1.05] tracking-[0.24em]">
-                    NO
-                  </span>
-                  <span className="text-[clamp(2.6rem,min(14vw,12vh),6rem)] leading-[1.1] pt-[0.08em]">
-                    MAÚLLES
-                  </span>
+                <span className="block title-water-reflection">
+                  <LogoNoMaulles className="block w-[clamp(220px,min(60vw,60vh),460px)] h-auto max-w-full" />
                 </span>
               </div>
             </div>

@@ -58,6 +58,13 @@
     0 6px 36px rgba(2, 6, 16, 0.78);
 }
 
+/* Soft static legibility shadow for the vector logo (no glow, no blink, no animation) */
+.title-logo-shadow {
+  filter:
+    drop-shadow(0 3px 12px rgba(2, 6, 16, 0.85))
+    drop-shadow(0 6px 24px rgba(2, 6, 16, 0.55));
+}
+
 /* Inverted dark-red title reflection rippling slowly as if touching the water */
 @keyframes title-water-ripple {
   0% {
@@ -139,33 +146,31 @@ html[data-title-flicker="true"] .title-heading {
   }
 }
 
-/* Keep cover title + all menu options fitting cleanly without scroll on short landscape phones */
+/* Keep cover logo + all menu options fitting cleanly without scroll on short landscape phones */
 @media (max-height: 520px) and (orientation: landscape) {
   .title-cover-inner {
-    padding-top: 0.5rem;
-    padding-bottom: 0.5rem;
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
   }
-  .title-cover-no {
-    font-size: clamp(0.95rem, 3.8vh, 1.35rem) !important;
-    line-height: 1.05 !important;
-  }
-  .title-cover-main {
-    font-size: clamp(2.1rem, 11.5vh, 3.1rem) !important;
-    line-height: 1.1 !important;
+  .title-cover-logo {
+    width: clamp(132px, 39vh, 210px) !important;
+    height: auto !important;
   }
   .title-cover-subtitle {
-    margin-top: 0.15rem !important;
-    font-size: 0.65rem !important;
+    margin-top: 0.1rem !important;
+    font-size: 0.62rem !important;
+    line-height: 1.15 !important;
   }
   .title-cover-tagline {
-    margin-top: 0.15rem !important;
-    font-size: 0.78rem !important;
+    margin-top: 0.1rem !important;
+    font-size: 0.76rem !important;
+    line-height: 1.15 !important;
   }
   .title-cover-nav {
-    margin-top: 0.4rem !important;
-    gap: 0.0625rem !important;
+    margin-top: 0.35rem !important;
+    gap: 0 !important;
   }
   .title-cover-item-label {
-    font-size: 1.2rem !important;
+    font-size: 1.18rem !important;
   }
 }

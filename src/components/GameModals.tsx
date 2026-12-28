@@ -16,6 +16,7 @@ import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
 import { CameraViewMode, GameHudState, GameSettings, QualityLevel, VoiceMode } from '../game/types';
 import { RoomPlayerInfo } from '../shared/protocol';
+import LogoNoMaulles from './LogoNoMaulles';
 
 interface GameModalsProps {
   hud: GameHudState;
@@ -550,19 +551,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
         </button>
 
         {/* Frameless left-aligned desktop/landscape / lower-half portrait title & menu */}
-        <div className="title-cover-inner relative z-10 w-full px-6 pb-5 pt-4 sm:px-10 md:py-0 md:pl-14 lg:pl-20 md:max-w-xl landscape:py-3 landscape:pl-8 landscape:max-w-[52vw]">
-          {/* Clean white title lockup (red inverted reflection removed so the pool reflection owns the scene) */}
+        <div className="title-cover-inner relative z-10 w-full px-6 pb-5 pt-4 sm:px-10 md:py-0 md:pl-14 lg:pl-20 md:max-w-2xl landscape:py-3 landscape:pl-8 landscape:max-w-[52vw]">
+          {/* Official vector logo lockup (static, subtle legibility shadow, no flicker/glow) */}
           <div
             className={`transition-all duration-500 ease-out motion-reduce:transition-none ${
               titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
             }`}
           >
-            <h1 className="title-heading title-cover-heading font-display font-bold tracking-tight text-slate-50 title-text-shadow select-none flex flex-col items-start pt-[0.12em]">
-              <span className="title-cover-no text-[clamp(1.1rem,min(4.8vw,4.4vh),2.75rem)] leading-[1.05] tracking-[0.22em] text-slate-200/92">
-                NO
-              </span>
-              <span className="title-cover-main text-[clamp(2.35rem,min(14vw,13vh),7.4rem)] leading-[1.1] pt-[0.06em]">
-                MAÚLLES
+            <h1 className="m-0 select-none">
+              <span className="sr-only">No Maúlles</span>
+              <span aria-hidden="true" className="block">
+                <LogoNoMaulles className="title-cover-logo block w-[clamp(240px,min(38vw,62vh),560px)] h-auto max-w-full title-logo-shadow" />
               </span>
             </h1>
 

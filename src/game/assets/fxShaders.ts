@@ -287,33 +287,33 @@ export function enhancePoolWaterMaterial(waterMat: THREE.MeshStandardMaterial): 
         {
           vec3 viewVec = normalize(cameraPosition - vWaterWorldPos);
           if (uTitleMode > 0.5) {
-            // Cover mirror mode: near-still midnight blue-black water, zero lamp/gray washes,
-            // single narrow moonlight reflection far from the left menu.
-            vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime * 0.22, 0.24);
+            // Cover mirror mode: ignore PBR direct specular from moonLight/coldBackRim/flashlight
+            // so zero burned white spots or bloom bleed can appear on the water.
+            vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime * 0.2, 0.22);
             if (!gl_FrontFacing) rN = -rN;
 
             float ndotv = clamp(abs(dot(rN, viewVec)), 0.0, 1.0);
-            float fresnel = pow(1.0 - ndotv, 3.6);
+            float fresnel = pow(1.0 - ndotv, 4.0);
 
-            // Narrow soft moonlight shimmer anchored on the upper-right far water (x ~ 2.45)
-            float moonMaskX = exp(-pow((vWaterWorldPos.x - 2.45) / 0.52, 2.0));
-            float moonMaskZ = smoothstep(-7.9, -5.0, vWaterWorldPos.z) * (1.0 - smoothstep(-0.5, 4.5, vWaterWorldPos.z));
-            vec3 moonDir = normalize(vec3(18.0, 13.0, -10.0));
-            vec3 moonH = normalize(moonDir + viewVec);
-            float moonSpec = pow(max(dot(rN, moonH), 0.0), 84.0);
-            float moonRipple = 0.55 + 0.45 * sin(vWaterWorldPos.z * 7.2 - uTime * 0.65 + rN.x * 16.0);
-            vec3 moonStreak = vec3(0.46, 0.64, 0.88) * (moonMaskX * moonMaskZ * moonRipple * (0.20 + moonSpec * 0.42));
+            // One narrow, dim, soft moonlight streak far from the menu & clear of the cat
+            float moonMaskX = exp(-pow((vWaterWorldPos.x - 2.75) / 0.40, 2.0));
+            float moonMaskZ = smoothstep(-7.9, -4.6, vWaterWorldPos.z) * (1.0 - smoothstep(-0.2, 4.6, vWaterWorldPos.z));
+            float moonRipple = 0.58 + 0.42 * sin(vWaterWorldPos.z * 7.8 - uTime * 0.55 + rN.x * 14.0);
+            vec3 moonStreak = vec3(0.32, 0.48, 0.72) * (moonMaskX * moonMaskZ * moonRipple * 0.34);
 
-            // Very subtle rim contour at the dark pool wall
-            float edgeX = smoothstep(4.65, 4.98, abs(vWaterWorldPos.x));
-            float edgeZ = smoothstep(7.65, 7.98, abs(vWaterWorldPos.z));
-            float edgeRim = max(edgeX, edgeZ) * 0.06;
+            // Subtle dim spot beside the reflection suggesting the cat's lowered flashlight (no glare)
+            float flashDist2 = dot(vWaterWorldPos.xz - vec2(0.88, -5.85), vWaterWorldPos.xz - vec2(0.88, -5.85));
+            vec3 flashSpot = vec3(0.14, 0.22, 0.34) * (exp(-flashDist2 / 0.55) * 0.36);
 
-            // Keep base dark blue-black mirror (zero gray wash, zero bloom)
-            vec3 mirrorBase = vec3(0.004, 0.011, 0.028);
-            vec3 reflTint = vec3(0.025, 0.055, 0.115) * fresnel;
-            gl_FragColor.rgb = min(gl_FragColor.rgb * 0.24 + mirrorBase + reflTint + moonStreak + vec3(0.09, 0.16, 0.28) * edgeRim, vec3(0.58));
-            gl_FragColor.a = clamp(gl_FragColor.a + fresnel * 0.12 + moonMaskX * moonMaskZ * 0.08, 0.0, 0.72);
+            // Very faint pool rim contour
+            float edgeX = smoothstep(4.7, 4.98, abs(vWaterWorldPos.x));
+            float edgeZ = smoothstep(7.7, 7.98, abs(vWaterWorldPos.z));
+            float edgeRim = max(edgeX, edgeZ) * 0.045;
+
+            vec3 mirrorBase = vec3(0.003, 0.009, 0.024);
+            vec3 reflTint = vec3(0.018, 0.042, 0.088) * fresnel;
+            gl_FragColor.rgb = clamp(mirrorBase + reflTint + moonStreak + flashSpot + vec3(0.07, 0.14, 0.26) * edgeRim, vec3(0.0), vec3(0.30));
+            gl_FragColor.a = clamp(gl_FragColor.a + fresnel * 0.10 + moonMaskX * moonMaskZ * 0.08 + exp(-flashDist2 / 0.55) * 0.05, 0.0, 0.54);
           } else {
             float rippleAmp = mix(0.75, 1.65, clamp(uChurn * 0.68, 0.0, 1.0)) * mix(1.0, 1.48, uDaylight);
             vec3 rN = evalWaterRippleNormal(vWaterWorldPos.xz, uTime, rippleAmp);

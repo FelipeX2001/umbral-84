@@ -981,32 +981,36 @@ export class Level1PoolScene {
       this.houseTitleMatPairs.length = 0;
       this.houseTitleTvMats.length = 0;
       const titleCloneCache = new Map<THREE.Material, THREE.Material>();
+      const coolHouseTint = new THREE.Color(0.58, 0.72, 1.0);
       const getTitleClone = (mat: THREE.Material): THREE.Material => {
         const hit = titleCloneCache.get(mat);
         if (hit) return hit;
         const mName = (mat.name || '').toLowerCase();
-        if (
-          mat instanceof THREE.MeshStandardMaterial &&
-          (mName === 'luz_sala' ||
-            mName === 'luz_cocina' ||
-            mName === 'luz_cuartos' ||
-            mName === 'luz_tele' ||
-            mName === 'vidrio')
-        ) {
+        if (mat instanceof THREE.MeshStandardMaterial) {
           const cloned = mat.clone();
           if (mName === 'luz_tele') {
+            cloned.color.setHex(0x1e4068);
             cloned.emissive.copy(this._colorTitleTvBlue);
             cloned.emissiveIntensity = 0.72;
             cloned.toneMapped = true;
             this.houseTitleTvMats.push(cloned);
-          } else {
+          } else if (
+            mName === 'luz_sala' ||
+            mName === 'luz_cocina' ||
+            mName === 'luz_cuartos' ||
+            mName === 'vidrio'
+          ) {
             cloned.emissive.setHex(0x000000);
             cloned.emissiveIntensity = 0;
-            if (mName === 'vidrio') {
-              cloned.color.setHex(0x07101f);
-            } else {
-              cloned.color.setHex(0x0a0d14);
-            }
+            cloned.color.setHex(mName === 'vidrio' ? 0x040812 : 0x060910);
+            cloned.roughness = 0.85;
+          } else {
+            // Darken ALL facade/roof/trim materials to 0.32x with cool night-blue tint
+            cloned.color.multiplyScalar(0.32).multiply(coolHouseTint);
+            cloned.emissive.setHex(0x000000);
+            cloned.emissiveIntensity = 0;
+            cloned.roughness = Math.max(0.72, cloned.roughness);
+            cloned.metalness = Math.min(0.12, cloned.metalness);
           }
           titleCloneCache.set(mat, cloned);
           return cloned;
@@ -1019,18 +1023,8 @@ export class Level1PoolScene {
         if (!(child instanceof THREE.Mesh)) return;
         const mats = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
         let isGlass = false;
-        let hasTitleOverride = false;
         for (const mat of mats) {
           const matName = (mat.name || '').toLowerCase();
-          if (
-            matName === 'luz_sala' ||
-            matName === 'luz_cocina' ||
-            matName === 'luz_cuartos' ||
-            matName === 'luz_tele' ||
-            matName === 'vidrio'
-          ) {
-            hasTitleOverride = true;
-          }
           if (mat instanceof THREE.MeshStandardMaterial && !seenHouseMats.has(mat)) {
             seenHouseMats.add(mat);
             if (matName === 'luz_sala' || matName === 'luz_cocina' || matName === 'luz_cuartos') {
@@ -1045,7 +1039,8 @@ export class Level1PoolScene {
             isGlass = true;
           }
         }
-        if (hasTitleOverride) {
+        // Clone ALL mesh materials in title cover so original intro/prologue materials remain untouched
+        if (child.material) {
           const titleMat = Array.isArray(child.material)
             ? child.material.map(getTitleClone)
             : getTitleClone(child.material);
@@ -1254,6 +1249,16 @@ export class Level1PoolScene {
     }
   }
 
+  /** Returns whether the title-cover-only visual mode is currently active. */
+  public isTitleCoverMode(): boolean {
+    return this.titleCoverMode;
+  }
+
+  /** Returns the current pool water darkness value (0..1). */
+  public getWaterDarkness(): number {
+    return this.waterDarkness;
+  }
+
   /**
    * Configures Level1PoolScene exclusively for the nocturnal title cover without altering
    * how the daytime intro, character selector, or gameplay look.
@@ -1266,9 +1271,9 @@ export class Level1PoolScene {
     if (active) {
       this.setPoolFloorVisible(false);
       this.tileWallMat.color.copy(this._colorTitleWallDark);
-      this.waterMat.color.setHex(0x030916);
-      this.waterMat.roughness = 0.08;
-      this.waterMat.metalness = 0.32;
+      this.waterMat.color.setHex(0x020712);
+      this.waterMat.roughness = 0.48;
+      this.waterMat.metalness = 0.04;
       this.waterMat.emissive.setHex(0x000000);
       this.waterMat.emissiveIntensity = 0;
     } else {

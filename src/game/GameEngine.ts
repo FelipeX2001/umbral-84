@@ -775,6 +775,7 @@ export class GameEngine {
         this.container.clientWidth || window.innerWidth,
         this.container.clientHeight || window.innerHeight,
         this.reducedMotion,
+        false,
       );
       await compileFn(this.scene, this.camera);
       if (this.disposed) return;
@@ -909,6 +910,10 @@ export class GameEngine {
       const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
       const savedActorsVis = this.gameplayActorsGroup.visible;
       const savedSelectVis = this.characterSelectGroup.visible;
+      const savedTitleVis = this.titleScene.group.visible;
+      const savedTitleCover = this.level1Scene.isTitleCoverMode();
+      const savedWaterDarkness = this.level1Scene.getWaterDarkness();
+      const savedWaterOpacity = this.level1Scene.waterMat.opacity;
       const savedIntroActorsVis = this.level1Scene.introActorsGroup.visible;
       const savedDemonVis = this.level1Scene.demonRoot.visible;
       const savedDaylight = this.level1Scene.isDaylight();
@@ -924,6 +929,7 @@ export class GameEngine {
       const savedMoonTarget = this.moonLight.target.position.clone();
       const savedCamPos = this.camera.position.clone();
       const savedCamQuat = this.camera.quaternion.clone();
+      const savedCamFov = this.camera.fov;
 
       this.isWarmingShaders = true;
       try {
@@ -932,18 +938,44 @@ export class GameEngine {
         if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
         this.gameplayActorsGroup.visible = false;
         this.characterSelectGroup.visible = false;
+        this.titleScene.group.visible = false;
         this.level1Scene.setDaylight(true);
         this.level1Scene.setCastVisible(true);
         this.level1Scene.setDemonVisible(true);
         this.camera.position.set(8, 3.2, 8);
         this.camera.lookAt(0, 0.5, -6);
         await compileFn(this.scene, this.camera);
+
+        // Also compile title cover mode with the real demon reflection visible so the first flicker never hitches
+        if (!this.disposed) {
+          this.level1Scene.setDaylight(false);
+          this.level1Scene.setWaterDarkness(0.92);
+          this.level1Scene.setTitleCoverMode(true);
+          this.level1Scene.setAllLamps(0, 0);
+          this.level1Scene.setUnderwaterLight(0);
+          this.level1Scene.setEmergencyLight(0, 0);
+          this.level1Scene.setWaterOpacity(0.38);
+          this.level1Scene.setCastVisible(false);
+          this.level1Scene.setDemonVisible(false);
+          this.titleScene.group.visible = true;
+          this.titleScene.forceWarmDemonVisible(true, this.level1Scene);
+          const snap = this.titleScene.getCameraSnapshot();
+          this.camera.fov = snap.fov;
+          this.camera.clearViewOffset();
+          this.camera.updateProjectionMatrix();
+          this.camera.position.copy(snap.position);
+          this.camera.lookAt(snap.lookAt);
+          await compileFn(this.scene, this.camera);
+        }
+
         if (!this.disposed) {
           this.introAssetsShadersWarmed = true;
         }
       } catch {
         // Non-fatal fallback
       } finally {
+        this.titleScene.forceWarmDemonVisible(false);
+        this.titleScene.group.visible = savedTitleVis;
         this.level1Scene.group.visible = savedL1Vis;
         this.level2Scene.group.visible = savedL2Vis;
         if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
@@ -952,6 +984,15 @@ export class GameEngine {
         this.level1Scene.setDaylight(savedDaylight);
         this.level1Scene.introActorsGroup.visible = savedIntroActorsVis;
         this.level1Scene.demonRoot.visible = savedDemonVis;
+        // Restore title cover ONLY if the player is still on the title screen and not transitioning out
+        if (savedTitleCover && this.screen === 'title' && !this.titleToSelectActive) {
+          this.level1Scene.setWaterDarkness(savedWaterDarkness);
+          this.level1Scene.setTitleCoverMode(true);
+          this.level1Scene.setAllLamps(0, 0);
+          this.level1Scene.setUnderwaterLight(0);
+          this.level1Scene.setEmergencyLight(0, 0);
+          this.level1Scene.setWaterOpacity(savedWaterOpacity);
+        }
         this.sceneBgColor.copy(savedBg);
         this.sceneFog.color.copy(savedFogColor);
         this.sceneFog.density = savedFogDensity;
@@ -962,6 +1003,8 @@ export class GameEngine {
         this.moonLight.intensity = savedMoonInt;
         this.moonLight.position.copy(savedMoonPos);
         this.moonLight.target.position.copy(savedMoonTarget);
+        this.camera.fov = savedCamFov;
+        this.camera.updateProjectionMatrix();
         this.camera.position.copy(savedCamPos);
         this.camera.quaternion.copy(savedCamQuat);
         this.isWarmingShaders = false;
@@ -5424,8 +5467,8 @@ export class GameEngine {
         this.titleScene.group.visible = false;
       }
 
-      // Smoothly restore pool water opacity from cover (0.56) to selector (0.82)
-      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.56, 0.82, p));
+      // Smoothly restore pool water opacity from cover (0.38) to selector (0.82)
+      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.38, 0.82, p));
 
       // Quadratic Bezier glide from diving-board vantage -> mid-pool arc -> south pool deck
       this.glideEndPos.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
@@ -5635,6 +5678,7 @@ export class GameEngine {
         w,
         h,
         this.reducedMotion,
+        !this.isWarmingShaders && !this.titleToSelectActive,
       );
       if (typeof document !== 'undefined') {
         const flk = this.titleScene.isLightsFlickering();

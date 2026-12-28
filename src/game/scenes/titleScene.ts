@@ -116,6 +116,8 @@ export class TitleScene {
   private readonly coldBackRim: THREE.SpotLight;
   private readonly coldBackRimTarget = new THREE.Object3D();
   private readonly reflectionFill: THREE.PointLight;
+  private readonly demonRimLight: THREE.PointLight;
+  private warmDemonOverride = false;
 
   // Animation & flicker loop state
   private elapsed = 0;
@@ -210,10 +212,16 @@ export class TitleScene {
     this.catBeamCone = new THREE.Mesh(coneGeo, coneMat);
     this.group.add(this.catBeamCone);
 
-    // 6. Subtle cold midnight-blue penumbra fill just in front of the submerged reflection so horns & silhouette read
-    this.reflectionFill = new THREE.PointLight(0x2d649e, 3.1, 7.6, 1.75);
-    this.reflectionFill.position.set(0.95, -2.0, -4.65);
+    // 6. Cold midnight-blue fill in front of the submerged reflection so horns & silhouette read clearly
+    this.reflectionFill = new THREE.PointLight(0x3a72b0, 4.0, 9.5, 1.5);
+    this.reflectionFill.position.set(0.85, -2.25, -4.55);
     this.group.add(this.reflectionFill);
+
+    // 7. Non-shadow cool-blue rim light behind/above the demon's shoulders & horns (zero water glare in uTitleMode)
+    this.demonRimLight = new THREE.PointLight(0x5fa8f0, 0, 8.5, 1.45);
+    this.demonRimLight.position.set(1.05, -2.85, -7.82);
+    this.demonRimLight.castShadow = false;
+    this.group.add(this.demonRimLight);
 
     // 7. Four soft low mist planes over far water & between trees/house (never covering the cat)
     this.buildMistPlanes();
@@ -281,18 +289,19 @@ export class TitleScene {
         if (mName === 'ojo') {
           clonedMat.color.setHex(0xff3b3b);
           clonedMat.emissive.setHex(0xff1e1e);
-          clonedMat.emissiveIntensity = 3.2;
+          clonedMat.emissiveIntensity = 1.95;
           clonedMat.toneMapped = true;
           this.demonEyeMats.push(clonedMat);
         } else if (mName === 'savia') {
           clonedMat.color.setHex(0xc81d35);
           clonedMat.emissive.setHex(0xdc143c);
-          clonedMat.emissiveIntensity = 2.4;
+          clonedMat.emissiveIntensity = 1.55;
           clonedMat.toneMapped = true;
           this.demonHeartMats.push(clonedMat);
         } else {
-          // Keep skull/horns subtly readable in cool moonlight penumbra, body dark
-          const keep = mName === 'craneo' || mName === 'hueso' ? 0.58 : 0.28;
+          // Keep skull/bone/horns at 95% and body bark/claws/fur at 60% so the submerged silhouette clearly reads
+          const keep =
+            mName === 'craneo' || mName === 'hueso' || mName.includes('cuerno') ? 0.95 : 0.6;
           clonedMat.color.multiplyScalar(keep);
           clonedMat.roughness = Math.max(0.55, clonedMat.roughness);
           clonedMat.emissive.setHex(0x000000);
@@ -397,14 +406,41 @@ export class TitleScene {
     level1.reset();
     level1.setCastVisible(false);
     level1.setDemonVisible(false);
+    level1.setWaterDarkness(0.92);
     level1.setTitleCoverMode(true);
     level1.setAllLamps(0, 0);
     level1.setUnderwaterLight(0);
     level1.setEmergencyLight(0, 0);
-    level1.setWaterDarkness(0.92);
-    level1.setWaterOpacity(0.56);
+    level1.setWaterOpacity(0.38);
     this.tryAttachDemonFromLevel1(level1);
     this.reset(reducedMotion);
+  }
+
+  /**
+   * Forces the inverted demon reflection visible during background shader precompilation
+   * without mutating the runtime flicker loop timers.
+   */
+  public forceWarmDemonVisible(active: boolean, level1?: Level1PoolScene): void {
+    this.warmDemonOverride = active;
+    if (active && level1 && !this.demonReady) {
+      this.tryAttachDemonFromLevel1(level1);
+    }
+    if (active) {
+      this.demonReflectionHolder.visible = this.demonReady;
+      this.catReflectionHolder.visible = false;
+      const eyeGlow = this.demonReady ? 1.95 : 0;
+      const heartGlow = this.demonReady ? 1.55 : 0;
+      for (let i = 0; i < this.demonEyeMats.length; i++) {
+        this.demonEyeMats[i].emissiveIntensity = eyeGlow;
+      }
+      for (let i = 0; i < this.demonHeartMats.length; i++) {
+        this.demonHeartMats[i].emissiveIntensity = heartGlow;
+      }
+      this.reflectionFill.intensity = 8.0;
+      this.demonRimLight.intensity = this.demonReady ? 7.5 : 0;
+    } else {
+      this.applyReflectionVisibility();
+    }
   }
 
   public leave(level1: Level1PoolScene, camera: THREE.PerspectiveCamera): void {
@@ -442,6 +478,11 @@ export class TitleScene {
   }
 
   private applyReflectionVisibility(): void {
+    if (this.warmDemonOverride) {
+      this.demonReflectionHolder.visible = this.demonReady;
+      this.catReflectionHolder.visible = false;
+      return;
+    }
     const showDemon = this.showingDemon && this.demonReady;
     this.demonReflectionHolder.visible = showDemon;
     this.catReflectionHolder.visible = !showDemon;
@@ -470,8 +511,20 @@ export class TitleScene {
     viewportWidth: number,
     viewportHeight: number,
     reducedMotion: boolean,
+    allowCoverAutoRestore = true,
   ): void {
     this.elapsed += dt;
+
+    // Backup guard: if title cover mode was accidentally turned off while actively showing the title
+    // (never during shader warm-up or the transition to character_select), restore it immediately.
+    if (allowCoverAutoRestore && !level1.isTitleCoverMode()) {
+      level1.setWaterDarkness(0.92);
+      level1.setTitleCoverMode(true);
+      level1.setAllLamps(0, 0);
+      level1.setUnderwaterLight(0);
+      level1.setEmergencyLight(0, 0);
+      level1.setWaterOpacity(0.38);
+    }
 
     // Reuse intro-loaded demonio GLB as soon as it becomes ready (zero double load)
     if (!this.demonReady) {
@@ -481,7 +534,7 @@ export class TitleScene {
     // 1. Slow glassy mirror water & very faint drifting air mist
     level1.updateWater(this.elapsed, reducedMotion ? 0.08 : 0.14);
     level1.updateSpores(dt, this.elapsed, 0.2);
-    level1.setWaterOpacity(0.56);
+    level1.setWaterOpacity(0.38);
 
     // 2. Reflection swap & flicker sequence
     let lampFactor = 1.0;
@@ -567,18 +620,19 @@ export class TitleScene {
         Math.sin(this.elapsed * 23.1) * 0.06;
     level1.setTitleHouseTvGlow(Math.max(0.24, tvNoise * (0.45 + 0.55 * lampFactor)));
 
-    // Cold moonlight rim on cat + subtle midnight-blue penumbra fill on the submerged reflection
+    // Cold moonlight rim on cat + fill & cool-blue rim light on the submerged demon silhouette
     this.coldBackRim.intensity = 22 * (0.28 + 0.72 * lampFactor);
-    this.reflectionFill.intensity = (demonActive ? 3.2 : 2.3) * lampFactor;
+    this.reflectionFill.intensity = (demonActive ? 8.0 : 4.0) * lampFactor;
+    this.demonRimLight.intensity = demonActive ? 7.5 * lampFactor : 0;
 
-    // Demon reflection animation ('reposo') & slow crimson heartbeat glow
+    // Demon reflection animation ('reposo') & controlled crimson heartbeat glow (avoids bloom blob)
     if (this.demonMixer && !reducedMotion) {
       this.demonMixer.update(Math.max(0, Math.min(0.08, dt)));
     }
     const heartPulse = reducedMotion
-      ? 1.85
-      : 1.55 + Math.pow(Math.max(0, Math.sin(this.elapsed * 2.1)), 3) * 1.45;
-    const eyeGlow = demonActive ? 3.3 * lampFactor : 0;
+      ? 1.45
+      : 1.22 + Math.pow(Math.max(0, Math.sin(this.elapsed * 2.1)), 3) * 0.8;
+    const eyeGlow = demonActive ? 1.95 * lampFactor : 0;
     const heartGlow = demonActive ? heartPulse * lampFactor : 0;
     for (let i = 0; i < this.demonEyeMats.length; i++) {
       this.demonEyeMats[i].emissiveIntensity = eyeGlow;

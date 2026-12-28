@@ -8,7 +8,7 @@ import zlib from 'zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ConnectionSink, RoomManager } from './src/server/roomManager';
 import {
-  MAX_CLIENT_PAYLOAD_BYTES,
+  MAX_VOICE_SIGNAL_BYTES,
   parseClientMessage,
   PROTOCOL_VERSION,
   ServerMessage,
@@ -212,7 +212,7 @@ export async function startUmbralServer(): Promise<{
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    maxPayload: MAX_CLIENT_PAYLOAD_BYTES * 2,
+    maxPayload: MAX_VOICE_SIGNAL_BYTES,
   });
 
   const aliveMap = new WeakMap<WebSocket, boolean>();

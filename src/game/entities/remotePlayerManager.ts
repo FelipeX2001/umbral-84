@@ -70,6 +70,8 @@ interface RemotePlayerActor {
   holdingMap: boolean;
   holdingMapNode: THREE.Object3D | null;
   holdingWalkieNode: THREE.Object3D | null;
+  accentHex: string;
+  speaking: boolean;
 }
 
 interface PooledFlashlight {
@@ -79,6 +81,65 @@ interface PooledFlashlight {
   beamMat: THREE.ShaderMaterial;
 }
 
+function drawNameplateCanvas(
+  canvas: HTMLCanvasElement,
+  name: string,
+  accentHex: string,
+  speaking: boolean,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const label = name.slice(0, 16);
+  ctx.font = '600 24px system-ui, -apple-system, sans-serif';
+  const maxTextW = speaking ? 182 : 210;
+  const textW = Math.min(maxTextW, Math.ceil(ctx.measureText(label).width));
+  const extraW = speaking ? 28 : 0;
+  const pillW = textW + 34 + extraW;
+  const pillH = 38;
+  const x0 = (canvas.width - pillW) * 0.5;
+  const y0 = (canvas.height - pillH) * 0.5;
+
+  ctx.fillStyle = 'rgba(5, 10, 20, 0.76)';
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, pillW, pillH, 10);
+  ctx.fill();
+
+  ctx.strokeStyle = speaking ? 'rgba(52, 211, 153, 0.85)' : 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = speaking ? 2 : 1.5;
+  ctx.stroke();
+
+  // Accent dot
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.arc(x0 + 14, y0 + pillH * 0.5, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Player name
+  ctx.fillStyle = '#f1f5f9';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(label, x0 + 24, y0 + pillH * 0.5 + 1, maxTextW);
+
+  // Small emerald speaking wave icon next to name while talking
+  if (speaking) {
+    const ix = x0 + pillW - 22;
+    const iy = y0 + pillH * 0.5;
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ix - 5, iy - 3);
+    ctx.lineTo(ix - 5, iy + 3);
+    ctx.moveTo(ix, iy - 7);
+    ctx.lineTo(ix, iy + 7);
+    ctx.moveTo(ix + 5, iy - 4);
+    ctx.lineTo(ix + 5, iy + 4);
+    ctx.stroke();
+  }
+}
+
 function createNameplateSprite(name: string, accentHex: string): {
   sprite: THREE.Sprite;
   texture: THREE.CanvasTexture;
@@ -86,40 +147,7 @@ function createNameplateSprite(name: string, accentHex: string): {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Subtle dark rounded pill behind crisp text for night readability
-    const label = name.slice(0, 16);
-    ctx.font = '600 24px system-ui, -apple-system, sans-serif';
-    const textW = Math.min(210, Math.ceil(ctx.measureText(label).width));
-    const pillW = textW + 34;
-    const pillH = 38;
-    const x0 = (canvas.width - pillW) * 0.5;
-    const y0 = (canvas.height - pillH) * 0.5;
-
-    ctx.fillStyle = 'rgba(5, 10, 20, 0.72)';
-    ctx.beginPath();
-    ctx.roundRect(x0, y0, pillW, pillH, 10);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // Accent dot
-    ctx.fillStyle = accentHex;
-    ctx.beginPath();
-    ctx.arc(x0 + 14, y0 + pillH * 0.5, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Player name
-    ctx.fillStyle = '#f1f5f9';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillText(label, x0 + 24, y0 + pillH * 0.5 + 1, 195);
-  }
+  drawNameplateCanvas(canvas, name, accentHex, false);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -304,11 +332,43 @@ export class RemotePlayerManager {
       holdingMap: Boolean(snap.holdingMap),
       holdingMapNode: null,
       holdingWalkieNode: null,
+      accentHex: getCatProfile(snap.catId).accentHex,
+      speaking: false,
     };
 
     setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
     (actor.nameplate.material as THREE.SpriteMaterial).opacity = snap.connected ? 0.94 : 0.55;
     return actor;
+  }
+
+  public getHeadWorldPosition(id: string): { x: number; y: number; z: number } | null {
+    const actor = this.actors.get(id);
+    if (!actor || !actor.connected) return null;
+    const headOffset =
+      actor.postura === 'acostado'
+        ? 0.36
+        : actor.postura === 'agachado'
+          ? 0.72
+          : Math.max(0.85, actor.rig.height - 0.12);
+    return {
+      x: actor.pos.x,
+      y: actor.pos.y + headOffset,
+      z: actor.pos.z,
+    };
+  }
+
+  public setSpeakingIds(ids: readonly string[]): void {
+    const speakingSet = new Set(ids);
+    for (const actor of this.actors.values()) {
+      const next = speakingSet.has(actor.id);
+      if (actor.speaking === next) continue;
+      actor.speaking = next;
+      const canvas = actor.nameplateTex.image as HTMLCanvasElement | undefined;
+      if (canvas && typeof canvas.getContext === 'function') {
+        drawNameplateCanvas(canvas, actor.name, actor.accentHex, next);
+        actor.nameplateTex.needsUpdate = true;
+      }
+    }
   }
 
   public syncCarriedPieces(

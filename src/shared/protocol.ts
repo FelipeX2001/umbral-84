@@ -22,6 +22,10 @@ export const MAX_TOTAL_ROOMS = 100;
 export const CREATE_ROOM_COOLDOWN_MS = 5_000;
 export const SNAPSHOT_HZ = 15;
 export const MAX_CLIENT_PAYLOAD_BYTES = 4096;
+export const MAX_VOICE_SIGNAL_BYTES = 16384;
+export const MAX_VOICE_ICE_CANDIDATES = 32;
+export const MAX_VOICE_SDP_LENGTH = 12000;
+export const MAX_VOICE_CANDIDATE_LENGTH = 1024;
 export const MAX_CHAT_LENGTH = 80;
 export const MAP_MARK_COOLDOWN_MS = 5_000;
 
@@ -230,6 +234,7 @@ export interface RoomPlayerInfo {
   connected: boolean;
   disconnectedAt: number | null;
   role?: PlayerRole;
+  vozActiva?: boolean;
 }
 
 export interface DoorSyncState {
@@ -304,6 +309,18 @@ export interface RoomSnapshot {
 
 export type PlayerSoundKind = 'meow' | 'flashlight';
 
+export interface VoiceIceCandidatePayload {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+export type VoiceSignalData =
+  | { kind: 'offer'; sdp: string }
+  | { kind: 'answer'; sdp: string }
+  | { kind: 'ice'; candidates: VoiceIceCandidatePayload[] };
+
 export type ClientMessage =
   | {
       type: 'create_room';
@@ -342,6 +359,8 @@ export type ClientMessage =
   | { type: 'prologo_accion'; accion: AccionPrologo }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
+  | { type: 'voz_estado'; activa: boolean }
+  | { type: 'voz_senal'; para: string; datos: VoiceSignalData }
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
@@ -517,6 +536,15 @@ export type ServerMessage =
       z: number;
       mood?: 'calm' | 'warn';
       on?: boolean;
+    }
+  | {
+      type: 'voz_senal';
+      de: string;
+      datos: VoiceSignalData;
+    }
+  | {
+      type: 'voz_canales';
+      radio: string[];
     }
   | {
       type: 'role_changed';
@@ -721,10 +749,55 @@ function parsePrologoAccion(raw: unknown): AccionPrologo | null {
   }
 }
 
+function parseVoiceSignalData(raw: unknown): VoiceSignalData | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+  if (d.kind === 'offer' || d.kind === 'answer') {
+    if (typeof d.sdp !== 'string' || d.sdp.length === 0 || d.sdp.length > MAX_VOICE_SDP_LENGTH) {
+      return null;
+    }
+    return { kind: d.kind, sdp: d.sdp };
+  }
+  if (d.kind === 'ice') {
+    if (!Array.isArray(d.candidates) || d.candidates.length === 0 || d.candidates.length > MAX_VOICE_ICE_CANDIDATES) {
+      return null;
+    }
+    const candidates: VoiceIceCandidatePayload[] = [];
+    for (const item of d.candidates) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      const c = item as Record<string, unknown>;
+      if (typeof c.candidate !== 'string' || c.candidate.length > MAX_VOICE_CANDIDATE_LENGTH) {
+        return null;
+      }
+      const parsed: VoiceIceCandidatePayload = { candidate: c.candidate };
+      if (c.sdpMid !== undefined) {
+        if (c.sdpMid !== null && (typeof c.sdpMid !== 'string' || c.sdpMid.length > 64)) return null;
+        parsed.sdpMid = c.sdpMid;
+      }
+      if (c.sdpMLineIndex !== undefined) {
+        if (c.sdpMLineIndex !== null && !isFiniteNum(c.sdpMLineIndex, 0, 16)) return null;
+        parsed.sdpMLineIndex = c.sdpMLineIndex === null ? null : Math.floor(c.sdpMLineIndex);
+      }
+      if (c.usernameFragment !== undefined) {
+        if (
+          c.usernameFragment !== null &&
+          (typeof c.usernameFragment !== 'string' || c.usernameFragment.length > 128)
+        ) {
+          return null;
+        }
+        parsed.usernameFragment = c.usernameFragment;
+      }
+      candidates.push(parsed);
+    }
+    return { kind: 'ice', candidates };
+  }
+  return null;
+}
+
 export function parseClientMessage(
   raw: string,
 ): { ok: true; msg: ClientMessage } | { ok: false; code: ServerErrorCode; message: string } {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_CLIENT_PAYLOAD_BYTES) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_VOICE_SIGNAL_BYTES) {
     return { ok: false, code: 'INVALID_MESSAGE', message: 'Mensaje inválido o demasiado grande.' };
   }
 
@@ -741,6 +814,11 @@ export function parseClientMessage(
 
   const obj = data as Record<string, unknown>;
   const type = obj.type;
+
+  // Keep the strict 4096-byte cap for every message except voz_senal (16384 bytes)
+  if (type !== 'voz_senal' && raw.length > MAX_CLIENT_PAYLOAD_BYTES) {
+    return { ok: false, code: 'INVALID_MESSAGE', message: 'Mensaje inválido o demasiado grande.' };
+  }
 
   switch (type) {
     case 'create_room': {
@@ -975,6 +1053,24 @@ export function parseClientMessage(
         ok: true,
         msg: { type: 'player_sound', kind: obj.kind, mood, on },
       };
+    }
+
+    case 'voz_estado': {
+      if (typeof obj.activa !== 'boolean') {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Estado de voz inválido.' };
+      }
+      return { ok: true, msg: { type: 'voz_estado', activa: obj.activa } };
+    }
+
+    case 'voz_senal': {
+      if (!isSafeIdentifier(obj.para) || obj.para.length > 48) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Destinatario de voz inválido.' };
+      }
+      const datos = parseVoiceSignalData(obj.datos);
+      if (!datos) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Señal de voz inválida.' };
+      }
+      return { ok: true, msg: { type: 'voz_senal', para: obj.para, datos } };
     }
 
     case 'ping':

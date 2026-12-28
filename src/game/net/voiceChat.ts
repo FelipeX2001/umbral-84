@@ -1,0 +1,1075 @@
+import { RetroSynthAudio } from '../audio/synthAudio';
+import {
+  MAX_VOICE_ICE_CANDIDATES,
+  PlayerRole,
+  RoomPhase,
+  RoomSnapshot,
+  VoiceIceCandidatePayload,
+  VoiceSignalData,
+} from '../../shared/protocol';
+import { VoiceMode } from '../types';
+
+/** Single place to configure ICE servers (ready to append TURN entries later). */
+export const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+const MAX_VOICE_PEERS = 4;
+const ICE_BATCH_MS = 200;
+const MAX_ICE_RESTARTS = 2;
+const WALL_CHECK_INTERVAL_MS = 250; // 4 Hz
+const GAIN_RAMP_SEC = 0.08; // 80 ms smooth fade
+const SPEAKING_RMS_THRESHOLD = 0.026;
+const SPEAKING_HOLD_MS = 280;
+const RADIO_CLICK_END_HOLD_MS = 380;
+const SPATIAL_REF_DIST = 3.0;
+const SPATIAL_MAX_DIST = 18.0;
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface VoiceFrameContext {
+  room: RoomSnapshot | null;
+  myId: string | null;
+  myRole: PlayerRole | null;
+  radioIds: readonly string[];
+  voiceMode: VoiceMode;
+  pttHeld: boolean;
+  windowFocused: boolean;
+  docHidden: boolean;
+  isWakeIntro: boolean;
+  isPrologoWaiting: boolean;
+  controlRoomFallback: boolean;
+  controlRoomStation: string | null;
+  listenerPos: Vec3Like | null;
+  getRemoteHeadPos: (peerId: string) => Vec3Like | null;
+  isWallBetween: (a: Vec3Like, b: Vec3Like) => boolean;
+}
+
+export interface VoiceUiSnapshot {
+  micActive: boolean;
+  transmitting: boolean;
+  canTransmit: boolean;
+  speakingLocal: boolean;
+  speakingIds: string[];
+  mutedIds: string[];
+  failedNames: string[];
+  error: string | null;
+  notice: string | null;
+}
+
+type VoiceRouteMode = 'silent' | 'clean' | 'spatial' | 'radio';
+
+interface PeerEntry {
+  peerId: string;
+  name: string;
+  pc: RTCPeerConnection;
+  transceiver: RTCRtpTransceiver;
+  audioEl: HTMLAudioElement;
+  remoteStream: MediaStream | null;
+  sourceNode: MediaStreamAudioSourceNode | null;
+  analyser: AnalyserNode | null;
+  cleanGain: GainNode | null;
+  spatialGain: GainNode | null;
+  spatialFilter: BiquadFilterNode | null;
+  panner: PannerNode | null;
+  radioGain: GainNode | null;
+  radioHp: BiquadFilterNode | null;
+  radioLp: BiquadFilterNode | null;
+  radioShaper: WaveShaperNode | null;
+  connectedAudio: boolean;
+  iceQueue: VoiceIceCandidatePayload[];
+  iceTimer: number | null;
+  pendingRemoteIce: VoiceIceCandidatePayload[];
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  iceRestarts: number;
+  disconnectRetryTimer: number | null;
+  failed: boolean;
+  routeMode: VoiceRouteMode;
+  wallOccluded: boolean;
+  lastSpeakingMs: number;
+  speaking: boolean;
+  radioWasSpeaking: boolean;
+  radioSilenceSinceMs: number;
+  rmsBuf: Uint8Array<ArrayBuffer> | null;
+}
+
+function makeRadioDistortionCurve(amount = 14): Float32Array<ArrayBuffer> {
+  const samples = 256;
+  const buf = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buf);
+  const k = amount;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
+  }
+  return curve;
+}
+
+function computeRmsFromTimeDomain(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
+  analyser.getByteTimeDomainData(buf);
+  let sumSq = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const centered = (buf[i] - 128) / 128;
+    sumSq += centered * centered;
+  }
+  return Math.sqrt(sumSq / buf.length);
+}
+
+export class VoiceChatManager {
+  private readonly audio: RetroSynthAudio;
+  private readonly sendSignal: (toId: string, datos: VoiceSignalData) => void;
+  private readonly sendMicState: (activa: boolean) => void;
+  private readonly onUiChange?: (snapshot: VoiceUiSnapshot) => void;
+
+  private readonly peers = new Map<string, PeerEntry>();
+  private readonly mutedIds = new Set<string>();
+  private readonly radioCurve = makeRadioDistortionCurve(14);
+
+  private localStream: MediaStream | null = null;
+  private localTrack: MediaStreamTrack | null = null;
+  private localSource: MediaStreamAudioSourceNode | null = null;
+  private localAnalyser: AnalyserNode | null = null;
+  private localRmsBuf: Uint8Array<ArrayBuffer> | null = null;
+  private lastLocalSpeakingMs = 0;
+  private speakingLocal = false;
+
+  private micActive = false;
+  private requestingMic = false;
+  private transmitting = false;
+  private canTransmit = false;
+  private voiceError: string | null = null;
+  private voiceNotice: string | null = null;
+
+  private currentRoomCode: string | null = null;
+  private currentMyId: string | null = null;
+  private lastWallCheckMs = 0;
+  private lastSnapshotKey = '';
+  private lastDucking = false;
+  private disposed = false;
+
+  private hiddenAudioContainer: HTMLDivElement | null = null;
+
+  constructor(options: {
+    audio: RetroSynthAudio;
+    sendSignal: (toId: string, datos: VoiceSignalData) => void;
+    sendMicState: (activa: boolean) => void;
+    onUiChange?: (snapshot: VoiceUiSnapshot) => void;
+  }) {
+    this.audio = options.audio;
+    this.sendSignal = options.sendSignal;
+    this.sendMicState = options.sendMicState;
+    this.onUiChange = options.onUiChange;
+  }
+
+  public isWebRtcSupported(): boolean {
+    return typeof window !== 'undefined' && typeof RTCPeerConnection !== 'undefined';
+  }
+
+  public isMicActive(): boolean {
+    return this.micActive;
+  }
+
+  public getUiSnapshot(): VoiceUiSnapshot {
+    const speakingIds: string[] = [];
+    const failedNames: string[] = [];
+    for (const entry of this.peers.values()) {
+      if (entry.speaking) speakingIds.push(entry.peerId);
+      if (entry.failed) failedNames.push(entry.name);
+    }
+    speakingIds.sort();
+    failedNames.sort();
+    const mutedIds = Array.from(this.mutedIds).sort();
+    return {
+      micActive: this.micActive,
+      transmitting: this.transmitting,
+      canTransmit: this.canTransmit,
+      speakingLocal: this.speakingLocal,
+      speakingIds,
+      mutedIds,
+      failedNames,
+      error: this.voiceError,
+      notice: this.voiceNotice,
+    };
+  }
+
+  private emitIfChanged(force = false): void {
+    const snap = this.getUiSnapshot();
+    const key = JSON.stringify(snap);
+    if (!force && key === this.lastSnapshotKey) return;
+    this.lastSnapshotKey = key;
+    this.onUiChange?.(snap);
+  }
+
+  private ensureAudioContainer(): HTMLDivElement | null {
+    if (typeof document === 'undefined') return null;
+    if (this.hiddenAudioContainer) return this.hiddenAudioContainer;
+    const div = document.createElement('div');
+    div.style.display = 'none';
+    div.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(div);
+    this.hiddenAudioContainer = div;
+    return div;
+  }
+
+  /** Requests microphone permission strictly on user button click. */
+  public async enableMic(): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.micActive && this.localTrack) return true;
+    if (this.requestingMic) return false;
+
+    this.voiceError = null;
+    this.voiceNotice = null;
+    this.audio.unlock();
+
+    if (!this.isWebRtcSupported()) {
+      this.voiceError = 'Tu navegador no soporta voz en tiempo real. Puedes seguir jugando.';
+      this.emitIfChanged(true);
+      return false;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      this.voiceError =
+        'Este navegador no permite acceso al micrófono. Aún puedes oír a los demás.';
+      this.emitIfChanged(true);
+      return false;
+    }
+
+    this.requestingMic = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+
+      if (this.disposed) {
+        for (const t of stream.getTracks()) t.stop();
+        return false;
+      }
+
+      const track = stream.getAudioTracks()[0] ?? null;
+      if (!track) {
+        for (const t of stream.getTracks()) t.stop();
+        this.voiceError = 'No se encontró un micrófono activo. Aún puedes oír a los demás.';
+        this.emitIfChanged(true);
+        return false;
+      }
+
+      // Mic track always starts muted until PTT / open-mic gating enables it
+      track.enabled = false;
+      track.onended = () => {
+        if (this.localTrack === track) {
+          this.disableMic('Se desconectó el micrófono.');
+        }
+      };
+
+      this.localStream = stream;
+      this.localTrack = track;
+      this.micActive = true;
+      this.setupLocalAnalyser(stream);
+      this.sendMicState(true);
+
+      // Attach local track to all active peer connections without dropping anyone
+      await this.attachLocalTrackToAllPeers(track);
+      this.emitIfChanged(true);
+      return true;
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        this.voiceError =
+          'Permiso de micrófono denegado. Puedes seguir jugando y oír a los demás.';
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        this.voiceError =
+          'No se detectó ningún micrófono. Puedes seguir jugando y oír a los demás.';
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        this.voiceError =
+          'El micrófono está ocupado por otra aplicación. Aún puedes oír a los demás.';
+      } else {
+        this.voiceError =
+          'No se pudo activar el micrófono. El juego sigue normal y puedes oír a los demás.';
+      }
+      this.emitIfChanged(true);
+      return false;
+    } finally {
+      this.requestingMic = false;
+    }
+  }
+
+  public disableMic(notice?: string): void {
+    this.micActive = false;
+    this.transmitting = false;
+    this.speakingLocal = false;
+    this.voiceError = null;
+    this.voiceNotice = notice ?? null;
+
+    if (this.localTrack) {
+      this.localTrack.onended = null;
+      this.localTrack.enabled = false;
+      this.localTrack = null;
+    }
+    if (this.localStream) {
+      for (const t of this.localStream.getTracks()) {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      this.localStream = null;
+    }
+    if (this.localSource) {
+      try {
+        this.localSource.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.localSource = null;
+    }
+    this.localAnalyser = null;
+    this.localRmsBuf = null;
+
+    for (const entry of this.peers.values()) {
+      try {
+        void entry.transceiver.sender.replaceTrack(null);
+        if (entry.transceiver.direction === 'sendrecv') {
+          entry.transceiver.direction = 'recvonly';
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (this.currentRoomCode) {
+      this.sendMicState(false);
+    }
+    this.updateDucking(false);
+    this.emitIfChanged(true);
+  }
+
+  private setupLocalAnalyser(stream: MediaStream): void {
+    const ctx = this.audio.getAudioContext();
+    if (!ctx) return;
+    try {
+      if (this.localSource) this.localSource.disconnect();
+      this.localSource = ctx.createMediaStreamSource(stream);
+      this.localAnalyser = ctx.createAnalyser();
+      this.localAnalyser.fftSize = 256;
+      this.localSource.connect(this.localAnalyser);
+      this.localRmsBuf = new Uint8Array(new ArrayBuffer(this.localAnalyser.fftSize));
+    } catch {
+      this.localSource = null;
+      this.localAnalyser = null;
+      this.localRmsBuf = null;
+    }
+  }
+
+  private async attachLocalTrackToAllPeers(track: MediaStreamTrack): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (const entry of this.peers.values()) {
+      tasks.push(this.attachLocalTrackToPeer(entry, track));
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  private async attachLocalTrackToPeer(entry: PeerEntry, track: MediaStreamTrack): Promise<void> {
+    if (entry.pc.signalingState === 'closed') return;
+    try {
+      const wasSendCapable =
+        entry.transceiver.direction === 'sendrecv' || entry.transceiver.direction === 'sendonly';
+      await entry.transceiver.sender.replaceTrack(track);
+      if (!wasSendCapable) {
+        entry.transceiver.direction = 'sendrecv';
+        await this.createAndSendOffer(entry);
+      }
+    } catch {
+      // Peer renegotiation may retry on next connection recovery
+    }
+  }
+
+  public toggleMutePeer(peerId: string): void {
+    if (this.mutedIds.has(peerId)) {
+      this.mutedIds.delete(peerId);
+    } else {
+      this.mutedIds.add(peerId);
+    }
+    const entry = this.peers.get(peerId);
+    if (entry && this.mutedIds.has(peerId)) {
+      this.applyPeerRouteGains(entry, 'silent');
+      entry.speaking = false;
+    }
+    this.emitIfChanged(true);
+  }
+
+  public isPeerMuted(peerId: string): boolean {
+    return this.mutedIds.has(peerId);
+  }
+
+  public clearError(): void {
+    if (this.voiceError || this.voiceNotice) {
+      this.voiceError = null;
+      this.voiceNotice = null;
+      this.emitIfChanged(true);
+    }
+  }
+
+  /** Synchronizes WebRTC peer connections with the current room roster. Keeps peers alive across lobby returns. */
+  public syncRoom(room: RoomSnapshot | null, myId: string | null): void {
+    if (this.disposed) return;
+
+    // Left room completely -> tear down everything and stop mic
+    if (!room || !myId) {
+      if (this.currentRoomCode !== null || this.peers.size > 0 || this.micActive) {
+        this.teardownRoom();
+      }
+      return;
+    }
+
+    // Switched to a different room -> tear down old peers & keep mic cleanly only if user left room
+    if (this.currentRoomCode !== null && this.currentRoomCode !== room.code) {
+      this.teardownRoom();
+    }
+
+    this.currentRoomCode = room.code;
+    this.currentMyId = myId;
+
+    if (!this.isWebRtcSupported()) return;
+
+    const activePeers = room.players
+      .filter((p) => p.id !== myId && p.connected)
+      .slice(0, MAX_VOICE_PEERS);
+    const activeSet = new Set(activePeers.map((p) => p.id));
+
+    // Close removed / disconnected peers
+    for (const [peerId] of this.peers.entries()) {
+      if (!activeSet.has(peerId)) {
+        this.closePeer(peerId);
+      }
+    }
+
+    // Create connections for new connected peers
+    for (const player of activePeers) {
+      const existing = this.peers.get(player.id);
+      if (existing) {
+        existing.name = player.name;
+        continue;
+      }
+      if (this.peers.size >= MAX_VOICE_PEERS) break;
+      const entry = this.createPeer(player.id, player.name, myId);
+      if (myId < player.id) {
+        void this.createAndSendOffer(entry);
+      }
+    }
+
+    // Re-sync audio graph if AudioContext unlocked after peers arrived
+    for (const entry of this.peers.values()) {
+      if (entry.remoteStream && !entry.connectedAudio) {
+        this.connectPeerAudioGraph(entry);
+      }
+    }
+
+    this.emitIfChanged();
+  }
+
+  private createPeer(peerId: string, name: string, myId: string): PeerEntry {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+
+    const transceiver =
+      this.localTrack !== null
+        ? pc.addTransceiver(this.localTrack, {
+            direction: 'sendrecv',
+            streams: this.localStream ? [this.localStream] : undefined,
+          })
+        : pc.addTransceiver('audio', { direction: 'recvonly' });
+
+    const audioEl = document.createElement('audio');
+    audioEl.autoplay = true;
+    audioEl.muted = true; // Chrome requirement: muted <audio> drives Web Audio MediaStreamSource
+    audioEl.setAttribute('playsinline', '');
+    audioEl.dataset.peerId = peerId;
+    this.ensureAudioContainer()?.appendChild(audioEl);
+
+    const entry: PeerEntry = {
+      peerId,
+      name,
+      pc,
+      transceiver,
+      audioEl,
+      remoteStream: null,
+      sourceNode: null,
+      analyser: null,
+      cleanGain: null,
+      spatialGain: null,
+      spatialFilter: null,
+      panner: null,
+      radioGain: null,
+      radioHp: null,
+      radioLp: null,
+      radioShaper: null,
+      connectedAudio: false,
+      iceQueue: [],
+      iceTimer: null,
+      pendingRemoteIce: [],
+      makingOffer: false,
+      ignoreOffer: false,
+      iceRestarts: 0,
+      disconnectRetryTimer: null,
+      failed: false,
+      routeMode: 'silent',
+      wallOccluded: false,
+      lastSpeakingMs: 0,
+      speaking: false,
+      radioWasSpeaking: false,
+      radioSilenceSinceMs: 0,
+      rmsBuf: null,
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate) return;
+      this.enqueueOutgoingIce(entry, ev.candidate);
+    };
+
+    pc.ontrack = (ev) => {
+      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      entry.remoteStream = stream;
+      try {
+        entry.audioEl.srcObject = stream;
+        entry.audioEl.muted = true;
+        void entry.audioEl.play().catch(() => {});
+      } catch {
+        // Ignore autoplay edge cases
+      }
+      this.connectPeerAudioGraph(entry);
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      const state = pc.iceConnectionState;
+      if (state === 'connected' || state === 'completed') {
+        entry.iceRestarts = 0;
+        if (entry.failed) {
+          entry.failed = false;
+          this.emitIfChanged(true);
+        }
+        if (entry.disconnectRetryTimer !== null) {
+          window.clearTimeout(entry.disconnectRetryTimer);
+          entry.disconnectRetryTimer = null;
+        }
+        return;
+      }
+
+      if (state === 'failed') {
+        this.scheduleIceRestart(entry, myId);
+        return;
+      }
+
+      if (state === 'disconnected' && entry.disconnectRetryTimer === null) {
+        entry.disconnectRetryTimer = window.setTimeout(() => {
+          entry.disconnectRetryTimer = null;
+          if (pc.iceConnectionState === 'disconnected') {
+            this.scheduleIceRestart(entry, myId);
+          }
+        }, 2500);
+      }
+    };
+
+    this.peers.set(peerId, entry);
+    return entry;
+  }
+
+  private scheduleIceRestart(entry: PeerEntry, myId: string): void {
+    if (this.disposed || entry.pc.signalingState === 'closed') return;
+    if (entry.iceRestarts >= MAX_ICE_RESTARTS) {
+      if (!entry.failed) {
+        entry.failed = true;
+        this.emitIfChanged(true);
+      }
+      return;
+    }
+    entry.iceRestarts += 1;
+    try {
+      entry.pc.restartIce();
+    } catch {
+      // Ignore if unsupported
+    }
+    if (myId < entry.peerId) {
+      void this.createAndSendOffer(entry, true);
+    }
+  }
+
+  private enqueueOutgoingIce(entry: PeerEntry, candidate: RTCIceCandidate): void {
+    if (entry.iceQueue.length >= MAX_VOICE_ICE_CANDIDATES) {
+      this.flushOutgoingIce(entry);
+    }
+    entry.iceQueue.push({
+      candidate: candidate.candidate,
+      sdpMid: candidate.sdpMid ?? null,
+      sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+      usernameFragment: candidate.usernameFragment ?? null,
+    });
+    if (entry.iceTimer === null) {
+      entry.iceTimer = window.setTimeout(() => {
+        entry.iceTimer = null;
+        this.flushOutgoingIce(entry);
+      }, ICE_BATCH_MS);
+    }
+  }
+
+  private flushOutgoingIce(entry: PeerEntry): void {
+    if (entry.iceQueue.length === 0) return;
+    const batch = entry.iceQueue.splice(0, MAX_VOICE_ICE_CANDIDATES);
+    this.sendSignal(entry.peerId, { kind: 'ice', candidates: batch });
+    if (entry.iceQueue.length > 0 && entry.iceTimer === null) {
+      entry.iceTimer = window.setTimeout(() => {
+        entry.iceTimer = null;
+        this.flushOutgoingIce(entry);
+      }, ICE_BATCH_MS);
+    }
+  }
+
+  private async createAndSendOffer(entry: PeerEntry, iceRestart = false): Promise<void> {
+    if (this.disposed || entry.pc.signalingState === 'closed') return;
+    try {
+      entry.makingOffer = true;
+      const offer = await entry.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      if (this.disposed || entry.pc.signalingState !== 'stable') return;
+      await entry.pc.setLocalDescription(offer);
+      const sdp = entry.pc.localDescription?.sdp;
+      if (sdp) {
+        this.sendSignal(entry.peerId, { kind: 'offer', sdp });
+      }
+    } catch {
+      // Handled via ICE failure retry if connection stalls
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  public async handleSignal(de: string, datos: VoiceSignalData): Promise<void> {
+    if (this.disposed || !this.currentMyId || de === this.currentMyId) return;
+    const entry = this.peers.get(de);
+    if (!entry || entry.pc.signalingState === 'closed') return;
+
+    const pc = entry.pc;
+    const polite = this.currentMyId > de;
+
+    try {
+      if (datos.kind === 'offer') {
+        const offerCollision = entry.makingOffer || pc.signalingState !== 'stable';
+        entry.ignoreOffer = !polite && offerCollision;
+        if (entry.ignoreOffer) return;
+
+        await pc.setRemoteDescription({ type: 'offer', sdp: datos.sdp });
+        await this.flushPendingRemoteIce(entry);
+
+        // Ensure our transceiver matches our mic state when answering
+        if (this.localTrack) {
+          await entry.transceiver.sender.replaceTrack(this.localTrack);
+          entry.transceiver.direction = 'sendrecv';
+        }
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        const sdp = pc.localDescription?.sdp;
+        if (sdp) {
+          this.sendSignal(entry.peerId, { kind: 'answer', sdp });
+        }
+        return;
+      }
+
+      if (datos.kind === 'answer') {
+        if (pc.signalingState !== 'have-local-offer') return;
+        await pc.setRemoteDescription({ type: 'answer', sdp: datos.sdp });
+        await this.flushPendingRemoteIce(entry);
+        return;
+      }
+
+      if (datos.kind === 'ice') {
+        if (!pc.remoteDescription) {
+          entry.pendingRemoteIce.push(...datos.candidates);
+          if (entry.pendingRemoteIce.length > 64) {
+            entry.pendingRemoteIce.splice(0, entry.pendingRemoteIce.length - 64);
+          }
+          return;
+        }
+        for (const c of datos.candidates) {
+          if (!c.candidate) continue;
+          try {
+            await pc.addIceCandidate({
+              candidate: c.candidate,
+              sdpMid: c.sdpMid ?? undefined,
+              sdpMLineIndex: c.sdpMLineIndex ?? undefined,
+              usernameFragment: c.usernameFragment ?? undefined,
+            });
+          } catch {
+            // Ignore stale candidates
+          }
+        }
+      }
+    } catch {
+      // Never propagate signaling errors to gameplay
+    }
+  }
+
+  private async flushPendingRemoteIce(entry: PeerEntry): Promise<void> {
+    if (entry.pendingRemoteIce.length === 0) return;
+    const queued = entry.pendingRemoteIce.splice(0, entry.pendingRemoteIce.length);
+    for (const c of queued) {
+      if (!c.candidate) continue;
+      try {
+        await entry.pc.addIceCandidate({
+          candidate: c.candidate,
+          sdpMid: c.sdpMid ?? undefined,
+          sdpMLineIndex: c.sdpMLineIndex ?? undefined,
+          usernameFragment: c.usernameFragment ?? undefined,
+        });
+      } catch {
+        // Ignore stale candidates
+      }
+    }
+  }
+
+  private connectPeerAudioGraph(entry: PeerEntry): void {
+    const ctx = this.audio.getAudioContext();
+    const voiceBus = this.audio.getVoiceGain();
+    if (!ctx || !voiceBus || !entry.remoteStream || entry.connectedAudio) return;
+
+    try {
+      const source = ctx.createMediaStreamSource(entry.remoteStream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+
+      // 1. Clean bus (lobby & loading)
+      const cleanGain = ctx.createGain();
+      cleanGain.gain.value = 0;
+
+      // 2. 3D spatial bus (full up to 3 m, silent at 18 m, lowpass when occluded by wall)
+      const spatialGain = ctx.createGain();
+      spatialGain.gain.value = 0;
+      const spatialFilter = ctx.createBiquadFilter();
+      spatialFilter.type = 'lowpass';
+      spatialFilter.frequency.value = 20000;
+      spatialFilter.Q.value = 0.7;
+      const panner = ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'linear';
+      panner.refDistance = SPATIAL_REF_DIST;
+      panner.maxDistance = SPATIAL_MAX_DIST;
+      panner.rolloffFactor = 1.0;
+
+      // 3. Old radio bus (350–3000 Hz bandpass + light WaveShaper distortion)
+      const radioGain = ctx.createGain();
+      radioGain.gain.value = 0;
+      const radioHp = ctx.createBiquadFilter();
+      radioHp.type = 'highpass';
+      radioHp.frequency.value = 350;
+      radioHp.Q.value = 0.8;
+      const radioLp = ctx.createBiquadFilter();
+      radioLp.type = 'lowpass';
+      radioLp.frequency.value = 3000;
+      radioLp.Q.value = 1.2;
+      const radioShaper = ctx.createWaveShaper();
+      radioShaper.curve = this.radioCurve;
+      radioShaper.oversample = '2x';
+
+      source.connect(analyser);
+
+      source.connect(cleanGain);
+      cleanGain.connect(voiceBus);
+
+      source.connect(spatialFilter);
+      spatialFilter.connect(panner);
+      panner.connect(spatialGain);
+      spatialGain.connect(voiceBus);
+
+      source.connect(radioHp);
+      radioHp.connect(radioLp);
+      radioLp.connect(radioShaper);
+      radioShaper.connect(radioGain);
+      radioGain.connect(voiceBus);
+
+      entry.sourceNode = source;
+      entry.analyser = analyser;
+      entry.cleanGain = cleanGain;
+      entry.spatialGain = spatialGain;
+      entry.spatialFilter = spatialFilter;
+      entry.panner = panner;
+      entry.radioGain = radioGain;
+      entry.radioHp = radioHp;
+      entry.radioLp = radioLp;
+      entry.radioShaper = radioShaper;
+      entry.rmsBuf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      entry.connectedAudio = true;
+    } catch {
+      // AudioContext might still be suspended; retry on next frame once unlocked
+    }
+  }
+
+  private applyPeerRouteGains(entry: PeerEntry, mode: VoiceRouteMode): void {
+    const ctx = this.audio.getAudioContext();
+    if (!ctx || !entry.cleanGain || !entry.spatialGain || !entry.radioGain) {
+      entry.routeMode = mode;
+      return;
+    }
+    if (entry.routeMode === mode) return;
+    entry.routeMode = mode;
+    const now = ctx.currentTime;
+    const targetClean = mode === 'clean' ? 1.0 : 0.0;
+    const targetSpatial = mode === 'spatial' ? 1.0 : 0.0;
+    const targetRadio = mode === 'radio' ? 0.92 : 0.0;
+
+    entry.cleanGain.gain.cancelScheduledValues(now);
+    entry.spatialGain.gain.cancelScheduledValues(now);
+    entry.radioGain.gain.cancelScheduledValues(now);
+
+    entry.cleanGain.gain.setTargetAtTime(targetClean, now, GAIN_RAMP_SEC / 3);
+    entry.spatialGain.gain.setTargetAtTime(targetSpatial, now, GAIN_RAMP_SEC / 3);
+    entry.radioGain.gain.setTargetAtTime(targetRadio, now, GAIN_RAMP_SEC / 3);
+
+    if (mode !== 'radio' && entry.radioWasSpeaking) {
+      entry.radioWasSpeaking = false;
+      entry.radioSilenceSinceMs = 0;
+    }
+  }
+
+  private resolveRouteMode(
+    entry: PeerEntry,
+    ctx: VoiceFrameContext,
+    radioSet: Set<string>,
+  ): { mode: VoiceRouteMode; headPos: Vec3Like | null } {
+    if (this.mutedIds.has(entry.peerId)) return { mode: 'silent', headPos: null };
+    const room = ctx.room;
+    if (!room || !ctx.myId) return { mode: 'silent', headPos: null };
+    const phase: RoomPhase = room.phase;
+
+    if (phase === 'lobby' || phase === 'loading') {
+      return { mode: 'clean', headPos: null };
+    }
+    if (phase === 'intro' || ctx.isWakeIntro || ctx.isPrologoWaiting) {
+      return { mode: 'silent', headPos: null };
+    }
+
+    const peerInfo = room.players.find((p) => p.id === entry.peerId);
+    const peerRole: PlayerRole = peerInfo?.role ?? 'rescatador';
+    const myRole: PlayerRole = ctx.myRole ?? 'rescatador';
+
+    // Capturado <-> Rescuer: strictly via radio channel (capturado can hear from anywhere in control room)
+    if (myRole === 'capturado' && peerRole === 'rescatador') {
+      return { mode: radioSet.has(entry.peerId) ? 'radio' : 'silent', headPos: null };
+    }
+    if (myRole === 'rescatador' && peerRole === 'capturado') {
+      return { mode: radioSet.has(ctx.myId) ? 'radio' : 'silent', headPos: null };
+    }
+
+    // Rescuer <-> Rescuer: 3D spatial (< 18 m) takes priority over radio (no double audio)
+    if (myRole === 'rescatador' && peerRole === 'rescatador') {
+      const headPos = ctx.getRemoteHeadPos(entry.peerId);
+      if (headPos && ctx.listenerPos) {
+        const dist = Math.hypot(
+          headPos.x - ctx.listenerPos.x,
+          headPos.y - ctx.listenerPos.y,
+          headPos.z - ctx.listenerPos.z,
+        );
+        if (dist < SPATIAL_MAX_DIST) {
+          return { mode: 'spatial', headPos };
+        }
+      }
+      if (radioSet.has(ctx.myId) && radioSet.has(entry.peerId)) {
+        return { mode: 'radio', headPos: null };
+      }
+    }
+
+    return { mode: 'silent', headPos: null };
+  }
+
+  public update(nowMs: number, frame: VoiceFrameContext): void {
+    if (this.disposed) return;
+
+    // 1. Compute whether local player can transmit right now
+    const room = frame.room;
+    const phase = room?.phase ?? null;
+    const silencedPhase =
+      phase === null || phase === 'intro' || frame.isWakeIntro || frame.isPrologoWaiting;
+    const capturadoBlocked =
+      phase === 'playing' &&
+      frame.myRole === 'capturado' &&
+      !frame.controlRoomFallback &&
+      frame.controlRoomStation !== 'phone';
+    const canTransmitNow =
+      this.micActive &&
+      !silencedPhase &&
+      !capturadoBlocked &&
+      frame.windowFocused &&
+      !frame.docHidden;
+    const wantsTransmit = frame.voiceMode === 'open' || frame.pttHeld;
+    const transmittingNow = canTransmitNow && wantsTransmit;
+
+    this.canTransmit = canTransmitNow;
+    this.transmitting = transmittingNow;
+    if (this.localTrack && this.localTrack.enabled !== transmittingNow) {
+      this.localTrack.enabled = transmittingNow;
+    }
+
+    // Local speaking level
+    let anySpeaking = false;
+    if (transmittingNow && this.localAnalyser && this.localRmsBuf) {
+      const rms = computeRmsFromTimeDomain(this.localAnalyser, this.localRmsBuf);
+      if (rms >= SPEAKING_RMS_THRESHOLD) {
+        this.lastLocalSpeakingMs = nowMs;
+      }
+      this.speakingLocal = nowMs - this.lastLocalSpeakingMs <= SPEAKING_HOLD_MS;
+      if (this.speakingLocal) anySpeaking = true;
+    } else {
+      this.speakingLocal = false;
+    }
+
+    // 2. Update remote peer routing, 3D panner, wall muffling (4 Hz), and radio clicks
+    const radioSet = new Set(frame.radioIds);
+    const checkWalls = nowMs - this.lastWallCheckMs >= WALL_CHECK_INTERVAL_MS;
+    if (checkWalls) this.lastWallCheckMs = nowMs;
+
+    const audioCtx = this.audio.getAudioContext();
+    const audioNow = audioCtx?.currentTime ?? 0;
+
+    for (const entry of this.peers.values()) {
+      if (entry.remoteStream && !entry.connectedAudio) {
+        this.connectPeerAudioGraph(entry);
+      }
+
+      const { mode, headPos } = this.resolveRouteMode(entry, frame, radioSet);
+      this.applyPeerRouteGains(entry, mode);
+
+      if (mode === 'spatial' && headPos && entry.panner && audioCtx) {
+        if (entry.panner.positionX) {
+          entry.panner.positionX.setTargetAtTime(headPos.x, audioNow, 0.04);
+          entry.panner.positionY.setTargetAtTime(headPos.y, audioNow, 0.04);
+          entry.panner.positionZ.setTargetAtTime(headPos.z, audioNow, 0.04);
+        } else {
+          entry.panner.setPosition(headPos.x, headPos.y, headPos.z);
+        }
+
+        if (checkWalls && frame.listenerPos) {
+          entry.wallOccluded = frame.isWallBetween(frame.listenerPos, headPos);
+        }
+        if (entry.spatialFilter) {
+          const targetCutoff = entry.wallOccluded ? 720 : 20000;
+          entry.spatialFilter.frequency.setTargetAtTime(targetCutoff, audioNow, 0.06);
+        }
+      }
+
+      // Remote speaking level (only when peer is actually audible)
+      if (mode !== 'silent' && entry.analyser && entry.rmsBuf) {
+        const rms = computeRmsFromTimeDomain(entry.analyser, entry.rmsBuf);
+        if (rms >= SPEAKING_RMS_THRESHOLD) {
+          entry.lastSpeakingMs = nowMs;
+        }
+        const nowSpeaking = nowMs - entry.lastSpeakingMs <= SPEAKING_HOLD_MS;
+        entry.speaking = nowSpeaking;
+        if (nowSpeaking) anySpeaking = true;
+
+        if (mode === 'radio') {
+          if (nowSpeaking && !entry.radioWasSpeaking) {
+            entry.radioWasSpeaking = true;
+            entry.radioSilenceSinceMs = 0;
+            this.audio.playRadioClick('start');
+          } else if (!nowSpeaking && entry.radioWasSpeaking) {
+            if (entry.radioSilenceSinceMs === 0) {
+              entry.radioSilenceSinceMs = nowMs;
+            } else if (nowMs - entry.radioSilenceSinceMs >= RADIO_CLICK_END_HOLD_MS) {
+              entry.radioWasSpeaking = false;
+              entry.radioSilenceSinceMs = 0;
+              this.audio.playRadioClick('end');
+            }
+          }
+        }
+      } else {
+        entry.speaking = false;
+      }
+    }
+
+    // 3. Music ducking (25% quieter while anyone speaks, never ducks SFX/monsters)
+    this.updateDucking(anySpeaking);
+
+    // 4. Push UI snapshot only when state changed
+    this.emitIfChanged();
+  }
+
+  private updateDucking(active: boolean): void {
+    if (this.lastDucking === active) return;
+    this.lastDucking = active;
+    this.audio.setVoiceDucking(active);
+  }
+
+  private closePeer(peerId: string): void {
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    this.peers.delete(peerId);
+
+    if (entry.iceTimer !== null) {
+      window.clearTimeout(entry.iceTimer);
+      entry.iceTimer = null;
+    }
+    if (entry.disconnectRetryTimer !== null) {
+      window.clearTimeout(entry.disconnectRetryTimer);
+      entry.disconnectRetryTimer = null;
+    }
+    entry.pc.onicecandidate = null;
+    entry.pc.ontrack = null;
+    entry.pc.oniceconnectionstatechange = null;
+    try {
+      entry.pc.close();
+    } catch {
+      // Ignore
+    }
+
+    try {
+      entry.sourceNode?.disconnect();
+      entry.cleanGain?.disconnect();
+      entry.spatialGain?.disconnect();
+      entry.spatialFilter?.disconnect();
+      entry.panner?.disconnect();
+      entry.radioGain?.disconnect();
+      entry.radioHp?.disconnect();
+      entry.radioLp?.disconnect();
+      entry.radioShaper?.disconnect();
+    } catch {
+      // Ignore
+    }
+
+    try {
+      entry.audioEl.srcObject = null;
+      entry.audioEl.remove();
+    } catch {
+      // Ignore
+    }
+  }
+
+  /** Closes all peer connections and stops the microphone (leaving room / returning to title). */
+  public teardownRoom(): void {
+    for (const peerId of Array.from(this.peers.keys())) {
+      this.closePeer(peerId);
+    }
+    this.currentRoomCode = null;
+    this.currentMyId = null;
+    this.mutedIds.clear();
+    this.disableMic();
+    this.voiceError = null;
+    this.voiceNotice = null;
+    this.updateDucking(false);
+    this.emitIfChanged(true);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.teardownRoom();
+    if (this.hiddenAudioContainer) {
+      this.hiddenAudioContainer.remove();
+      this.hiddenAudioContainer = null;
+    }
+  }
+}

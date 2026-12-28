@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Mic,
+  MicOff,
   Play,
   RotateCcw,
   Volume2,
@@ -12,7 +14,8 @@ import {
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
-import { CameraViewMode, GameHudState, GameSettings, QualityLevel } from '../game/types';
+import { CameraViewMode, GameHudState, GameSettings, QualityLevel, VoiceMode } from '../game/types';
+import { RoomPlayerInfo } from '../shared/protocol';
 
 interface GameModalsProps {
   hud: GameHudState;
@@ -33,6 +36,18 @@ interface GameModalsProps {
   multiplayerRoomCode?: string | null;
   savedMultiplayerCode?: string | null;
   onResumeMultiplayerSession?: () => void;
+  voiceMicActive?: boolean;
+  voiceTransmitting?: boolean;
+  voiceSpeakingLocal?: boolean;
+  voiceSpeakingIds?: string[];
+  voiceMutedIds?: string[];
+  voiceFailedNames?: string[];
+  voiceError?: string | null;
+  multiplayerPlayers?: RoomPlayerInfo[];
+  myPlayerId?: string | null;
+  onEnableVoice?: () => void;
+  onDisableVoice?: () => void;
+  onToggleMutePeer?: (peerId: string) => void;
 }
 
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
@@ -60,6 +75,11 @@ const VIEW_OPTIONS: { id: CameraViewMode; label: string }[] = [
   { id: 'first_person', label: 'Primera persona' },
 ];
 
+const VOICE_MODE_OPTIONS: { id: VoiceMode; label: string }[] = [
+  { id: 'ptt', label: 'Mantener para hablar' },
+  { id: 'open', label: 'Micrófono abierto' },
+];
+
 const CHECKPOINT_LABELS: Record<string, string> = {
   cp_arroyo: 'Puesto del Arroyo',
   cp_torres: 'Cruce de las Torres',
@@ -85,6 +105,7 @@ const OptionsDialog: React.FC<OptionsDialogProps> = ({
 }) => {
   const musicPct = Math.round(settings.musicVolume * 100);
   const sfxPct = Math.round(settings.sfxVolume * 100);
+  const voicePct = Math.round(settings.voiceVolume * 100);
   const sensLabel = `${settings.cameraSensitivity.toFixed(2).replace(/\.?0+$/, '')}x`;
   const shakeEffective = settings.cameraShake && !reducedMotion;
 
@@ -218,6 +239,55 @@ const OptionsDialog: React.FC<OptionsDialogProps> = ({
             />
           </div>
 
+          {/* Volumen de voces */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="opt-voice-vol" className="font-medium text-slate-300">
+                Volumen de voces
+              </label>
+              <span className="font-mono-tabular text-slate-200">{voicePct}%</span>
+            </div>
+            <input
+              id="opt-voice-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.voiceVolume}
+              onChange={(e) => onUpdateSettings({ voiceVolume: Number(e.target.value) })}
+              className="w-full accent-sky-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Modo de voz */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">Modo de voz</span>
+              <span className="text-[11px] text-slate-400">Tecla G</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Modo de voz">
+              {VOICE_MODE_OPTIONS.map((opt) => {
+                const active = settings.voiceMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ voiceMode: opt.id })}
+                    className={`py-2 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
+                        : 'bg-slate-900/80 border-slate-700/70 text-slate-300 hover:border-slate-500 hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Sensibilidad de cámara */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
@@ -291,6 +361,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
   multiplayerRoomCode = null,
   savedMultiplayerCode = null,
   onResumeMultiplayerSession,
+  voiceMicActive = false,
+  voiceTransmitting = false,
+  voiceSpeakingLocal = false,
+  voiceSpeakingIds = [],
+  voiceMutedIds = [],
+  voiceFailedNames = [],
+  voiceError = null,
+  multiplayerPlayers = [],
+  myPlayerId = null,
+  onEnableVoice,
+  onDisableVoice,
+  onToggleMutePeer,
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
@@ -1042,6 +1124,103 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </>
             )}
           </div>
+
+          {isMultiplayer && (onEnableVoice || onDisableVoice) && (
+            <div className="space-y-2.5 pb-1 border-b border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                  {voiceMicActive ? (
+                    <Mic
+                      className={`w-3.5 h-3.5 ${
+                        voiceSpeakingLocal || voiceTransmitting
+                          ? 'text-emerald-400'
+                          : 'text-sky-300'
+                      }`}
+                    />
+                  ) : (
+                    <MicOff className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  <span>
+                    {voiceMicActive
+                      ? hud.settings.voiceMode === 'ptt'
+                        ? 'Voz activa (G)'
+                        : 'Micrófono abierto'
+                      : 'Voz apagada'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={voiceMicActive ? onDisableVoice : onEnableVoice}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    voiceMicActive
+                      ? 'bg-emerald-950/75 border-emerald-500/70 text-emerald-200 hover:bg-emerald-900/75'
+                      : 'bg-slate-900 border-slate-700 text-slate-100 hover:bg-slate-800'
+                  }`}
+                >
+                  {voiceMicActive ? 'Desactivar voz' : 'Activar voz'}
+                </button>
+              </div>
+
+              {voiceError && (
+                <p className="text-[11px] text-amber-300 leading-snug">{voiceError}</p>
+              )}
+
+              {voiceFailedNames.length > 0 && (
+                <p className="text-[11px] text-amber-300/90 leading-snug">
+                  Sin voz con {voiceFailedNames.join(', ')}
+                </p>
+              )}
+
+              {multiplayerPlayers.filter((p) => p.id !== myPlayerId && p.connected).length > 0 && (
+                <div className="space-y-1.5 pb-2">
+                  {multiplayerPlayers
+                    .filter((p) => p.id !== myPlayerId && p.connected)
+                    .map((p) => {
+                      const isSpeaking = voiceSpeakingIds.includes(p.id);
+                      const isMuted = voiceMutedIds.includes(p.id);
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-slate-900/75 border border-slate-800"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 text-xs">
+                            {p.vozActiva || isSpeaking ? (
+                              <Mic
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSpeaking ? 'text-emerald-400' : 'text-slate-400'
+                                }`}
+                              />
+                            ) : (
+                              <MicOff className="w-3.5 h-3.5 shrink-0 text-slate-600" />
+                            )}
+                            <span className="truncate text-slate-200">{p.name}</span>
+                          </div>
+                          {onToggleMutePeer && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleMutePeer(p.id)}
+                              aria-label={isMuted ? `Activar voz de ${p.name}` : `Silenciar a ${p.name}`}
+                              title={isMuted ? 'Activar voz' : 'Silenciar jugador'}
+                              className={`p-1 rounded border transition-colors shrink-0 ${
+                                isMuted
+                                  ? 'bg-red-950/70 border-red-500/60 text-red-300 hover:bg-red-900/70'
+                                  : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-slate-100'
+                              }`}
+                            >
+                              {isMuted ? (
+                                <VolumeX className="w-3.5 h-3.5" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-col gap-2.5">
             <button

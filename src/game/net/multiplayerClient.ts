@@ -26,6 +26,7 @@ import {
   ServerErrorCode,
   ServerMessage,
   TornMapEvent,
+  VoiceSignalData,
   Zona,
 } from '../../shared/protocol';
 import { MonsterEvent, MonsterSnapshot } from '../../shared/monsterShared';
@@ -104,6 +105,7 @@ export interface MultiplayerClientState {
   tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
   chatMessages: ChatMessage[];
+  voiceRadioIds: string[];
   victory: MultiplayerVictoryInfo | null;
   savedSessionCode: string | null;
   pingMs: number | null;
@@ -233,6 +235,8 @@ export interface MultiplayerEventHandlers {
     reason: 'not_enough_players';
     message: string;
   }) => void;
+  onVozSenal?: (payload: { de: string; datos: VoiceSignalData }) => void;
+  onVozCanales?: (radioIds: string[]) => void;
   onError?: (code: ServerErrorCode | 'SERVER_UNAVAILABLE', message: string) => void;
 }
 
@@ -299,6 +303,7 @@ export class MultiplayerClient {
   private tornMap: PublicTornMapState | null = null;
   private capturedSecrets: CapturedSecrets | null = null;
   private chatMessages: ChatMessage[] = [];
+  private voiceRadioIds: string[] = [];
   private victory: MultiplayerVictoryInfo | null = null;
   private storedSession: StoredReconnectSession | null = loadStoredSession();
   private attemptingSavedResume = false;
@@ -375,6 +380,7 @@ export class MultiplayerClient {
       tornMap: this.tornMap,
       capturedSecrets: this.capturedSecrets,
       chatMessages: this.chatMessages,
+      voiceRadioIds: this.voiceRadioIds,
       victory: this.victory,
       savedSessionCode: this.room ? null : (this.storedSession?.code ?? null),
       pingMs: this.pingMs,
@@ -689,6 +695,7 @@ export class MultiplayerClient {
           this.tornMap = null;
           this.capturedSecrets = null;
           this.chatMessages = [];
+          this.voiceRadioIds = [];
           this.victory = null;
         }
         this.emitState();
@@ -1004,6 +1011,22 @@ export class MultiplayerClient {
         return;
       }
 
+      case 'voz_senal': {
+        for (const ev of this.eventListeners) {
+          ev.onVozSenal?.({ de: msg.de, datos: msg.datos });
+        }
+        return;
+      }
+
+      case 'voz_canales': {
+        this.voiceRadioIds = [...msg.radio];
+        this.emitState();
+        for (const ev of this.eventListeners) {
+          ev.onVozCanales?.(this.voiceRadioIds);
+        }
+        return;
+      }
+
       case 'role_changed': {
         this.room = msg.room;
         this.capturedSecrets = msg.capturedSecrets ?? null;
@@ -1027,6 +1050,7 @@ export class MultiplayerClient {
         this.tornMap = null;
         this.capturedSecrets = null;
         this.chatMessages = [];
+        this.voiceRadioIds = [];
         this.victory = null;
         this.noticeMessage = 'Se acabó el tiempo de la partida. De vuelta a la sala.';
         this.emitState();
@@ -1043,6 +1067,7 @@ export class MultiplayerClient {
         this.tornMap = null;
         this.capturedSecrets = null;
         this.chatMessages = [];
+        this.voiceRadioIds = [];
         this.victory = null;
         this.noticeMessage = msg.message;
         this.emitState();
@@ -1173,6 +1198,7 @@ export class MultiplayerClient {
     this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
+    this.voiceRadioIds = [];
     this.victory = null;
     this.storedSession = null;
     this.attemptingSavedResume = false;
@@ -1331,6 +1357,20 @@ export class MultiplayerClient {
     });
   }
 
+  public sendVozEstado(activa: boolean): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
+      return;
+    }
+    this.sendRaw({ type: 'voz_estado', activa });
+  }
+
+  public sendVozSenal(para: string, datos: VoiceSignalData): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room) {
+      return;
+    }
+    this.sendRaw({ type: 'voz_senal', para, datos });
+  }
+
   public disconnect(): void {
     this.manualClose = true;
     this.clearTimers();
@@ -1356,6 +1396,7 @@ export class MultiplayerClient {
     this.tornMap = null;
     this.capturedSecrets = null;
     this.chatMessages = [];
+    this.voiceRadioIds = [];
     this.victory = null;
     this.pingMs = null;
     this.status = 'idle';

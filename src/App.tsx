@@ -13,6 +13,7 @@ import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TornMapOverlay } from './components/TornMapOverlay';
 import { TouchControls } from './components/TouchControls';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
+import { VoiceUiSnapshot } from './game/net/voiceChat';
 import { normalizeRoomCode } from './shared/protocol';
 import {
   CharacterLibrary,
@@ -28,6 +29,18 @@ import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
 
 const DEFAULT_ALLY_CAT = getAllyCatId(DEFAULT_PLAYER_CAT);
+
+const INITIAL_VOICE_UI: VoiceUiSnapshot = {
+  micActive: false,
+  transmitting: false,
+  canTransmit: false,
+  speakingLocal: false,
+  speakingIds: [],
+  mutedIds: [],
+  failedNames: [],
+  error: null,
+  notice: null,
+};
 
 const INITIAL_HUD: GameHudState = {
   screen: 'title',
@@ -113,6 +126,7 @@ export default function App() {
   const [mpLobbyOpen, setMpLobbyOpen] = useState<boolean>(false);
   const [mpInitialMode, setMpInitialMode] = useState<'menu' | 'join'>('menu');
   const [mpInitialCode, setMpInitialCode] = useState<string>('');
+  const [voiceUi, setVoiceUi] = useState<VoiceUiSnapshot>(INITIAL_VOICE_UI);
 
   // Subscribe to MultiplayerClient state & parse ?sala=CODIGO invite link on load
   useEffect(() => {
@@ -197,6 +211,8 @@ export default function App() {
     engine.attachMultiplayerClient(mpClient, () => {
       setMpLobbyOpen(true);
     });
+    engine.setVoiceUiListener(setVoiceUi);
+    setVoiceUi(engine.getVoiceUiSnapshot());
     engineRef.current = engine;
 
     engine
@@ -218,6 +234,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      engine.setVoiceUiListener(null);
       engine.dispose();
       engineRef.current = null;
     };
@@ -479,6 +496,7 @@ export default function App() {
           onChatFocusChange={(focused) => engineRef.current?.notifyChatFocus(focused)}
           chatMessages={mpState.chatMessages}
           myPlayerId={mpState.playerId}
+          multiplayerPlayers={mpState.room?.players ?? []}
           isMultiplayerHost={isMultiplayerHost}
           victory={mpState.victory}
           onSendChat={(text) => mpClient.sendChat(text)}
@@ -513,6 +531,7 @@ export default function App() {
             onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
             onMeow={() => engineRef.current?.triggerMeow()}
             onToggleMap={() => engineRef.current?.triggerToggleMap()}
+            onVoiceHoldChange={(held) => engineRef.current?.setVoiceTouchHold(held)}
           />
         )}
 
@@ -581,6 +600,18 @@ export default function App() {
             setMpLobbyOpen(true);
             mpClient.resumeSavedSession();
           }}
+          voiceMicActive={voiceUi.micActive}
+          voiceTransmitting={voiceUi.transmitting}
+          voiceSpeakingLocal={voiceUi.speakingLocal}
+          voiceSpeakingIds={voiceUi.speakingIds}
+          voiceMutedIds={voiceUi.mutedIds}
+          voiceFailedNames={voiceUi.failedNames}
+          voiceError={voiceUi.error}
+          multiplayerPlayers={mpState.room?.players ?? []}
+          myPlayerId={mpState.playerId}
+          onEnableVoice={() => void engineRef.current?.enableVoiceMic()}
+          onDisableVoice={() => engineRef.current?.disableVoiceMic()}
+          onToggleMutePeer={(peerId) => engineRef.current?.toggleVoiceMutePeer(peerId)}
         />
       )}
 
@@ -606,6 +637,19 @@ export default function App() {
               engineRef.current?.returnToTitle();
             }}
             onClose={() => setMpLobbyOpen(false)}
+            voiceMicActive={voiceUi.micActive}
+            voiceTransmitting={voiceUi.transmitting}
+            voiceSpeakingLocal={voiceUi.speakingLocal}
+            voiceSpeakingIds={voiceUi.speakingIds}
+            voiceMutedIds={voiceUi.mutedIds}
+            voiceFailedNames={voiceUi.failedNames}
+            voiceError={voiceUi.error}
+            voiceNotice={voiceUi.notice}
+            voiceMode={hud.settings.voiceMode}
+            onEnableVoice={() => void engineRef.current?.enableVoiceMic()}
+            onDisableVoice={() => engineRef.current?.disableVoiceMic()}
+            onToggleMutePeer={(peerId) => engineRef.current?.toggleVoiceMutePeer(peerId)}
+            onClearVoiceError={() => engineRef.current?.clearVoiceError()}
           />
         )}
     </main>

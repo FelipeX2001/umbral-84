@@ -191,6 +191,7 @@ interface ServerPlayer {
   lastStateServerMs: number;
   lastChatMs: number;
   hidingSpotId: string | null;
+  vozActiva: boolean;
   state: PlayerStateSample;
 }
 
@@ -238,6 +239,8 @@ interface Room {
   idsMapaAnterior: string[];
   mapa: MapaPartida | null;
   tornMap: InternalTornMapState | null;
+  lastVoiceChannelsKey: string;
+  lastVoiceChannelsCheckMs: number;
 }
 
 interface InternalTornMapState {
@@ -1150,6 +1153,7 @@ export class RoomManager {
         isHost: p.id === room.hostId,
         connected: p.connected,
         disconnectedAt: p.disconnectedAt,
+        vozActiva: p.vozActiva,
         ...(p.role ? { role: p.role } : {}),
       }));
 
@@ -1523,6 +1527,7 @@ export class RoomManager {
         lastStateServerMs: now,
         lastChatMs: 0,
         hidingSpotId: null,
+        vozActiva: false,
         state: createInitialPlayerState(spawns[0]),
       };
 
@@ -1564,6 +1569,8 @@ export class RoomManager {
         idsMapaAnterior: [],
         mapa: null,
         tornMap: null,
+        lastVoiceChannelsKey: '',
+        lastVoiceChannelsCheckMs: 0,
       };
 
       this.rooms.set(code, room);
@@ -1635,6 +1642,7 @@ export class RoomManager {
         lastStateServerMs: now,
         lastChatMs: 0,
         hidingSpotId: null,
+        vozActiva: false,
         state: createInitialPlayerState(spawn),
       };
 
@@ -1669,6 +1677,9 @@ export class RoomManager {
         serverTime: now,
       });
 
+      if (room.phase === 'prologo' || room.phase === 'playing') {
+        sink.send({ type: 'voz_canales', radio: this.computeVoiceRadioChannels(room) });
+      }
       this.broadcastRoomState(room);
       return;
     }
@@ -1731,6 +1742,7 @@ export class RoomManager {
               lastStateServerMs: now,
               lastChatMs: 0,
               hidingSpotId: null,
+              vozActiva: false,
               state: createInitialPlayerState(spawn),
             };
 
@@ -1834,6 +1846,9 @@ export class RoomManager {
 
       if (isPrologo && found.loaded) {
         this.sendPrologoInicioToPlayer(room, found, now);
+      }
+      if (room.phase === 'prologo' || room.phase === 'playing') {
+        sink.send({ type: 'voz_canales', radio: this.computeVoiceRadioChannels(room) });
       }
 
       this.broadcastRoomState(room);
@@ -2131,6 +2146,27 @@ export class RoomManager {
         return;
       }
 
+      case 'voz_estado': {
+        if (player.vozActiva !== msg.activa) {
+          player.vozActiva = msg.activa;
+          this.broadcastRoomState(room);
+        }
+        return;
+      }
+
+      case 'voz_senal': {
+        // Relay strictly to another connected player inside the exact same room (never self, never logged)
+        if (msg.para === player.id) return;
+        const target = room.players.get(msg.para);
+        if (!target || !target.connected || !target.sink) return;
+        target.sink.send({
+          type: 'voz_senal',
+          de: player.id,
+          datos: msg.datos,
+        });
+        return;
+      }
+
       case 'map_box_action': {
         if (room.phase !== 'playing') return;
         this.handleMapBoxAction(room, player, msg.payload);
@@ -2196,6 +2232,12 @@ export class RoomManager {
     room.tornMap = null;
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
     room.chatHistory = [];
+    const hadVoiceChannels = room.lastVoiceChannelsKey.length > 0;
+    room.lastVoiceChannelsKey = '';
+    room.lastVoiceChannelsCheckMs = 0;
+    if (hadVoiceChannels) {
+      this.broadcastToRoom(room, { type: 'voz_canales', radio: [] });
+    }
     for (const p of room.players.values()) {
       p.ready = false;
       p.loaded = false;
@@ -2232,6 +2274,8 @@ export class RoomManager {
     room.hidingOccupancy.clear();
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
     room.chatHistory = [];
+    room.lastVoiceChannelsKey = '';
+    room.lastVoiceChannelsCheckMs = 0;
 
     // Random match seed & puzzle layout (NEVER logged or sent to rescuers)
     const semilla = crypto.randomInt(1, 0x7fffffff);
@@ -3513,6 +3557,46 @@ export class RoomManager {
     return false;
   }
 
+  /** Computes rescuer IDs currently in radio/TV contact using the exact same rules as handleSendChat. */
+  private computeVoiceRadioChannels(room: Room): string[] {
+    if (room.phase === 'prologo') {
+      const prologo = room.prologo;
+      if (!prologo || !prologo.teleEncendida()) return [];
+      const ids: string[] = [];
+      for (const p of room.players.values()) {
+        if (!p.connected || p.role !== 'rescatador') continue;
+        const ps = room.prologoStates.get(p.id);
+        if (ps && prologo.juntoALaTele({ id: p.id, x: ps.x, y: ps.y, z: ps.z })) {
+          ids.push(p.id);
+        }
+      }
+      ids.sort();
+      return ids;
+    }
+    if (room.phase === 'playing') {
+      const ids: string[] = [];
+      for (const p of room.players.values()) {
+        if (!p.connected || p.role !== 'rescatador') continue;
+        if (room.puzzle?.walkieHolderId === p.id || this.isNearAnyPhonePost(p)) {
+          ids.push(p.id);
+        }
+      }
+      ids.sort();
+      return ids;
+    }
+    return [];
+  }
+
+  private maybeBroadcastVoiceChannels(room: Room, now: number): void {
+    if (now - room.lastVoiceChannelsCheckMs < 200) return;
+    room.lastVoiceChannelsCheckMs = now;
+    const radio = this.computeVoiceRadioChannels(room);
+    const key = radio.join(',');
+    if (key === room.lastVoiceChannelsKey) return;
+    room.lastVoiceChannelsKey = key;
+    this.broadcastToRoom(room, { type: 'voz_canales', radio });
+  }
+
   private handleSendChat(room: Room, actor: ServerPlayer, text: string, now: number): void {
     if (now - actor.lastChatMs < CHAT_COOLDOWN_MS) return;
 
@@ -3719,6 +3803,7 @@ export class RoomManager {
     player.connected = false;
     player.disconnectedAt = now;
     player.sink = null;
+    player.vozActiva = false;
     player.state.moveMag = 0;
     player.state.isSprinting = false;
     player.state.oculto = false;
@@ -4016,6 +4101,7 @@ export class RoomManager {
             this.broadcastPrologoEstado(room, now);
           }
 
+          this.maybeBroadcastVoiceChannels(room, now);
           const serializedPlayers = this.serializePrologoPlayersState(room);
           for (const p of room.players.values()) {
             if (p.connected && p.loaded && p.sink) {
@@ -4061,6 +4147,7 @@ export class RoomManager {
           }
         }
 
+        this.maybeBroadcastVoiceChannels(room, now);
         const serializedPlayers = this.serializePlayersState(room);
         const heartBurnProgress = room.puzzle ? { ...room.puzzle.heartBurnProgress } : undefined;
         for (const p of room.players.values()) {

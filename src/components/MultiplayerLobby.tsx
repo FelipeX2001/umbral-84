@@ -5,9 +5,13 @@ import {
   Crown,
   Link2,
   LogOut,
+  Mic,
+  MicOff,
   Play,
   RotateCcw,
   Users,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
@@ -54,6 +58,19 @@ interface MultiplayerLobbyProps {
   onRetryMapLoad: () => void;
   onLeaveRoom: () => void;
   onClose: () => void;
+  voiceMicActive: boolean;
+  voiceTransmitting: boolean;
+  voiceSpeakingLocal: boolean;
+  voiceSpeakingIds: string[];
+  voiceMutedIds: string[];
+  voiceFailedNames: string[];
+  voiceError: string | null;
+  voiceNotice: string | null;
+  voiceMode: 'ptt' | 'open';
+  onEnableVoice: () => void;
+  onDisableVoice: () => void;
+  onToggleMutePeer: (peerId: string) => void;
+  onClearVoiceError: () => void;
 }
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
@@ -70,6 +87,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onRetryMapLoad,
   onLeaveRoom,
   onClose,
+  voiceMicActive,
+  voiceTransmitting,
+  voiceSpeakingLocal,
+  voiceSpeakingIds,
+  voiceMutedIds,
+  voiceFailedNames,
+  voiceError,
+  voiceNotice,
+  voiceMode,
+  onEnableVoice,
+  onDisableVoice,
+  onToggleMutePeer,
+  onClearVoiceError,
 }) => {
   const [view, setView] = useState<'menu' | 'join'>(initialMode);
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
@@ -458,6 +488,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 {room.players.map((p) => {
                   const cat = getCatProfile(p.catId);
                   const isMe = p.id === mpState.playerId;
+                  const isSpeaking = isMe ? voiceSpeakingLocal : voiceSpeakingIds.includes(p.id);
+                  const isMuted = voiceMutedIds.includes(p.id);
                   return (
                     <div
                       key={p.id}
@@ -472,12 +504,39 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                             <span className="truncate">{p.name}</span>
                             {isMe && <span className="text-[10px] text-sky-400">(tú)</span>}
+                            {(p.vozActiva || (isMe && voiceMicActive)) && (
+                              <Mic
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSpeaking ? 'text-emerald-400' : 'text-sky-300/80'
+                                }`}
+                                aria-label={isSpeaking ? 'Hablando' : 'Voz activa'}
+                              />
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-400 truncate">{cat.name}</p>
                         </div>
                       </div>
 
-                      <div className="text-xs shrink-0">
+                      <div className="flex items-center gap-2 text-xs shrink-0">
+                        {!isMe && p.connected && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleMutePeer(p.id)}
+                            className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
+                              isMuted
+                                ? 'bg-red-950/70 border-red-700/70 text-red-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                            aria-label={isMuted ? `Activar voz de ${p.name}` : `Silenciar a ${p.name}`}
+                            title={isMuted ? `Activar voz de ${p.name}` : `Silenciar a ${p.name}`}
+                          >
+                            {isMuted ? (
+                              <VolumeX className="w-3.5 h-3.5" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         {!p.connected ? (
                           <span className="text-amber-400">Desconectado</span>
                         ) : p.loaded ? (
@@ -634,6 +693,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 {room.players.map((p) => {
                   const cat = getCatProfile(p.catId);
                   const isMe = p.id === mpState.playerId;
+                  const isSpeaking = isMe ? voiceSpeakingLocal : voiceSpeakingIds.includes(p.id);
+                  const isMuted = voiceMutedIds.includes(p.id);
                   return (
                     <div
                       key={p.id}
@@ -654,12 +715,39 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                                 aria-label="Anfitrión"
                               />
                             )}
+                            {(p.vozActiva || (isMe && voiceMicActive)) && (
+                              <Mic
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSpeaking ? 'text-emerald-400' : 'text-sky-300/80'
+                                }`}
+                                aria-label={isSpeaking ? 'Hablando' : 'Voz activa'}
+                              />
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-400 truncate">{cat.name}</p>
                         </div>
                       </div>
 
-                      <div className="text-xs shrink-0">
+                      <div className="flex items-center gap-2 text-xs shrink-0">
+                        {!isMe && p.connected && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleMutePeer(p.id)}
+                            className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors ${
+                              isMuted
+                                ? 'bg-red-950/70 border-red-700/70 text-red-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                            aria-label={isMuted ? `Activar voz de ${p.name}` : `Silenciar a ${p.name}`}
+                            title={isMuted ? `Activar voz de ${p.name}` : `Silenciar a ${p.name}`}
+                          >
+                            {isMuted ? (
+                              <VolumeX className="w-3.5 h-3.5" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         {!p.connected ? (
                           <span className="text-amber-400">Reconectando...</span>
                         ) : p.isHost ? (
@@ -674,6 +762,71 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Voice chat controls & privacy notice */}
+            <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3.5 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-200">
+                    Chat de voz{' '}
+                    <span className="text-[11px] text-slate-400 font-normal">
+                      {voiceMicActive
+                        ? voiceMode === 'open'
+                          ? '· Micrófono abierto'
+                          : voiceTransmitting
+                            ? '· Transmitiendo'
+                            : '· Mantén G para hablar'
+                        : '· Micrófono apagado'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    La voz va directo entre jugadores y no se graba
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={voiceMicActive ? onDisableVoice : onEnableVoice}
+                  className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 ${
+                    voiceMicActive
+                      ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200 hover:bg-emerald-900/70'
+                      : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-sky-400/70 hover:bg-slate-800'
+                  }`}
+                >
+                  {voiceMicActive ? (
+                    <Mic className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <MicOff className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span>{voiceMicActive ? 'Desactivar voz' : 'Activar voz'}</span>
+                </button>
+              </div>
+
+              {voiceError && (
+                <div
+                  role="alert"
+                  className="rounded-md bg-amber-950/60 border border-amber-700/60 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-center justify-between gap-2"
+                >
+                  <span>{voiceError}</span>
+                  <button
+                    type="button"
+                    onClick={onClearVoiceError}
+                    className="underline text-amber-300 shrink-0"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+
+              {voiceNotice && !voiceError && (
+                <p className="text-[11px] text-slate-300">{voiceNotice}</p>
+              )}
+
+              {voiceFailedNames.length > 0 && (
+                <p className="text-[11px] text-amber-300">
+                  Sin voz con {voiceFailedNames.join(', ')}
+                </p>
+              )}
             </div>
 
             {/* Footer actions */}

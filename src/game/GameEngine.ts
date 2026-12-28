@@ -73,6 +73,7 @@ import { PrologueStage } from './levels/prologueStage';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient } from './net/multiplayerClient';
+import { VoiceChatManager, VoiceUiSnapshot } from './net/voiceChat';
 import {
   AccionPrologo,
   ClockId,
@@ -273,6 +274,23 @@ export class GameEngine {
   private mpClient: MultiplayerClient | null = null;
   private mpUnsubEvents: (() => void) | null = null;
   private mpOnReturnToLobby: (() => void) | null = null;
+  private voiceChat!: VoiceChatManager;
+  private voiceUi: VoiceUiSnapshot = {
+    micActive: false,
+    transmitting: false,
+    canTransmit: false,
+    speakingLocal: false,
+    speakingIds: [],
+    mutedIds: [],
+    failedNames: [],
+    error: null,
+    notice: null,
+  };
+  private voicePttKeyHeld = false;
+  private voicePttTouchHeld = false;
+  private windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
+  private chatInputFocused = false;
+  private voiceUiListener: ((snap: VoiceUiSnapshot) => void) | null = null;
   private isMultiplayer = false;
   private mpLoadSeq = 0;
   private mpLoadingActive = false;
@@ -584,7 +602,24 @@ export class GameEngine {
       saved.muted,
       this.settings.musicVolume,
       this.settings.sfxVolume,
+      this.settings.voiceVolume,
     );
+
+    this.voiceChat = new VoiceChatManager({
+      audio: this.audio,
+      sendSignal: (toId, datos) => {
+        this.mpClient?.sendVozSenal(toId, datos);
+      },
+      sendMicState: (activa) => {
+        this.mpClient?.sendVozEstado(activa);
+      },
+      onUiChange: (snap) => {
+        this.voiceUi = snap;
+        this.voiceUiListener?.(snap);
+        this.remotePlayers?.setSpeakingIds(snap.speakingIds);
+        this.emitHud();
+      },
+    });
 
     // 1. Renderer setup with modern PBR pipeline & software-WebGL guard
     this.renderer = new THREE.WebGLRenderer({
@@ -2666,6 +2701,10 @@ export class GameEngine {
     this.mpOnReturnToLobby = onReturnToLobby;
 
     this.mpUnsubEvents = client.addEventListener({
+      onVozSenal: ({ de, datos }) => {
+        void this.voiceChat.handleSignal(de, datos);
+      },
+
       onMatchLoading: ({ room }) => {
         void this.preloadMultiplayerMap(room);
       },
@@ -3300,6 +3339,7 @@ export class GameEngine {
       },
 
       onStateChange: (st) => {
+        this.voiceChat.syncRoom(st.room, st.playerId);
         if (this.isMultiplayer && st.room?.phase === 'lobby') {
           this.exitMultiplayerMatch(true);
           return;
@@ -6853,6 +6893,11 @@ export class GameEngine {
     this.exitPrologue();
     this.resetMultiplayerIntroState();
     this.isMultiplayer = false;
+    this.voicePttKeyHeld = false;
+    this.voicePttTouchHeld = false;
+    if (!this.mpClient?.getState().room) {
+      this.voiceChat.teardownRoom();
+    }
     this.disposeControlRoom();
     this.mpHidingOccupancy.clear();
     this.resetHidingState();
@@ -6939,6 +6984,9 @@ export class GameEngine {
     }
     if (nextPatch.sfxVolume !== undefined) {
       this.audio.setSfxVolume(this.settings.sfxVolume);
+    }
+    if (nextPatch.voiceVolume !== undefined) {
+      this.audio.setVoiceVolume(this.settings.voiceVolume);
     }
     if (nextPatch.cameraShake !== undefined) {
       this.cameraShakeEnabled = this.settings.cameraShake;
@@ -7132,8 +7180,44 @@ export class GameEngine {
   }
 
   public notifyChatFocus(focused: boolean): void {
+    this.chatInputFocused = focused;
     if (focused) {
+      this.voicePttKeyHeld = false;
       this.clearInputs();
+    }
+  }
+
+  public async enableVoiceMic(): Promise<boolean> {
+    this.audio.unlock();
+    return this.voiceChat.enableMic();
+  }
+
+  public disableVoiceMic(): void {
+    this.voicePttKeyHeld = false;
+    this.voicePttTouchHeld = false;
+    this.voiceChat.disableMic();
+  }
+
+  public setVoiceTouchHold(held: boolean): void {
+    this.voicePttTouchHeld = held;
+  }
+
+  public toggleVoiceMutePeer(peerId: string): void {
+    this.voiceChat.toggleMutePeer(peerId);
+  }
+
+  public clearVoiceError(): void {
+    this.voiceChat.clearError();
+  }
+
+  public getVoiceUiSnapshot(): VoiceUiSnapshot {
+    return this.voiceUi;
+  }
+
+  public setVoiceUiListener(listener: ((snap: VoiceUiSnapshot) => void) | null): void {
+    this.voiceUiListener = listener;
+    if (listener) {
+      listener(this.voiceUi);
     }
   }
 
@@ -7170,8 +7254,19 @@ export class GameEngine {
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl &&
-      (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.isContentEditable)
+      (targetEl.tagName === 'INPUT' ||
+        targetEl.tagName === 'TEXTAREA' ||
+        targetEl.tagName === 'SELECT' ||
+        targetEl.isContentEditable)
     ) {
+      return;
+    }
+    // Push-to-talk (hold G) works across lobby, prologue, match, control room, and pause menu
+    if (e.code === 'KeyG' && !this.chatInputFocused && this.mpClient?.getState().room) {
+      if (!e.repeat) {
+        this.audio.unlock();
+        this.voicePttKeyHeld = true;
+      }
       return;
     }
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
@@ -7324,6 +7419,9 @@ export class GameEngine {
 
   private readonly onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code);
+    if (e.code === 'KeyG') {
+      this.voicePttKeyHeld = false;
+    }
     if (e.code === 'KeyR' && this.prologoActive) {
       this.prologoInteractHoldKey = false;
       if (!this.prologoInteractHoldTouch) {
@@ -7371,7 +7469,14 @@ export class GameEngine {
     this.handlePointerLockError();
   };
 
+  private readonly onWindowFocus = () => {
+    this.windowFocused = true;
+  };
+
   private readonly onWindowBlur = () => {
+    this.windowFocused = false;
+    this.voicePttKeyHeld = false;
+    this.voicePttTouchHeld = false;
     this.clearInputs();
     if (this.screen === 'playing' && !this.isMultiplayer) {
       this.setPaused(true);
@@ -7380,12 +7485,15 @@ export class GameEngine {
 
   private readonly onVisibilityChange = () => {
     if (document.hidden) {
+      this.voicePttKeyHeld = false;
+      this.voicePttTouchHeld = false;
       this.clearInputs();
       if (this.screen === 'playing' && !this.isMultiplayer) {
         this.setPaused(true);
       }
       return;
     }
+    this.windowFocused = document.hasFocus();
     // Returning from background tab: reset frame clock & remote interpolation smoothly so nobody speeds up or teleports
     this.lastTimestamp = performance.now();
     this.sceneSettledAtSec = this.lastTimestamp / 1000 + ADAPTIVE_RES.sceneSettleSeconds;
@@ -7613,6 +7721,7 @@ export class GameEngine {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('focus', this.onWindowFocus);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
@@ -10235,6 +10344,15 @@ export class GameEngine {
               : 0,
           controlRoomFallback: this.controlRoomFallback,
           controlRoomStaticBurst: this.controlRoomStaticBurst,
+          voiceMicActive: this.voiceUi.micActive,
+          voiceTransmitting: this.voiceUi.transmitting,
+          voiceCanTransmit: this.voiceUi.canTransmit,
+          voiceSpeakingLocal: this.voiceUi.speakingLocal,
+          voiceSpeakingIds: this.voiceUi.speakingIds,
+          voiceMutedIds: this.voiceUi.mutedIds,
+          voiceFailedNames: this.voiceUi.failedNames,
+          voiceError: this.voiceUi.error,
+          voiceNotice: this.voiceUi.notice,
         };
       })(),
       tornMapPanel: (() => {
@@ -10420,6 +10538,39 @@ export class GameEngine {
     if (!this.isWarmingShaders) {
       this.updateFrame(dt);
       this.audio.updateListener(this.camera);
+      if (this.mpClient) {
+        const st = this.mpClient.getState();
+        const activeWorld: WorldAdapter | null = this.prologoActive
+          ? this.prologoPlayerWorld
+          : this.isInOtherSide() && this.level2OtherSide?.isLoaded
+            ? this.level2OtherSide.world
+            : null;
+        this.voiceChat.update(now, {
+          room: st.room,
+          myId: st.playerId,
+          myRole: st.myRole,
+          radioIds: st.voiceRadioIds,
+          voiceMode: this.settings.voiceMode,
+          pttHeld: this.voicePttKeyHeld || this.voicePttTouchHeld,
+          windowFocused: this.windowFocused,
+          docHidden: typeof document !== 'undefined' ? document.hidden : false,
+          isWakeIntro: Boolean(st.room?.phase === 'intro' && !this.mpIntroIsPoolPhase),
+          isPrologoWaiting: Boolean(this.prologoActive && this.prologoCrossed),
+          controlRoomFallback: this.controlRoomFallback,
+          controlRoomStation: this.controlRoomStation,
+          listenerPos:
+            this.camera.position
+              ? {
+                  x: this.camera.position.x,
+                  y: this.camera.position.y,
+                  z: this.camera.position.z,
+                }
+              : null,
+          getRemoteHeadPos: (peerId) => this.remotePlayers.getHeadWorldPosition(peerId),
+          isWallBetween: (a, b) =>
+            activeWorld ? !activeWorld.hasLineOfSight(a.x, a.y, a.z, b.x, b.y, b.z) : false,
+        });
+      }
       if (this.postProcess?.isEnabled()) {
         this.postProcess.render(
           this.elapsed,
@@ -10466,6 +10617,7 @@ export class GameEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('focus', this.onWindowFocus);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
@@ -10503,6 +10655,7 @@ export class GameEngine {
     this.prologueStage.dispose();
     this.mpUnsubEvents?.();
     this.mpUnsubEvents = null;
+    this.voiceChat.dispose();
     this.remotePlayers.dispose();
     this.monsterView.dispose();
     this.audio.dispose();

@@ -14,6 +14,8 @@ import {
   KeyRound,
   LogOut,
   MessageSquare,
+  Mic,
+  MicOff,
   Package,
   Pause,
   Phone,
@@ -32,7 +34,7 @@ import {
 import { CrtStaticCanvas } from './CapturedConsole';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
-import { MAX_CHAT_LENGTH, ChatMessage, formatClockMMSS } from '../shared/protocol';
+import { MAX_CHAT_LENGTH, ChatMessage, RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
 
 const POSTURE_LABELS: Record<Postura, string> = {
   de_pie: 'De pie',
@@ -89,6 +91,7 @@ interface GameHudProps {
   onChatFocusChange?: (focused: boolean) => void;
   chatMessages?: ChatMessage[];
   myPlayerId?: string | null;
+  multiplayerPlayers?: RoomPlayerInfo[];
   isMultiplayerHost?: boolean;
   victory?: MultiplayerVictoryInfo | null;
   onSendChat?: (text: string) => void;
@@ -110,6 +113,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onChatFocusChange,
   chatMessages = [],
   myPlayerId = null,
+  multiplayerPlayers = [],
   isMultiplayerHost = false,
   victory = null,
   onSendChat,
@@ -127,6 +131,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   const canUseChat = Boolean(hud.multiplayer?.canUseChat);
   const matchVictory = Boolean(hud.multiplayer?.matchVictory || victory);
   const isPrologoHoldInteract = Boolean(hud.multiplayer?.prologoInteractIsHold);
+  const speakingNames = (hud.multiplayer?.voiceSpeakingIds ?? [])
+    .map((id) => multiplayerPlayers.find((p) => p.id === id)?.name)
+    .filter((name): name is string => Boolean(name));
+  const voiceFailedNames = hud.multiplayer?.voiceFailedNames ?? [];
 
   useEffect(() => {
     if (!canUseChat || !chatExpanded) {
@@ -417,6 +425,27 @@ export const GameHud: React.FC<GameHudProps> = ({
                 )}
               </button>
             )}
+            {hud.multiplayer.voiceMicActive && (
+              <span
+                className={`inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                  hud.multiplayer.voiceSpeakingLocal || hud.multiplayer.voiceTransmitting
+                    ? 'bg-emerald-950/95 border-emerald-400/80 text-emerald-200'
+                    : 'bg-[#04160b]/90 border-emerald-500/35 text-emerald-300/80'
+                }`}
+                title={
+                  hud.settings.voiceMode === 'ptt'
+                    ? 'Mantén G para hablar'
+                    : 'Micrófono abierto'
+                }
+              >
+                {hud.multiplayer.voiceCanTransmit ? (
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {hud.settings.voiceMode === 'ptt' && <span className="hidden sm:inline">G</span>}
+              </span>
+            )}
             <button
               type="button"
               onClick={onToggleTouchControls}
@@ -457,6 +486,27 @@ export const GameHud: React.FC<GameHudProps> = ({
               El portal se cierra en {hud.multiplayer.prologoClosingSec} s
             </div>
           )}
+
+        {/* Active speakers / voice error strip inside Control Room */}
+        {(speakingNames.length > 0 || voiceFailedNames.length > 0) && (
+          <div className="fixed top-14 left-3 z-20 flex flex-col items-start gap-1 pointer-events-none">
+            {speakingNames.map((name) => (
+              <span
+                key={name}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#04180c]/90 border border-emerald-400/60 text-emerald-200 text-[11px] font-semibold"
+              >
+                <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>{name}</span>
+              </span>
+            ))}
+            {voiceFailedNames.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/90 border border-amber-500/65 text-amber-200 text-[11px] font-semibold">
+                <MicOff className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>Sin voz con {voiceFailedNames.join(', ')}</span>
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Multiplayer Debug Stats Overlay (toggled with P inside 3D Control Room) */}
         {hud.debugStats?.visible && (
@@ -961,6 +1011,23 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </button>
           )}
+          {hud.multiplayer?.voiceMicActive && (
+            <span
+              className={`inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                hud.multiplayer.voiceSpeakingLocal || hud.multiplayer.voiceTransmitting
+                  ? 'bg-emerald-950/95 border-emerald-400/80 text-emerald-200'
+                  : 'bg-slate-900/90 border-slate-700/70 text-slate-300'
+              }`}
+              title={
+                hud.settings.voiceMode === 'ptt'
+                  ? 'Mantén G para hablar'
+                  : 'Micrófono abierto'
+              }
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0" />
+              {hud.settings.voiceMode === 'ptt' && <span className="hidden sm:inline">G</span>}
+            </span>
+          )}
           {!hud.multiplayer && (
             <span className="md:hidden text-xs font-mono-tabular text-sky-300 mr-1 whitespace-nowrap">
               {hud.portalDistance}m
@@ -1015,6 +1082,26 @@ export const GameHud: React.FC<GameHudProps> = ({
             >
               <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>El capturado perdió la señal</span>
+            </div>
+          )}
+
+          {(speakingNames.length > 0 || voiceFailedNames.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {speakingNames.map((name) => (
+                <span
+                  key={name}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-950/90 border border-emerald-400/65 text-emerald-100 text-[11px] font-semibold"
+                >
+                  <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>{name}</span>
+                </span>
+              ))}
+              {voiceFailedNames.length > 0 && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-950/90 border border-amber-500/65 text-amber-200 text-[11px] font-semibold">
+                  <MicOff className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>Sin voz con {voiceFailedNames.join(', ')}</span>
+                </span>
+              )}
             </div>
           )}
 

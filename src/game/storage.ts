@@ -1,5 +1,5 @@
 import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
-import { CameraViewMode, GameSettings, LevelId, QualityLevel, SavedProgress } from './types';
+import { CameraViewMode, GameSettings, LevelId, QualityLevel, SavedProgress, VoiceMode } from './types';
 
 const STORAGE_KEY = 'umbral84_progress_v1';
 const SETTINGS_STORAGE_KEY = 'umbral84_settings_v1';
@@ -19,6 +19,10 @@ function isQualityLevel(value: unknown): value is QualityLevel {
 
 function isCameraViewMode(value: unknown): value is CameraViewMode {
   return value === 'third_person' || value === 'first_person';
+}
+
+function isVoiceMode(value: unknown): value is VoiceMode {
+  return value === 'ptt' || value === 'open';
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -49,6 +53,8 @@ export function getDefaultSettings(
     qualityAuto: true,
     musicVolume: 0.8,
     sfxVolume: 0.9,
+    voiceVolume: 0.9,
+    voiceMode: 'ptt',
     cameraSensitivity: 1.0,
     cameraShake: true,
     cameraView: 'third_person',
@@ -77,6 +83,11 @@ export function loadSettings(
         typeof parsed.sfxVolume === 'number'
           ? clamp(parsed.sfxVolume, 0, 1)
           : defaults.sfxVolume,
+      voiceVolume:
+        typeof parsed.voiceVolume === 'number'
+          ? clamp(parsed.voiceVolume, 0, 1)
+          : defaults.voiceVolume,
+      voiceMode: isVoiceMode(parsed.voiceMode) ? parsed.voiceMode : defaults.voiceMode,
       cameraSensitivity:
         typeof parsed.cameraSensitivity === 'number'
           ? clamp(parsed.cameraSensitivity, 0.5, 2.0)
@@ -106,6 +117,11 @@ export function saveSettings(
       typeof patch.sfxVolume === 'number'
         ? clamp(patch.sfxVolume, 0, 1)
         : current.sfxVolume,
+    voiceVolume:
+      typeof patch.voiceVolume === 'number'
+        ? clamp(patch.voiceVolume, 0, 1)
+        : current.voiceVolume,
+    voiceMode: isVoiceMode(patch.voiceMode) ? patch.voiceMode : current.voiceMode,
     cameraSensitivity:
       typeof patch.cameraSensitivity === 'number'
         ? clamp(patch.cameraSensitivity, 0.5, 2.0)

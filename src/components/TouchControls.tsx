@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { DoorOpen, Eye, Flashlight, Footprints, Map as MapIcon, Radio, ShieldAlert, Sun } from 'lucide-react';
+import { DoorOpen, Eye, Flashlight, Footprints, Map as MapIcon, Mic, Radio, ShieldAlert, Sun } from 'lucide-react';
 import { GameHudState, Postura } from '../game/types';
 
 const TouchPostureIcon: React.FC<{ postura: Postura }> = ({ postura }) => {
@@ -47,6 +47,7 @@ interface TouchControlsProps {
   onInteractHoldChange?: (held: boolean) => void;
   onMeow?: () => void;
   onToggleMap?: () => void;
+  onVoiceHoldChange?: (held: boolean) => void;
 }
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
@@ -65,6 +66,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onInteractHoldChange,
   onMeow,
   onToggleMap,
+  onVoiceHoldChange,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
@@ -72,6 +74,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const focusPointerId = useRef<number | null>(null);
   const sprintPointerId = useRef<number | null>(null);
   const interactHoldPointerId = useRef<number | null>(null);
+  const voiceHoldPointerId = useRef<number | null>(null);
   const stickSprintRef = useRef(false);
   const buttonSprintRef = useRef(false);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -95,8 +98,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         interactHoldPointerId.current = null;
         onInteractHoldChange?.(false);
       }
+      if (voiceHoldPointerId.current !== null) {
+        voiceHoldPointerId.current = null;
+        onVoiceHoldChange?.(false);
+      }
     };
-  }, [onInteractHoldChange]);
+  }, [onInteractHoldChange, onVoiceHoldChange]);
 
   const maxRadius = 38;
   const edgeSprintThreshold = maxRadius * 0.88;
@@ -307,6 +314,46 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               className={`w-5 h-5 shrink-0 ${isTurningValve ? 'text-slate-950' : 'text-sky-300'}`}
             />
             <span>{hud.interactPrompt}</span>
+          </button>
+        )}
+
+        {hud.multiplayer?.voiceMicActive && hud.settings.voiceMode === 'ptt' && (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (voiceHoldPointerId.current !== null) return;
+              voiceHoldPointerId.current = e.pointerId;
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              onVoiceHoldChange?.(true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              if (e.pointerId !== voiceHoldPointerId.current) return;
+              voiceHoldPointerId.current = null;
+              onVoiceHoldChange?.(false);
+            }}
+            onPointerCancel={(e) => {
+              e.stopPropagation();
+              if (e.pointerId !== voiceHoldPointerId.current) return;
+              voiceHoldPointerId.current = null;
+              onVoiceHoldChange?.(false);
+            }}
+            onLostPointerCapture={(e) => {
+              e.stopPropagation();
+              if (e.pointerId !== voiceHoldPointerId.current) return;
+              voiceHoldPointerId.current = null;
+              onVoiceHoldChange?.(false);
+            }}
+            className={`min-h-12 px-4 rounded-xl border text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 select-none transition-colors ${
+              hud.multiplayer.voiceTransmitting
+                ? 'bg-emerald-500 border-emerald-200 text-slate-950'
+                : 'bg-[#0b192c]/90 border-emerald-500/60 text-emerald-100'
+            }`}
+            aria-label="Mantener para hablar"
+          >
+            <Mic className="w-4 h-4 shrink-0" />
+            <span>{hud.multiplayer.voiceTransmitting ? 'Hablando' : 'Hablar'}</span>
           </button>
         )}
 

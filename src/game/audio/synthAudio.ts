@@ -30,6 +30,7 @@ export class RetroSynthAudio {
   private masterFilter: BiquadFilterNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private voiceGain: GainNode | null = null;
 
   // Continuous beds (drone + cold wind + fluorescent hum)
   private droneOsc1: OscillatorNode | null = null;
@@ -100,6 +101,8 @@ export class RetroSynthAudio {
   private unlocked = false;
   private musicVolume = 0.8;
   private sfxVolume = 0.9;
+  private voiceVolume = 0.9;
+  private voiceDuckActive = false;
 
   // Classic 80s dark minor arpeggio (D minor / Phrygian tension)
   private readonly arpNotesForest = [146.83, 174.61, 220.0, 233.08, 220.0, 174.61, 155.56, 130.81];
@@ -121,10 +124,16 @@ export class RetroSynthAudio {
   private readonly _camForward = new THREE.Vector3();
   private readonly _camUp = new THREE.Vector3();
 
-  constructor(initialMuted = false, initialMusicVolume = 0.8, initialSfxVolume = 0.9) {
+  constructor(
+    initialMuted = false,
+    initialMusicVolume = 0.8,
+    initialSfxVolume = 0.9,
+    initialVoiceVolume = 0.9,
+  ) {
     this.muted = initialMuted;
     this.musicVolume = THREE.MathUtils.clamp(initialMusicVolume, 0, 1);
     this.sfxVolume = THREE.MathUtils.clamp(initialSfxVolume, 0, 1);
+    this.voiceVolume = THREE.MathUtils.clamp(initialVoiceVolume, 0, 1);
   }
 
   public unlock(): void {
@@ -159,6 +168,11 @@ export class RetroSynthAudio {
     this.sfxGain.gain.value = this.sfxVolume * 0.92;
     this.sfxGain.connect(this.masterFilter);
 
+    // Voice chat bypasses masterFilter (underwater/lowpass) and music filters, while respecting masterGain mute
+    this.voiceGain = this.ctx.createGain();
+    this.voiceGain.gain.value = this.voiceVolume;
+    this.voiceGain.connect(this.masterGain);
+
     this.noiseBuffer = this.buildSharedNoiseBuffer(this.ctx);
     this.startDrone();
     this.startWindAndHumBeds();
@@ -188,7 +202,8 @@ export class RetroSynthAudio {
             : this.mode === 'pool_day'
               ? 0.48
               : 0.46;
-    return Math.max(0.0001, modeBase * this.musicVolume);
+    const duckFactor = this.voiceDuckActive ? 0.75 : 1.0;
+    return Math.max(0.0001, modeBase * this.musicVolume * duckFactor);
   }
 
   public setMusicVolume(vol: number): void {
@@ -201,6 +216,61 @@ export class RetroSynthAudio {
     this.sfxVolume = THREE.MathUtils.clamp(vol, 0, 1);
     if (!this.ctx || !this.sfxGain) return;
     this.sfxGain.gain.setTargetAtTime(Math.max(0.0001, this.sfxVolume * 0.92), this.ctx.currentTime, 0.08);
+  }
+
+  public setVoiceVolume(vol: number): void {
+    this.voiceVolume = THREE.MathUtils.clamp(vol, 0, 1);
+    if (!this.ctx || !this.voiceGain) return;
+    this.voiceGain.gain.setTargetAtTime(this.voiceVolume, this.ctx.currentTime, 0.06);
+  }
+
+  public setVoiceDucking(active: boolean): void {
+    if (this.voiceDuckActive === active) return;
+    this.voiceDuckActive = active;
+    if (!this.ctx || !this.musicGain) return;
+    this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(), this.ctx.currentTime, 0.08);
+  }
+
+  public getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  public getVoiceGain(): GainNode | null {
+    return this.voiceGain;
+  }
+
+  public playRadioClick(kind: 'start' | 'end'): void {
+    if (!this.ctx || !this.voiceGain || this.muted || this.voiceVolume <= 0.001) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(kind === 'start' ? 1480 : 980, now);
+    osc.frequency.exponentialRampToValueAtTime(kind === 'start' ? 920 : 540, now + 0.045);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(this.voiceGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
+
+    if (this.noiseBuffer) {
+      const burst = this.ctx.createBufferSource();
+      burst.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(kind === 'start' ? 2100 : 1400, now);
+      bp.Q.value = 1.4;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.0001, now);
+      bg.gain.linearRampToValueAtTime(0.08, now + 0.003);
+      bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      burst.connect(bp);
+      bp.connect(bg);
+      bg.connect(this.voiceGain);
+      burst.start(now, Math.random() * 1.2, 0.05);
+    }
   }
 
   public setUnderwaterFilter(active: boolean): void {

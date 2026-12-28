@@ -88,12 +88,15 @@ export interface SubtitleCue {
 }
 
 export type QualityLevel = 'low' | 'medium' | 'high';
+export type VoiceMode = 'ptt' | 'open';
 
 export interface GameSettings {
   quality: QualityLevel;
   qualityAuto: boolean;
   musicVolume: number; // 0 to 1
   sfxVolume: number; // 0 to 1
+  voiceVolume: number; // 0 to 1
+  voiceMode: VoiceMode;
   cameraSensitivity: number; // 0.5 to 2.0
   cameraShake: boolean;
   cameraView: CameraViewMode;
@@ -160,6 +163,15 @@ export interface MultiplayerHudInfo {
   controlRoomMapCooldownSec: number;
   controlRoomFallback: boolean;
   controlRoomStaticBurst: number;
+  voiceMicActive: boolean;
+  voiceTransmitting: boolean;
+  voiceCanTransmit: boolean;
+  voiceSpeakingLocal: boolean;
+  voiceSpeakingIds: string[];
+  voiceMutedIds: string[];
+  voiceFailedNames: string[];
+  voiceError: string | null;
+  voiceNotice: string | null;
 }
 
 export interface GameHudState {

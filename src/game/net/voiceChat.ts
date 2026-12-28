@@ -65,7 +65,8 @@ interface PeerEntry {
   peerId: string;
   name: string;
   pc: RTCPeerConnection;
-  transceiver: RTCRtpTransceiver;
+  /** null on the answering side until the first offer creates it */
+  transceiver: RTCRtpTransceiver | null;
   audioEl: HTMLAudioElement;
   remoteStream: MediaStream | null;
   sourceNode: MediaStreamAudioSourceNode | null;
@@ -94,6 +95,11 @@ interface PeerEntry {
   radioWasSpeaking: boolean;
   radioSilenceSinceMs: number;
   rmsBuf: Uint8Array<ArrayBuffer> | null;
+}
+
+/** Second field of the o= line: identifies the RTCPeerConnection that wrote the SDP. */
+function sdpSessionId(sdp: string): string {
+  return /^o=\S+ (\S+)/m.exec(sdp)?.[1] ?? '';
 }
 
 function makeRadioDistortionCurve(amount = 14): Float32Array<ArrayBuffer> {
@@ -145,6 +151,8 @@ export class VoiceChatManager {
 
   private currentRoomCode: string | null = null;
   private currentMyId: string | null = null;
+  private lastJoinSeq: number | null = null;
+  private readonly signalChains = new Map<string, Promise<void>>();
   private lastWallCheckMs = 0;
   private lastSnapshotKey = '';
   private lastDucking = false;
@@ -336,10 +344,7 @@ export class VoiceChatManager {
 
     for (const entry of this.peers.values()) {
       try {
-        void entry.transceiver.sender.replaceTrack(null);
-        if (entry.transceiver.direction === 'sendrecv') {
-          entry.transceiver.direction = 'recvonly';
-        }
+        void entry.transceiver?.sender.replaceTrack(null).catch(() => {});
       } catch {
         // Ignore
       }
@@ -380,13 +385,7 @@ export class VoiceChatManager {
   private async attachLocalTrackToPeer(entry: PeerEntry, track: MediaStreamTrack): Promise<void> {
     if (entry.pc.signalingState === 'closed') return;
     try {
-      const wasSendCapable =
-        entry.transceiver.direction === 'sendrecv' || entry.transceiver.direction === 'sendonly';
-      await entry.transceiver.sender.replaceTrack(track);
-      if (!wasSendCapable) {
-        entry.transceiver.direction = 'sendrecv';
-        await this.createAndSendOffer(entry);
-      }
+      await entry.transceiver?.sender.replaceTrack(track);
     } catch {
       // Peer renegotiation may retry on next connection recovery
     }
@@ -418,8 +417,12 @@ export class VoiceChatManager {
     }
   }
 
-  /** Synchronizes WebRTC peer connections with the current room roster. Keeps peers alive across lobby returns. */
-  public syncRoom(room: RoomSnapshot | null, myId: string | null): void {
+  /**
+   * Synchronizes WebRTC peer connections with the current room roster. Keeps peers alive across lobby returns.
+   * joinSeq grows with every room_joined message: a new value in the same room means we came back after losing
+   * the socket, so every old connection is rebuilt and we send the offers.
+   */
+  public syncRoom(room: RoomSnapshot | null, myId: string | null, joinSeq = 0): void {
     if (this.disposed) return;
 
     // Left room completely -> tear down everything and stop mic
@@ -435,8 +438,14 @@ export class VoiceChatManager {
       this.teardownRoom();
     }
 
+    const rejoined = this.lastJoinSeq !== null && this.lastJoinSeq !== joinSeq;
+    this.lastJoinSeq = joinSeq;
     this.currentRoomCode = room.code;
     this.currentMyId = myId;
+    if (rejoined) {
+      for (const peerId of Array.from(this.peers.keys())) this.closePeer(peerId);
+      if (this.micActive) this.sendMicState(true);
+    }
 
     if (!this.isWebRtcSupported()) return;
 
@@ -460,8 +469,9 @@ export class VoiceChatManager {
         continue;
       }
       if (this.peers.size >= MAX_VOICE_PEERS) break;
-      const entry = this.createPeer(player.id, player.name, myId);
-      if (myId < player.id) {
+      const initiator = rejoined || myId < player.id;
+      const entry = this.createPeer(player.id, player.name, myId, initiator);
+      if (initiator) {
         void this.createAndSendOffer(entry);
       }
     }
@@ -476,16 +486,15 @@ export class VoiceChatManager {
     this.emitIfChanged();
   }
 
-  private createPeer(peerId: string, name: string, myId: string): PeerEntry {
+  private createPeer(peerId: string, name: string, myId: string, initiator: boolean): PeerEntry {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
-    const transceiver =
-      this.localTrack !== null
-        ? pc.addTransceiver(this.localTrack, {
-            direction: 'sendrecv',
-            streams: this.localStream ? [this.localStream] : undefined,
-          })
-        : pc.addTransceiver('audio', { direction: 'recvonly' });
+    // Always negotiate one two-way line, even without a mic: turning the mic on or off is then only
+    // replaceTrack(), with no renegotiation. The answering side must NOT add its own transceiver:
+    // browsers do not reuse it for the incoming offer and that player would stay mute.
+    const transceiver = initiator
+      ? pc.addTransceiver(this.localTrack ?? 'audio', { direction: 'sendrecv' })
+      : null;
 
     const audioEl = document.createElement('audio');
     audioEl.autoplay = true;
@@ -649,12 +658,19 @@ export class VoiceChatManager {
     }
   }
 
-  public async handleSignal(de: string, datos: VoiceSignalData): Promise<void> {
+  /** Signals from one player are handled strictly one after another. */
+  public handleSignal(de: string, datos: VoiceSignalData): Promise<void> {
+    const next = (this.signalChains.get(de) ?? Promise.resolve()).then(() => this.processSignal(de, datos));
+    this.signalChains.set(de, next);
+    return next;
+  }
+
+  private async processSignal(de: string, datos: VoiceSignalData): Promise<void> {
     if (this.disposed || !this.currentMyId || de === this.currentMyId) return;
-    const entry = this.peers.get(de);
+    let entry = this.peers.get(de);
     if (!entry || entry.pc.signalingState === 'closed') return;
 
-    const pc = entry.pc;
+    let pc = entry.pc;
     const polite = this.currentMyId > de;
 
     try {
@@ -663,14 +679,24 @@ export class VoiceChatManager {
         entry.ignoreOffer = !polite && offerCollision;
         if (entry.ignoreOffer) return;
 
+        // Crossed offers, or the other player rebuilt the connection: answer from a clean one
+        const known = pc.remoteDescription ? sdpSessionId(pc.remoteDescription.sdp) : null;
+        if (offerCollision || (known !== null && known !== sdpSessionId(datos.sdp))) {
+          const name = entry.name;
+          this.closePeer(de);
+          entry = this.createPeer(de, name, this.currentMyId, false);
+          pc = entry.pc;
+        }
+
         await pc.setRemoteDescription({ type: 'offer', sdp: datos.sdp });
         await this.flushPendingRemoteIce(entry);
 
         // Ensure our transceiver matches our mic state when answering
-        if (this.localTrack) {
-          await entry.transceiver.sender.replaceTrack(this.localTrack);
-          entry.transceiver.direction = 'sendrecv';
+        if (!entry.transceiver) {
+          entry.transceiver = pc.getTransceivers()[0] ?? null;
+          if (entry.transceiver) entry.transceiver.direction = 'sendrecv';
         }
+        await entry.transceiver?.sender.replaceTrack(this.localTrack);
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -1055,6 +1081,8 @@ export class VoiceChatManager {
     }
     this.currentRoomCode = null;
     this.currentMyId = null;
+    this.lastJoinSeq = null;
+    this.signalChains.clear();
     this.mutedIds.clear();
     this.disableMic();
     this.voiceError = null;

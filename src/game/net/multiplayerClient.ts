@@ -106,6 +106,7 @@ export interface MultiplayerClientState {
   capturedSecrets: CapturedSecrets | null;
   chatMessages: ChatMessage[];
   voiceRadioIds: string[];
+  joinSeq: number;
   victory: MultiplayerVictoryInfo | null;
   savedSessionCode: string | null;
   pingMs: number | null;
@@ -315,6 +316,7 @@ export class MultiplayerClient {
 
   private pendingOpenMessages: ClientMessage[] = [];
   private stateSeq = 0;
+  private joinSeq = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
@@ -381,6 +383,7 @@ export class MultiplayerClient {
       capturedSecrets: this.capturedSecrets,
       chatMessages: this.chatMessages,
       voiceRadioIds: this.voiceRadioIds,
+      joinSeq: this.joinSeq,
       victory: this.victory,
       savedSessionCode: this.room ? null : (this.storedSession?.code ?? null),
       pingMs: this.pingMs,
@@ -622,6 +625,7 @@ export class MultiplayerClient {
         this.errorMessage = null;
         this.noticeMessage = null;
         this.serverClockOffsetMs = msg.serverTime - Date.now();
+        this.joinSeq += 1;
         this.emitState();
 
         if (msg.room.phase === 'loading') {

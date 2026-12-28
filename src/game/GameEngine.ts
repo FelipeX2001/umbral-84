@@ -3339,7 +3339,7 @@ export class GameEngine {
       },
 
       onStateChange: (st) => {
-        this.voiceChat.syncRoom(st.room, st.playerId);
+        this.voiceChat.syncRoom(st.room, st.playerId, st.joinSeq);
         if (this.isMultiplayer && st.room?.phase === 'lobby') {
           this.exitMultiplayerMatch(true);
           return;

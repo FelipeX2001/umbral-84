@@ -6942,6 +6942,10 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public unlockAudio(): void {
+    this.audio.unlock();
+  }
+
   public toggleMute(): void {
     this.audio.unlock();
     const next = !this.audio.isMuted();

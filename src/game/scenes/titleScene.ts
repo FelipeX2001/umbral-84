@@ -901,12 +901,12 @@ export class TitleScene {
     const parallaxX = this.smoothParallaxX * 0.14;
     const parallaxY = -this.smoothParallaxY * 0.07;
 
-    const baseX = isPortrait ? 0.4 : 0.95;
-    const baseY = isPortrait ? 0.65 : 0.62;
-    const baseZ = isPortrait ? 6.2 : 5.5;
-    const lookX = isPortrait ? 0.0 : -2.25;
-    const lookY = isPortrait ? -2.65 : -0.78;
-    const desiredFov = isPortrait ? 48 : 38;
+    const baseX = isPortrait ? 0.35 : 0.85;
+    const baseY = isPortrait ? 0.65 : 0.58;
+    const baseZ = isPortrait ? 3.7 : 3.0;
+    const lookX = isPortrait ? 0.0 : -2.05;
+    const lookY = isPortrait ? -1.85 : -0.58;
+    const desiredFov = isPortrait ? 52 : 38;
 
     this.currentCameraPos.set(baseX + swayX + parallaxX, baseY + swayY + parallaxY, baseZ);
     this.currentCameraLook.set(lookX, lookY, -7.0);

@@ -1,6 +1,6 @@
 {
   "name": "No Maúlles",
-  "description": "Juego de terror cooperativo para 2 a 5 gatos en Valdeluna, 1984.",
+  "description": "Juego de terror cooperativo en línea para 2 a 5 gatos. Si maúllas, te oyen.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": []
 }

@@ -128,6 +128,21 @@ export default function App() {
   const [mpInitialMode, setMpInitialMode] = useState<'menu' | 'join'>('menu');
   const [mpInitialCode, setMpInitialCode] = useState<string>('');
   const [voiceUi, setVoiceUi] = useState<VoiceUiSnapshot>(INITIAL_VOICE_UI);
+  const [titleStep, setTitleStep] = useState<'poster' | 'menu'>(() => {
+    try {
+      const code = normalizeRoomCode(new URLSearchParams(window.location.search).get('sala'));
+      return code ? 'menu' : 'poster';
+    } catch {
+      return 'poster';
+    }
+  });
+
+  // Returning from a match, character select, or the multiplayer lobby always opens the menu directly
+  useEffect(() => {
+    if (hud.screen !== 'title' || mpLobbyOpen) {
+      setTitleStep('menu');
+    }
+  }, [hud.screen, mpLobbyOpen]);
 
   // Subscribe to MultiplayerClient state & parse ?sala=CODIGO invite link on load
   useEffect(() => {
@@ -616,6 +631,9 @@ export default function App() {
           onEnableVoice={() => void engineRef.current?.enableVoiceMic()}
           onDisableVoice={() => engineRef.current?.disableVoiceMic()}
           onToggleMutePeer={(peerId) => engineRef.current?.toggleVoiceMutePeer(peerId)}
+          titleStep={titleStep}
+          onTitleStepChange={setTitleStep}
+          onUnlockAudio={() => engineRef.current?.unlockAudio()}
         />
       )}
 

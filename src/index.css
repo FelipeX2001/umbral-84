@@ -3,6 +3,7 @@
 @layer base {
   :root {
     --font-display: 'Barlow Condensed', system-ui, sans-serif;
+    --font-anton: 'Anton', system-ui, sans-serif;
     --font-sans: 'DM Sans', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
   }
@@ -25,6 +26,10 @@
 
 .font-display {
   font-family: var(--font-display);
+}
+
+.font-anton {
+  font-family: var(--font-anton);
 }
 
 .font-mono-tabular {
@@ -63,6 +68,11 @@
   filter:
     drop-shadow(0 3px 12px rgba(2, 6, 16, 0.85))
     drop-shadow(0 6px 24px rgba(2, 6, 16, 0.55));
+}
+
+/* Paper-cutout JUGAR button shape (zero border radius) */
+.btn-jugar-cutout {
+  clip-path: polygon(1% 6%, 99% 0, 100% 92%, 2% 100%);
 }
 
 /* Inverted dark-red title reflection rippling slowly as if touching the water */
@@ -123,13 +133,13 @@ html[data-title-flicker="true"] .title-heading {
   }
 }
 
-/* Soft dark gradient behind the frameless menu column (no box, no borders) */
+/* Soft dark gradient behind the frameless poster & menu column (no box, no borders) */
 .title-menu-scrim {
   background: linear-gradient(
     to top,
     rgba(2, 5, 14, 0.92) 0%,
-    rgba(2, 5, 14, 0.72) 48%,
-    rgba(2, 5, 14, 0.24) 78%,
+    rgba(2, 5, 14, 0.74) 48%,
+    rgba(2, 5, 14, 0.28) 78%,
     rgba(2, 5, 14, 0) 100%
   );
 }
@@ -138,39 +148,177 @@ html[data-title-flicker="true"] .title-heading {
   .title-menu-scrim {
     background: linear-gradient(
       to right,
-      rgba(2, 5, 14, 0.88) 0%,
-      rgba(2, 5, 14, 0.62) 42%,
-      rgba(2, 5, 14, 0.16) 72%,
+      rgba(2, 5, 14, 0.90) 0%,
+      rgba(2, 5, 14, 0.72) 38%,
+      rgba(2, 5, 14, 0.30) 70%,
       rgba(2, 5, 14, 0) 100%
     );
   }
 }
 
-/* Keep cover logo + all menu options fitting cleanly without scroll on short landscape phones */
+/* Two-step cover layout sizing: logo shrinks first on short landscape viewports, never the button or menu options */
+.title-cover-stage {
+  --poster-logo-w: clamp(270px, min(40vw, 80vh), 760px);
+  --poster-logo-h: calc(var(--poster-logo-w) * 0.5481);
+  --menu-logo-h: calc(var(--poster-logo-h) * 0.55);
+  --poster-logo-pad-y: clamp(2rem, 9vh, 5.5rem);
+  --poster-gap-after-logo: clamp(0.85rem, 2.4vh, 1.5rem);
+}
+
+.title-cover-logo-frame {
+  width: var(--poster-logo-w);
+  max-width: 100%;
+  height: var(--poster-logo-h);
+}
+
+.title-cover-logo-scaler {
+  width: 100%;
+  transform-origin: top left;
+  transition: transform 350ms ease-out;
+}
+
+.title-cover-stage[data-step="poster"] .title-cover-logo-scaler {
+  transform: translateY(0) scale(1);
+}
+
+.title-cover-stage[data-step="menu"] .title-cover-logo-scaler {
+  transform: translateY(0) scale(0.55);
+}
+
+.title-cover-poster-layer {
+  top: calc(var(--poster-logo-h) + var(--poster-gap-after-logo));
+  transform: translateY(0);
+  opacity: 1;
+  transition: transform 350ms ease-out, opacity 350ms ease-out;
+}
+
+.title-cover-stage[data-step="menu"] .title-cover-poster-layer {
+  transform: translateY(-10px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.title-cover-menu-layer {
+  top: calc(var(--menu-logo-h) + var(--poster-gap-after-logo));
+  opacity: 0;
+  transform: translateY(14px);
+  pointer-events: none;
+  transition: transform 350ms ease-out, opacity 350ms ease-out;
+}
+
+.title-cover-stage[data-step="menu"] .title-cover-menu-layer {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+/* Desktop/landscape: poster block optically centered vertically; menu pins scaled logo top-left */
+@media (min-width: 768px), (orientation: landscape) and (min-width: 560px) {
+  .title-cover-stage {
+    --poster-below-h: calc(var(--poster-logo-w) * 0.0907 + 112px);
+    --poster-center-shift: max(
+      0px,
+      calc((100vh - (var(--poster-logo-h) + var(--poster-gap-after-logo) + var(--poster-below-h))) * 0.5 - var(--poster-logo-pad-y))
+    );
+  }
+
+  .title-cover-stage[data-step="poster"] .title-cover-shift {
+    transform: translateY(var(--poster-center-shift));
+  }
+
+  .title-cover-stage[data-step="menu"] .title-cover-shift {
+    transform: translateY(0);
+  }
+
+  .title-cover-shift {
+    transition: transform 350ms ease-out;
+  }
+}
+
+/* Portrait phones (e.g. 360x740): cat & reflection stay cleanly above, poster/menu anchored lower */
+@media (max-width: 767px) and (orientation: portrait) {
+  .title-cover-stage {
+    --poster-logo-pad-y: 0px;
+    --poster-gap-after-logo: 0.75rem;
+    --portrait-menu-below-h: 300px;
+    --portrait-poster-below-h: 132px;
+    --portrait-poster-logo-shift: calc(
+      var(--menu-logo-h) + var(--poster-gap-after-logo) + var(--portrait-menu-below-h)
+      - var(--poster-logo-h) - var(--poster-gap-after-logo) - var(--portrait-poster-below-h)
+    );
+  }
+
+  .title-cover-shift {
+    height: calc(var(--menu-logo-h) + var(--poster-gap-after-logo) + var(--portrait-menu-below-h));
+  }
+
+  .title-cover-stage[data-step="poster"] .title-cover-logo-scaler {
+    transform: translateY(var(--portrait-poster-logo-shift)) scale(1);
+  }
+
+  .title-cover-stage[data-step="menu"] .title-cover-logo-scaler {
+    transform: translateY(0) scale(0.55);
+  }
+
+  .title-cover-poster-layer {
+    top: calc(var(--portrait-poster-logo-shift) + var(--poster-logo-h) + var(--poster-gap-after-logo));
+  }
+}
+
+/* Short landscape phones (e.g. 740x360): shrink logo first so button (56px) and options (48px) never shrink or clip */
 @media (max-height: 520px) and (orientation: landscape) {
-  .title-cover-inner {
-    padding-top: 0.45rem;
-    padding-bottom: 0.45rem;
+  .title-cover-stage {
+    --poster-logo-w: clamp(160px, 50vh, 210px);
+    --poster-logo-h: calc(var(--poster-logo-w) * 0.5481);
+    --menu-logo-h: calc(var(--poster-logo-h) * 0.55);
+    --poster-logo-pad-y: 0.5rem;
+    --poster-gap-after-logo: 0.45rem;
+    --poster-below-h: calc(var(--poster-logo-w) * 0.0907 + 96px);
+    --poster-center-shift: max(
+      0px,
+      calc((100vh - (var(--poster-logo-h) + var(--poster-gap-after-logo) + var(--poster-below-h))) * 0.5 - var(--poster-logo-pad-y))
+    );
   }
-  .title-cover-logo {
-    width: clamp(132px, 39vh, 210px) !important;
-    height: auto !important;
+
+  .title-cover-jugar-btn {
+    margin-top: 0.65rem !important;
   }
-  .title-cover-subtitle {
-    margin-top: 0.1rem !important;
-    font-size: 0.62rem !important;
-    line-height: 1.15 !important;
-  }
-  .title-cover-tagline {
-    margin-top: 0.1rem !important;
-    font-size: 0.76rem !important;
-    line-height: 1.15 !important;
-  }
-  .title-cover-nav {
+
+  .title-cover-resume-link {
     margin-top: 0.35rem !important;
-    gap: 0 !important;
   }
+
   .title-cover-item-label {
-    font-size: 1.18rem !important;
+    font-size: 1.5rem !important;
+  }
+
+  .title-cover-back-btn {
+    min-height: 32px !important;
+    padding-top: 0.125rem !important;
+    padding-bottom: 0.125rem !important;
+    margin-top: 0.125rem !important;
+  }
+}
+
+@media (max-height: 410px) and (orientation: landscape) {
+  .title-cover-stage {
+    --poster-logo-w: clamp(150px, 44vh, 190px);
+    --poster-logo-h: calc(var(--poster-logo-w) * 0.5481);
+    --menu-logo-h: calc(var(--poster-logo-h) * 0.55);
+    --poster-logo-pad-y: 0.4rem;
+    --poster-gap-after-logo: 0.35rem;
+  }
+
+  .title-cover-item-label {
+    font-size: 1.42rem !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .title-cover-logo-scaler,
+  .title-cover-poster-layer,
+  .title-cover-menu-layer,
+  .title-cover-shift {
+    transition: none !important;
   }
 }

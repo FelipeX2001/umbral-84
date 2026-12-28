@@ -210,7 +210,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </div>
             <h2
               id="mp-lobby-title"
-              className="font-display text-3xl font-bold tracking-tight text-slate-50 mt-0.5"
+              className="font-anton text-3xl font-normal uppercase tracking-[0.04em] text-slate-50 mt-0.5 leading-tight"
             >
               {room
                 ? room.phase === 'loading'

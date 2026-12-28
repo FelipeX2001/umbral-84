@@ -17,6 +17,7 @@ import { loadProgress } from '../game/storage';
 import { CameraViewMode, GameHudState, GameSettings, QualityLevel, VoiceMode } from '../game/types';
 import { RoomPlayerInfo } from '../shared/protocol';
 import LogoNoMaulles from './LogoNoMaulles';
+import { FraseOyen, TextoJugar } from './TextosNoMaulles';
 
 interface GameModalsProps {
   hud: GameHudState;
@@ -49,6 +50,9 @@ interface GameModalsProps {
   onEnableVoice?: () => void;
   onDisableVoice?: () => void;
   onToggleMutePeer?: (peerId: string) => void;
+  titleStep?: 'poster' | 'menu';
+  onTitleStepChange?: (step: 'poster' | 'menu') => void;
+  onUnlockAudio?: () => void;
 }
 
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
@@ -125,7 +129,7 @@ const OptionsDialog: React.FC<OptionsDialogProps> = ({
         <div className="flex items-center justify-between gap-4">
           <h2
             id="options-panel-title"
-            className="font-display text-3xl font-bold tracking-tight text-slate-50"
+            className="font-anton text-3xl font-normal uppercase tracking-[0.04em] text-slate-50 leading-tight"
           >
             Opciones
           </h2>
@@ -374,6 +378,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onEnableVoice,
   onDisableVoice,
   onToggleMutePeer,
+  titleStep = 'poster',
+  onTitleStepChange,
+  onUnlockAudio,
 }) => {
   const saved = useMemo(() => loadProgress(), [hud.screen]);
   const hasSavedCheckpoint = Boolean(saved.checkpointId);
@@ -383,8 +390,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [activePanel, setActivePanel] = useState<TitlePanel>(null);
   const [pauseOptionsOpen, setPauseOptionsOpen] = useState(false);
   const [activeMenuIndex, setActiveMenuIndex] = useState(0);
-  const [entranceStage, setEntranceStage] = useState<0 | 1 | 2>(2);
   const swipeStartXRef = useRef<number | null>(null);
+  const jugarBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const prevTitleStepRef = useRef<'poster' | 'menu'>(titleStep);
+  const prevScreenRef = useRef<GameHudState['screen']>(hud.screen);
 
   const titleMenuItems = useMemo<TitleMenuItem[]>(() => {
     const items: TitleMenuItem[] = [];
@@ -425,40 +435,40 @@ export const GameModals: React.FC<GameModalsProps> = ({
     return () => window.removeEventListener('keydown', handleEsc, true);
   }, [hud.screen, pauseOptionsOpen]);
 
-  // Staged cover entrance (< 1.5 s total): 3D scene -> title -> menu; instant on reduced-motion or input
+  // Manage focus cleanly when opening title screen or switching between poster and menu
   useEffect(() => {
-    if (hud.screen !== 'title') return;
+    const prevStep = prevTitleStepRef.current;
+    const prevScreen = prevScreenRef.current;
+    prevTitleStepRef.current = titleStep;
+    prevScreenRef.current = hud.screen;
 
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (hud.screen !== 'title' || activePanel || confirmResetOpen) return;
 
-    if (prefersReduced) {
-      setEntranceStage(2);
-      return;
+    if (titleStep === 'poster') {
+      const id = window.requestAnimationFrame(() => {
+        jugarBtnRef.current?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(id);
     }
 
-    setEntranceStage(0);
-    const t1 = window.setTimeout(() => setEntranceStage(1), 300);
-    const t2 = window.setTimeout(() => setEntranceStage(2), 780);
+    if (titleStep === 'menu' && (prevStep === 'poster' || prevScreen !== 'title')) {
+      setActiveMenuIndex(0);
+      const id = window.requestAnimationFrame(() => {
+        menuItemRefs.current[0]?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [hud.screen, titleStep, activePanel, confirmResetOpen]);
 
-    const completeNow = () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      setEntranceStage(2);
-    };
+  const handlePosterPlay = useCallback(() => {
+    onUnlockAudio?.();
+    setActiveMenuIndex(0);
+    onTitleStepChange?.('menu');
+  }, [onUnlockAudio, onTitleStepChange]);
 
-    window.addEventListener('keydown', completeNow, { once: true });
-    window.addEventListener('pointerdown', completeNow, { once: true });
-
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.removeEventListener('keydown', completeNow);
-      window.removeEventListener('pointerdown', completeNow);
-    };
-  }, [hud.screen]);
+  const handleBackToPoster = useCallback(() => {
+    onTitleStepChange?.('poster');
+  }, [onTitleStepChange]);
 
   const handleStartStoryClick = useCallback(() => {
     if (hasSavedCheckpoint) {
@@ -485,7 +495,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     [onOpenMultiplayer, onResumeMultiplayerSession],
   );
 
-  // Keyboard navigation on title screen (Arrows + Enter, Escape closes panels)
+  // Keyboard navigation on title screen (Arrows + Enter in menu, Escape closes panels or returns to poster)
   useEffect(() => {
     if (hud.screen !== 'title') return;
 
@@ -497,19 +507,29 @@ export const GameModals: React.FC<GameModalsProps> = ({
         } else if (activePanel) {
           e.preventDefault();
           setActivePanel(null);
+        } else if (titleStep === 'menu') {
+          e.preventDefault();
+          handleBackToPoster();
         }
         return;
       }
 
-      if (confirmResetOpen || activePanel) return;
+      if (confirmResetOpen || activePanel || titleStep !== 'menu') return;
 
       if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault();
-        setActiveMenuIndex((prev) => (prev + 1) % titleMenuItems.length);
+        const next = (activeMenuIndex + 1) % titleMenuItems.length;
+        setActiveMenuIndex(next);
+        menuItemRefs.current[next]?.focus({ preventScroll: true });
       } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        setActiveMenuIndex((prev) => (prev - 1 + titleMenuItems.length) % titleMenuItems.length);
+        const next = (activeMenuIndex - 1 + titleMenuItems.length) % titleMenuItems.length;
+        setActiveMenuIndex(next);
+        menuItemRefs.current[next]?.focus({ preventScroll: true });
       } else if (e.code === 'Enter') {
+        if (document.activeElement instanceof HTMLButtonElement) {
+          return;
+        }
         e.preventDefault();
         const item = titleMenuItems[activeMenuIndex];
         if (item) activateTitleMenuItem(item.id);
@@ -520,23 +540,27 @@ export const GameModals: React.FC<GameModalsProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     hud.screen,
+    titleStep,
     confirmResetOpen,
     activePanel,
     activeMenuIndex,
     titleMenuItems,
     activateTitleMenuItem,
+    handleBackToPoster,
   ]);
 
   if (hud.screen === 'title') {
-    const titleVisible = entranceStage >= 1;
-    const menuVisible = entranceStage >= 2;
+    const isPoster = titleStep === 'poster';
 
     return (
-      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-end md:justify-center landscape:justify-center">
-        {/* Soft borderless dark gradient behind the menu column */}
+      <div
+        data-step={titleStep}
+        className="title-cover-stage fixed inset-0 z-30 pointer-events-none flex flex-col justify-end md:justify-start landscape:justify-start"
+      >
+        {/* Soft borderless dark gradient behind the poster/menu column */}
         <div
           aria-hidden="true"
-          className="title-menu-scrim fixed inset-x-0 bottom-0 h-[56vh] md:inset-y-0 md:left-0 md:right-auto md:h-auto md:w-[50vw] lg:w-[44vw] landscape:inset-y-0 landscape:left-0 landscape:right-auto landscape:h-auto landscape:w-[52vw] pointer-events-none"
+          className="title-menu-scrim fixed inset-x-0 bottom-0 h-[56vh] md:inset-y-0 md:left-0 md:right-auto md:h-auto md:w-[56vw] lg:w-[52vw] landscape:inset-y-0 landscape:left-0 landscape:right-auto landscape:h-auto landscape:w-[56vw] pointer-events-none"
         />
 
         {/* Top-right single sound icon button */}
@@ -550,81 +574,110 @@ export const GameModals: React.FC<GameModalsProps> = ({
           {hud.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </button>
 
-        {/* Frameless left-aligned desktop/landscape / lower-half portrait title & menu */}
-        <div className="title-cover-inner relative z-10 w-full px-6 pb-5 pt-4 sm:px-10 md:py-0 md:pl-14 lg:pl-20 md:max-w-2xl landscape:py-3 landscape:pl-8 landscape:max-w-[52vw]">
-          {/* Official vector logo lockup (static, subtle legibility shadow, no flicker/glow) */}
-          <div
-            className={`transition-all duration-500 ease-out motion-reduce:transition-none ${
-              titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
-            }`}
-          >
-            <h1 className="m-0 select-none">
-              <span className="sr-only">No Maúlles</span>
-              <span aria-hidden="true" className="block">
-                <LogoNoMaulles className="title-cover-logo block w-[clamp(240px,min(38vw,62vh),560px)] h-auto max-w-full title-logo-shadow" />
-              </span>
-            </h1>
-
-            <p className="title-cover-subtitle mt-1.5 sm:mt-2 text-[11px] sm:text-xs font-mono tracking-[0.22em] uppercase text-slate-300/82 title-text-shadow">
-              Valdeluna, 1984
-            </p>
-
-            <p className="title-cover-tagline mt-1.5 sm:mt-2.5 text-sm sm:text-base text-slate-200/92 font-normal title-text-shadow max-w-md">
-              Te están oyendo.
-            </p>
-          </div>
-
-          {/* Frameless vertical text menu (zero boxes, min 44px touch target on mobile, red only on active) */}
-          <nav
-            aria-label="Menú principal"
-            className={`title-cover-nav pointer-events-auto mt-4 sm:mt-8 flex flex-col items-start gap-0.5 sm:gap-2 transition-all duration-500 ease-out motion-reduce:transition-none ${
-              menuVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
-            }`}
-          >
-            {titleMenuItems.map((item, idx) => {
-              const isActive = idx === activeMenuIndex;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onMouseEnter={() => setActiveMenuIndex(idx)}
-                  onFocus={() => setActiveMenuIndex(idx)}
-                  onClick={() => {
-                    setActiveMenuIndex(idx);
-                    activateTitleMenuItem(item.id);
-                  }}
-                  className={`group flex items-center gap-3 text-left min-h-[44px] py-1 pr-4 transition-transform duration-200 motion-reduce:transition-none focus:outline-none ${
-                    isActive ? 'translate-x-1.5' : 'translate-x-0'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-[2px] shrink-0 transition-all duration-200 motion-reduce:transition-none ${
-                      isActive
-                        ? 'w-6 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.65)]'
-                        : 'w-2.5 bg-slate-300/45 group-hover:bg-slate-200/75'
-                    }`}
-                  />
-                  <span className="flex flex-col justify-center">
-                    <span
-                      className={`title-cover-item-label font-display text-[1.6rem] sm:text-3xl font-semibold tracking-wide leading-tight title-text-shadow transition-colors duration-200 ${
-                        isActive
-                          ? 'text-red-400'
-                          : 'text-slate-100/86 group-hover:text-white'
-                      }`}
-                    >
-                      {item.label}
-                    </span>
-                    {item.sublabel && (
-                      <span className="text-[11px] text-slate-300/88 tracking-wide leading-tight title-text-shadow">
-                        {item.sublabel}
-                      </span>
-                    )}
+        {/* Two-step cover stage: poster (logo + FraseOyen + JUGAR) -> menu (55% logo top-left + Anton options) */}
+        <div className="title-cover-inner relative z-10 w-full px-6 pb-5 sm:px-10 md:px-0 md:pl-14 lg:pl-20 landscape:px-0 landscape:pl-8 md:pt-[var(--poster-logo-pad-y)] landscape:pt-[var(--poster-logo-pad-y)]">
+          <div className="title-cover-shift relative w-[var(--poster-logo-w)] max-w-full">
+            {/* Official vector logo lockup (static, subtle legibility shadow, no flicker/glow) */}
+            <div className="title-cover-logo-frame relative">
+              <div className="title-cover-logo-scaler">
+                <h1 className="m-0 select-none">
+                  <span className="sr-only">No Maúlles</span>
+                  <span aria-hidden="true" className="block">
+                    <LogoNoMaulles className="block w-full h-auto title-logo-shadow" />
                   </span>
+                </h1>
+              </div>
+            </div>
+
+            {/* PASO AFICHE */}
+            <div
+              aria-hidden={!isPoster}
+              className="title-cover-poster-layer absolute left-0 right-0 flex flex-col items-start"
+            >
+              <FraseOyen className="block w-[65%] h-auto text-[#FFC933] title-logo-shadow" />
+
+              <button
+                ref={jugarBtnRef}
+                type="button"
+                tabIndex={isPoster ? 0 : -1}
+                onClick={handlePosterPlay}
+                className="title-cover-jugar-btn btn-jugar-cutout pointer-events-auto mt-4 sm:mt-5 inline-flex items-center justify-center min-h-[56px] min-w-[184px] sm:min-w-[216px] px-8 py-3 bg-[#FF4D4F] hover:bg-[#ff6264] active:bg-[#e23b3d] text-[#0B1020] cursor-pointer transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFC933] focus-visible:ring-offset-2 focus-visible:ring-offset-[#050811]"
+              >
+                <TextoJugar className="block w-[clamp(96px,11vw,128px)] h-auto" />
+              </button>
+
+              {savedMultiplayerCode && onResumeMultiplayerSession && (
+                <button
+                  type="button"
+                  tabIndex={isPoster ? 0 : -1}
+                  onClick={() => {
+                    onUnlockAudio?.();
+                    onResumeMultiplayerSession();
+                  }}
+                  className="title-cover-resume-link pointer-events-auto mt-2.5 py-1.5 text-left text-xs sm:text-sm font-medium text-[#F4ECD8]/85 hover:text-[#FFC933] underline underline-offset-4 decoration-[#F4ECD8]/40 hover:decoration-[#FFC933] title-text-shadow cursor-pointer transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFC933]"
+                >
+                  Volver a la partida · Sala {savedMultiplayerCode}
                 </button>
-              );
-            })}
-          </nav>
+              )}
+            </div>
+
+            {/* PASO MENÚ */}
+            <div
+              aria-hidden={isPoster}
+              className="title-cover-menu-layer absolute left-0 whitespace-nowrap flex flex-col items-start"
+            >
+              <nav
+                aria-label="Menú principal"
+                className="title-cover-menu-nav flex flex-col items-start gap-0 sm:gap-1"
+              >
+                {titleMenuItems.map((item, idx) => {
+                  const isActive = idx === activeMenuIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        menuItemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      tabIndex={isPoster ? -1 : 0}
+                      onMouseEnter={() => setActiveMenuIndex(idx)}
+                      onFocus={() => setActiveMenuIndex(idx)}
+                      onClick={() => {
+                        setActiveMenuIndex(idx);
+                        activateTitleMenuItem(item.id);
+                      }}
+                      className="flex flex-col items-start justify-center text-left min-h-[48px] py-0.5 pr-4 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FF4D4F]"
+                    >
+                      <span
+                        className={`title-cover-item-label font-anton text-[1.85rem] sm:text-[2.25rem] lg:text-[2.6rem] font-normal uppercase tracking-[0.04em] leading-none title-text-shadow transition-colors duration-150 motion-reduce:transition-none ${
+                          isActive
+                            ? 'text-[#FF4D4F]'
+                            : 'text-[#F4ECD8] hover:text-[#FF4D4F]'
+                        }`}
+                      >
+                        {item.label}
+                      </span>
+                      {item.sublabel && (
+                        <span className="mt-0.5 text-[11px] font-sans font-medium text-[#F4ECD8]/78 tracking-wide leading-tight title-text-shadow">
+                          {item.sublabel}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <button
+                type="button"
+                tabIndex={isPoster ? -1 : 0}
+                onClick={handleBackToPoster}
+                className="title-cover-back-btn mt-2 sm:mt-3 inline-flex items-center gap-1.5 min-h-[44px] py-1 pr-3 text-xs sm:text-sm font-medium text-[#F4ECD8]/75 hover:text-[#F4ECD8] title-text-shadow cursor-pointer transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFC933]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Volver</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Chapters panel */}
@@ -643,7 +696,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <div className="flex items-center justify-between gap-4">
                 <h2
                   id="chapters-panel-title"
-                  className="font-display text-3xl font-bold tracking-tight text-slate-50"
+                  className="font-anton text-3xl font-normal uppercase tracking-[0.04em] text-slate-50 leading-tight"
                 >
                   Capítulos
                 </h2>
@@ -780,7 +833,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <div className="flex items-center justify-between gap-4">
                 <h2
                   id="controls-panel-title"
-                  className="font-display text-3xl font-bold tracking-tight text-slate-50"
+                  className="font-anton text-3xl font-normal uppercase tracking-[0.04em] text-slate-50 leading-tight"
                 >
                   Controles
                 </h2>

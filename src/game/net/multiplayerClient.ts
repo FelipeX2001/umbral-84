@@ -56,7 +56,7 @@ function getDevPreferredRoleFromUrl(): PlayerRole | undefined {
 
 function getDevInitialZonaFromUrl(): 'bosque' | 'pueblo' | undefined {
   try {
-    if (!import.meta.env?.DEV) return undefined;
+    // Temporal: tambien en el juego publicado, para poder probar el pueblo desde cualquier equipo
     if (typeof window === 'undefined') return undefined;
     const params = new URLSearchParams(window.location.search);
     const zona = params.get('zona');

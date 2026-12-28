@@ -835,6 +835,28 @@ export class GameEngine {
     return compileNow();
   }
 
+  private esperarCuadro(): Promise<void> {
+    if (document.hidden) {
+      return new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let rafId: number | null = null;
+      let timerId: number | null = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        if (timerId !== null) window.clearTimeout(timerId);
+        resolve();
+      };
+      rafId = window.requestAnimationFrame(done);
+      timerId = window.setTimeout(done, 120);
+    });
+  }
+
   private logGpuMetrics(momento: string, dedupeKey?: string): void {
     if (dedupeKey) {
       if (this.matchMomentsLogged.has(dedupeKey)) return;
@@ -1263,6 +1285,7 @@ export class GameEngine {
 
       this.camera.position.copy(viewpoints[0].pos);
       this.camera.lookAt(viewpoints[0].look);
+      this.level2OtherSide.updateAtmosphere(0, this.elapsed, viewpoints[0].look, [], this.reducedMotion);
 
       if (!isAborted() && performance.now() < deadline) {
         await this.awaitWithDeadline(this.compilarEscena(), deadline);
@@ -1270,6 +1293,7 @@ export class GameEngine {
 
       for (const vp of viewpoints) {
         if (isAborted() || performance.now() >= deadline) break;
+        this.level2OtherSide.updateAtmosphere(0, this.elapsed, vp.look, [], this.reducedMotion);
         this.camera.position.copy(vp.pos);
         this.camera.lookAt(vp.look);
         this.moonLight.position.set(vp.look.x + 14, vp.look.y + 24, vp.look.z + 10);
@@ -1298,6 +1322,13 @@ export class GameEngine {
       // Optional warmup: never block match entry
     } finally {
       cleanupShowcase?.();
+      this.level2OtherSide.updateAtmosphere(
+        0,
+        this.elapsed,
+        new THREE.Vector3(INICIO.x, INICIO.y, INICIO.z),
+        [],
+        this.reducedMotion,
+      );
       this.level1Scene.group.visible = savedL1Vis;
       this.level2Scene.group.visible = savedL2Vis;
       this.level2OtherSide.group.visible = savedOtherVis;
@@ -2552,7 +2583,7 @@ export class GameEngine {
         this.mapLoadingProgress = 0.92;
         this.mapLoadingLabel = 'Preparando el bosque...';
         this.emitHud();
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        await this.esperarCuadro();
         if (this.disposed || this.storyStartSeq !== seq) return;
         await this.warmUpLevel2ForestShaders();
       }
@@ -3807,7 +3838,7 @@ export class GameEngine {
         this.mapLoadingProgress = 0.92;
         this.mapLoadingLabel = 'Preparando sala de control...';
         this.emitHud();
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        await this.esperarCuadro();
         if (seq !== this.mpLoadSeq) {
           return;
         }
@@ -3906,7 +3937,7 @@ export class GameEngine {
       this.mapLoadingProgress = 0.96;
       this.mapLoadingLabel = 'Preparando el bosque...';
       this.emitHud();
-      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      await this.esperarCuadro();
       if (seq !== this.mpLoadSeq) {
         return;
       }

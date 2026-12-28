@@ -36,6 +36,7 @@ export class MonsterView {
   public readonly group = new THREE.Group();
   private readonly modelos = new Map<MonsterModel, { escena: THREE.Object3D; clips: THREE.AnimationClip[] }>();
   private readonly actores = new Map<string, Actor>();
+  private fantasmaAnclaMats: Map<THREE.Material, THREE.Material> | null = null;
   private carga: Promise<void> | null = null;
   private sombras = false;
   private tiempo = 0;
@@ -130,14 +131,31 @@ export class MonsterView {
     return out;
   }
 
+  private getFantasmaAnclaMat(orig: THREE.Material): THREE.Material {
+    if (!this.fantasmaAnclaMats) {
+      this.fantasmaAnclaMats = new Map();
+    }
+    let anchor = this.fantasmaAnclaMats.get(orig);
+    if (!anchor) {
+      anchor = orig.clone();
+      anchor.transparent = true;
+      anchor.depthWrite = true;
+      anchor.opacity = OPACIDAD[1];
+      if (anchor.alphaTest > 0) {
+        anchor.alphaTest = anchor.alphaTest * OPACIDAD[1];
+      }
+      this.fantasmaAnclaMats.set(orig, anchor);
+    }
+    return anchor;
+  }
+
   /**
-   * Shows one temporary instance of each loaded monster model (including fantasma's transparent materials)
-   * without creating network actors or playing audio. Returns an idempotent cleanup callback.
+   * Shows one temporary instance of each loaded monster model (including fantasma's persistent anchor
+   * transparent materials) without creating network actors or playing audio. Returns an idempotent cleanup callback.
    */
   public showWarmupShowcase(origin: THREE.Vector3): () => void {
     const tempRoots: THREE.Object3D[] = [];
     const tempMixers: Array<{ mixer: THREE.AnimationMixer; root: THREE.Object3D }> = [];
-    const tempMats: THREE.Material[] = [];
 
     MODELOS.forEach((m, idx) => {
       const base = this.modelos.get(m);
@@ -147,16 +165,9 @@ export class MonsterView {
         if (!(o instanceof THREE.Mesh)) return;
         o.frustumCulled = false;
         if (m !== 'fantasma') return;
-        const cloneMat = (mat: THREE.Material): THREE.Material => {
-          const c = mat.clone();
-          c.transparent = true;
-          c.depthWrite = true;
-          c.opacity = OPACIDAD[1];
-          c.alphaTest = c.alphaTest * OPACIDAD[1];
-          tempMats.push(c);
-          return c;
-        };
-        o.material = Array.isArray(o.material) ? o.material.map(cloneMat) : cloneMat(o.material);
+        o.material = Array.isArray(o.material)
+          ? o.material.map((mat) => this.getFantasmaAnclaMat(mat))
+          : this.getFantasmaAnclaMat(o.material);
       });
       this.ponerSombras(raiz);
       const offsetX = (idx - 1.5) * 2.1;
@@ -183,9 +194,6 @@ export class MonsterView {
         entry.mixer.stopAllAction();
         entry.mixer.uncacheRoot(entry.root);
       }
-      for (const mat of tempMats) {
-        mat.dispose();
-      }
       for (const root of tempRoots) {
         this.group.remove(root);
       }
@@ -194,6 +202,13 @@ export class MonsterView {
 
   public dispose(): void {
     this.clear();
+    if (this.fantasmaAnclaMats) {
+      for (const mat of this.fantasmaAnclaMats.values()) {
+        mat.dispose();
+      }
+      this.fantasmaAnclaMats.clear();
+      this.fantasmaAnclaMats = null;
+    }
     for (const { escena } of this.modelos.values()) escena.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
       o.geometry.dispose();

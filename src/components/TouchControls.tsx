@@ -190,6 +190,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
   const distractReady = hud.allyDistractCooldown <= 0.1;
   const sprintingVisual = (stickEdgeSprint || buttonSprintActive) && !hud.exhausted;
+  const isControlRoom = Boolean(hud.multiplayer?.controlRoomActive);
 
   return (
     <>
@@ -308,128 +309,134 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             <span>Acostarse</span>
           </button>
 
-          {/* Camera View Toggle (1P / 3P) */}
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onToggleView();
-            }}
-            className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              hud.cameraView === 'first_person'
-                ? 'bg-sky-950/90 border-sky-400/70 text-sky-200'
-                : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
-            }`}
-            aria-label="Cambiar entre tercera persona y primera persona"
-          >
-            <Eye className="w-4 h-4" />
-            <span>{hud.cameraView === 'first_person' ? '1P' : '3P'}</span>
-          </button>
+          {!isControlRoom && (
+            <>
+              {/* Camera View Toggle (1P / 3P) */}
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onToggleView();
+                }}
+                className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  hud.cameraView === 'first_person'
+                    ? 'bg-sky-950/90 border-sky-400/70 text-sky-200'
+                    : 'bg-[#060b16]/85 border-slate-700/60 text-slate-300'
+                }`}
+                aria-label="Cambiar entre tercera persona y primera persona"
+              >
+                <Eye className="w-4 h-4" />
+                <span>{hud.cameraView === 'first_person' ? '1P' : '3P'}</span>
+              </button>
 
-          {/* Multiplayer Meow OR Solo Ally Distract */}
-          {hud.multiplayer ? (
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onMeow?.();
-              }}
-              className="min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30"
-              aria-label="Maullar"
-            >
-              <Radio className="w-4 h-4" />
-              <span>Maullar</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                if (distractReady) onAllyDistract();
-              }}
-              disabled={!distractReady}
-              className={`min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                distractReady
-                  ? 'bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30'
-                  : 'bg-[#060b16]/70 border-slate-700/50 text-slate-500'
-              }`}
-            >
-              <Radio className="w-4 h-4" />
-              <span>{distractReady ? 'Distraer' : `${Math.ceil(hud.allyDistractCooldown)}s`}</span>
-            </button>
+              {/* Multiplayer Meow OR Solo Ally Distract */}
+              {hud.multiplayer ? (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onMeow?.();
+                  }}
+                  className="min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30"
+                  aria-label="Maullar"
+                >
+                  <Radio className="w-4 h-4" />
+                  <span>Maullar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (distractReady) onAllyDistract();
+                  }}
+                  disabled={!distractReady}
+                  className={`min-w-12 h-12 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                    distractReady
+                      ? 'bg-[#0b1526]/90 border-amber-400/60 text-amber-200 active:bg-amber-500/30'
+                      : 'bg-[#060b16]/70 border-slate-700/50 text-slate-500'
+                  }`}
+                >
+                  <Radio className="w-4 h-4" />
+                  <span>{distractReady ? 'Distraer' : `${Math.ceil(hud.allyDistractCooldown)}s`}</span>
+                </button>
+              )}
+
+              {/* Torn Map Toggle (appears once the 1st fragment is found) */}
+              {hud.multiplayer && hud.tornMapView?.hasAnyFragment && onToggleMap && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onToggleMap();
+                  }}
+                  className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                    hud.tornMapView.open
+                      ? 'bg-amber-500/90 border-amber-200 text-slate-950'
+                      : 'bg-[#0b1526]/90 border-amber-500/60 text-amber-200'
+                  }`}
+                  aria-label={hud.tornMapView.open ? 'Guardar mapa' : 'Ver mapa'}
+                >
+                  <MapIcon className="w-4 h-4" />
+                  <span>Mapa</span>
+                </button>
+              )}
+
+              {/* Toggle Flashlight On/Off */}
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onToggleFlashlight();
+                }}
+                className={`w-12 h-12 rounded-lg border flex items-center justify-center transition-colors ${
+                  hud.flashlightOn
+                    ? 'bg-[#0b1526]/90 border-sky-400/60 text-sky-300'
+                    : 'bg-[#060b16]/85 border-slate-700/60 text-slate-400'
+                }`}
+                aria-label="Encender o apagar linterna"
+              >
+                <Flashlight className="w-5 h-5" />
+              </button>
+            </>
           )}
-
-          {/* Torn Map Toggle (appears once the 1st fragment is found) */}
-          {hud.multiplayer && hud.tornMapView?.hasAnyFragment && onToggleMap && (
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleMap();
-              }}
-              className={`min-w-12 h-12 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                hud.tornMapView.open
-                  ? 'bg-amber-500/90 border-amber-200 text-slate-950'
-                  : 'bg-[#0b1526]/90 border-amber-500/60 text-amber-200'
-              }`}
-              aria-label={hud.tornMapView.open ? 'Guardar mapa' : 'Ver mapa'}
-            >
-              <MapIcon className="w-4 h-4" />
-              <span>Mapa</span>
-            </button>
-          )}
-
-          {/* Toggle Flashlight On/Off */}
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onToggleFlashlight();
-            }}
-            className={`w-12 h-12 rounded-lg border flex items-center justify-center transition-colors ${
-              hud.flashlightOn
-                ? 'bg-[#0b1526]/90 border-sky-400/60 text-sky-300'
-                : 'bg-[#060b16]/85 border-slate-700/60 text-slate-400'
-            }`}
-            aria-label="Encender o apagar linterna"
-          >
-            <Flashlight className="w-5 h-5" />
-          </button>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {/* Improvised Bat Attack (visible once picked up, only while standing) */}
-          {hud.hasBat && hud.postura === 'de_pie' && (
+        {!isControlRoom && (
+          <div className="flex items-center gap-2.5">
+            {/* Improvised Bat Attack (visible once picked up, only while standing) */}
+            {hud.hasBat && hud.postura === 'de_pie' && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onBatAttack();
+                }}
+                className="h-14 px-4 rounded-xl bg-red-950/90 border border-red-500/70 text-red-100 text-xs font-semibold flex items-center gap-1.5 active:bg-red-800/90 whitespace-nowrap shrink-0"
+              >
+                <ShieldAlert className="w-4 h-4" />
+                <span>Bate</span>
+              </button>
+            )}
+
+            {/* Hold to Focus / Stun Flashlight Beam */}
             <button
               type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onBatAttack();
-              }}
-              className="h-14 px-4 rounded-xl bg-red-950/90 border border-red-500/70 text-red-100 text-xs font-semibold flex items-center gap-1.5 active:bg-red-800/90 whitespace-nowrap shrink-0"
+              onPointerDown={handleFocusDown}
+              onPointerUp={handleFocusEnd}
+              onPointerCancel={handleFocusEnd}
+              onLostPointerCapture={handleFocusEnd}
+              className={`h-16 px-5 rounded-xl border text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                hud.flashlightFocused
+                  ? 'bg-sky-500 border-sky-200 text-slate-950'
+                  : 'bg-[#0b192c]/90 border-sky-400/70 text-sky-100'
+              }`}
             >
-              <ShieldAlert className="w-4 h-4" />
-              <span>Bate</span>
+              <Sun className="w-5 h-5" />
+              <span>Aturdir</span>
             </button>
-          )}
-
-          {/* Hold to Focus / Stun Flashlight Beam */}
-          <button
-            type="button"
-            onPointerDown={handleFocusDown}
-            onPointerUp={handleFocusEnd}
-            onPointerCancel={handleFocusEnd}
-            onLostPointerCapture={handleFocusEnd}
-            className={`h-16 px-5 rounded-xl border text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-              hud.flashlightFocused
-                ? 'bg-sky-500 border-sky-200 text-slate-950'
-                : 'bg-[#0b192c]/90 border-sky-400/70 text-sky-100'
-            }`}
-          >
-            <Sun className="w-5 h-5" />
-            <span>Aturdir</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     </>
   );

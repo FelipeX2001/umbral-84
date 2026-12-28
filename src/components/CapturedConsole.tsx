@@ -14,6 +14,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { MAPA_PROPORCION } from '../game/assets/forest3d/forestMap';
 import { Signo } from '../game/assets/forest3d/forestPuzzles';
@@ -173,6 +174,8 @@ interface CapturedConsoleProps {
   onPause: () => void;
   onReturnToLobby: () => void;
   onLeaveMatch: () => void;
+  inControlRoom?: boolean;
+  onClose?: () => void;
 }
 
 export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
@@ -198,22 +201,46 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   onPause,
   onReturnToLobby,
   onLeaveMatch,
+  inControlRoom = false,
+  onClose,
 }) => {
   const [draft, setDraft] = useState('');
   const [leftTab, setLeftTab] = useState<'signal' | 'map'>('signal');
   const [mapReady, setMapReady] = useState(false);
-  const [lastLocalMarkAt, setLastLocalMarkAt] = useState(0);
+  const [lastClientMarkMs, setLastClientMarkMs] = useState(0);
   const [cooldownNow, setCooldownNow] = useState(() => Date.now());
   const [mapHint, setMapHint] = useState<string | null>(null);
+  const lastSeenServerMarkAtRef = useRef<number | null>(null);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const openZones = React.useMemo(() => getOpenZones(tornMap), [tornMap]);
   const openKey = React.useMemo(() => getOpenZonesKey(openZones), [openZones]);
   const hasMapFragments = hasAnyFragment(tornMap);
-  const activeMarkAt = Math.max(lastLocalMarkAt, tornMap?.marcaCapturado?.at ?? 0);
-  const cooldownRemainingMs = Math.max(0, MAP_MARK_COOLDOWN_MS - (cooldownNow - activeMarkAt));
-  const cooldownActive = activeMarkAt > 0 && cooldownRemainingMs > 0;
+  const serverMarkAt = tornMap?.marcaCapturado?.at ?? null;
+
+  // Record client clock only when a new mark arrives from the server (never compare server `at` to Date.now()).
+  useEffect(() => {
+    if (lastSeenServerMarkAtRef.current === null) {
+      // Initial mount/reconnect: remember token without comparing server clock to client clock.
+      lastSeenServerMarkAtRef.current = serverMarkAt;
+      return;
+    }
+    if (serverMarkAt !== null && serverMarkAt !== lastSeenServerMarkAtRef.current) {
+      lastSeenServerMarkAtRef.current = serverMarkAt;
+      const now = Date.now();
+      setLastClientMarkMs(now);
+      setCooldownNow(now);
+    } else if (serverMarkAt === null) {
+      lastSeenServerMarkAtRef.current = null;
+    }
+  }, [serverMarkAt]);
+
+  const cooldownRemainingMs =
+    lastClientMarkMs > 0
+      ? Math.max(0, MAP_MARK_COOLDOWN_MS - (cooldownNow - lastClientMarkMs))
+      : 0;
+  const cooldownActive = lastClientMarkMs > 0 && cooldownRemainingMs > 0;
 
   // Tick local cooldown display cleanly only while cooldown is active
   useEffect(() => {
@@ -223,6 +250,31 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
     }, 250);
     return () => window.clearInterval(t);
   }, [cooldownActive]);
+
+  // Allow closing with R or Escape when used as overlay inside the 3D control room (not while typing in chat for R)
+  useEffect(() => {
+    if (!inControlRoom || !onClose) return;
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping = Boolean(
+        target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable),
+      );
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (!isTyping && e.code === 'KeyR' && !e.repeat) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
+  }, [inControlRoom, onClose]);
 
   // Repaint CRT map canvas ONLY when switching to the map tab or when fragments change
   useEffect(() => {
@@ -250,8 +302,8 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
     if (!hasMapFragments) return;
     const now = Date.now();
     setCooldownNow(now);
-    if (activeMarkAt > 0 && now - activeMarkAt < MAP_MARK_COOLDOWN_MS) {
-      const waitSec = Math.ceil((MAP_MARK_COOLDOWN_MS - (now - activeMarkAt)) / 1000);
+    if (lastClientMarkMs > 0 && now - lastClientMarkMs < MAP_MARK_COOLDOWN_MS) {
+      const waitSec = Math.ceil((MAP_MARK_COOLDOWN_MS - (now - lastClientMarkMs)) / 1000);
       setMapHint(`Espera ${waitSec} s para mover la marca`);
       return;
     }
@@ -264,7 +316,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
       return;
     }
     setMapHint(null);
-    setLastLocalMarkAt(now);
+    setLastClientMarkMs(now);
     onSetMapMark(u, v);
   };
 
@@ -386,6 +438,17 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
           >
             <Pause className="w-4 h-4" />
           </button>
+          {inControlRoom && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-2.5 rounded border border-emerald-400/60 bg-emerald-950/75 hover:bg-emerald-900/80 text-emerald-100 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors"
+              aria-label="Cerrar consola"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Volver</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -719,7 +782,15 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                 maxLength={MAX_CHAT_LENGTH}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && inControlRoom && onClose) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onClose();
+                    return;
+                  }
+                  e.stopPropagation();
+                }}
                 placeholder="Escribe un mensaje corto..."
                 className="flex-1 min-w-0 rounded bg-[#020b05] border border-emerald-500/45 px-3 py-2 text-xs sm:text-sm text-emerald-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-300"
               />

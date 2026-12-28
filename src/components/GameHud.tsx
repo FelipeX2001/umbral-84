@@ -297,7 +297,180 @@ export const GameHud: React.FC<GameHudProps> = ({
   }
 
   if (hud.screen !== 'playing') return null;
-  if (hud.multiplayer?.role === 'capturado') return null;
+  if (hud.multiplayer?.role === 'capturado') {
+    if (!hud.multiplayer.controlRoomActive || hud.multiplayer.controlRoomConsoleOpen) {
+      return null;
+    }
+    return (
+      <div className="fixed inset-0 pointer-events-none z-20">
+        {/* Minimal Control Room Top Bar: clock, burned hearts, connection warning, mute & pause ONLY */}
+        <header
+          data-ui-control="true"
+          className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#030a06]/88 border-b border-emerald-500/30 flex items-center justify-between gap-2 sm:gap-3"
+        >
+          <div className="flex items-center gap-2 sm:gap-3 text-xs text-emerald-200">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                hud.multiplayer.remainingSec <= 120
+                  ? 'bg-red-950/75 border-red-500/60 text-red-200'
+                  : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
+              }`}
+              title="Tiempo restante de la partida"
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
+            </span>
+
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                  ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
+                  : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
+              }`}
+              title="Corazones quemados"
+            >
+              <Flame
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+              />
+              <span>
+                {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+              </span>
+            </span>
+
+            {(hud.multiplayer.connectionStatus === 'reconnecting' ||
+              hud.multiplayer.connectionStatus === 'unavailable') && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/85 border border-amber-500/65 text-amber-200 text-[11px] whitespace-nowrap">
+                <WifiOff className="w-3 h-3 shrink-0" />
+                <span>Reconectando...</span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleTouchControls}
+              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors ${
+                showTouchControls
+                  ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
+                  : 'bg-[#04160b]/90 border-emerald-500/35 text-emerald-300 hover:bg-emerald-950/70'
+              }`}
+              title="Alternar controles táctiles"
+              aria-label="Alternar controles táctiles"
+            >
+              <Gamepad2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              className="w-9 h-9 rounded-lg bg-[#04160b]/90 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-950/70 flex items-center justify-center transition-colors"
+              aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
+            >
+              {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onPause}
+              className="w-9 h-9 rounded-lg bg-[#04160b]/90 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-950/70 flex items-center justify-center transition-colors"
+              aria-label="Pausar juego"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Contextual Interact Button (Desktop) */}
+        {!showTouchControls && hud.interactPrompt && (
+          <button
+            type="button"
+            data-ui-control="true"
+            onClick={onInteract}
+            className="pointer-events-auto fixed left-1/2 -translate-x-1/2 bottom-20 z-20 min-h-12 px-5 py-2.5 rounded-xl bg-[#04140a]/94 hover:bg-[#072111] border-2 border-emerald-400/80 text-emerald-50 text-sm font-semibold flex items-center gap-3 shadow-xl transition-colors"
+          >
+            <kbd className="min-w-7 h-7 px-2 rounded-md bg-emerald-500/20 border border-emerald-300/80 text-emerald-200 font-bold text-xs flex items-center justify-center">
+              R
+            </kbd>
+            <span className="whitespace-nowrap tracking-wide">{hud.interactPrompt}</span>
+          </button>
+        )}
+
+        {/* Subtitle / Chat alert / Door locked message */}
+        {hud.subtitle && (
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 w-[min(520px,92vw)] px-4 py-2.5 rounded-lg bg-[#030b06]/92 border border-emerald-500/45 text-center ${
+              showTouchControls ? 'top-16' : 'bottom-6'
+            }`}
+          >
+            <p className="text-[11px] font-semibold tracking-wide mb-0.5 text-emerald-400">
+              {hud.subtitle.speaker}
+            </p>
+            <p className="text-xs sm:text-sm text-emerald-100 leading-snug">{hud.subtitle.text}</p>
+          </div>
+        )}
+
+        {/* Victory Overlay (must work even when console is closed) */}
+        {matchVictory && (
+          <div
+            data-ui-control="true"
+            className="pointer-events-auto fixed inset-0 z-40 bg-[#010703]/90 flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-md rounded-lg border-2 border-emerald-400/80 bg-[#031409] p-6 text-center space-y-5 shadow-[0_0_45px_rgba(52,211,153,0.22)] font-mono">
+              <div className="text-xs tracking-[0.25em] uppercase text-emerald-400 font-bold">
+                SEÑAL RESTAURADA · PORTAL ABIERTO
+              </div>
+              <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-emerald-100">
+                ¡ESCAPARON DEL OTRO LADO!
+              </h2>
+              <p className="text-xs sm:text-sm text-emerald-300/90 leading-relaxed">
+                Todos los rescatadores quemaron los corazones y cruzaron el portal a tiempo.
+              </p>
+              <div className="grid grid-cols-2 gap-3 text-left">
+                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                  <div className="text-[10px] text-emerald-500 uppercase">Tiempo total</div>
+                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                    {formatClockMMSS(victory?.elapsedSec ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded border border-emerald-500/35 bg-[#020d06] p-3">
+                  <div className="text-[10px] text-emerald-500 uppercase">Corazones quemados</div>
+                  <div className="font-mono-tabular text-lg font-bold text-emerald-200 mt-0.5">
+                    {victory?.burnedHearts.length ?? hud.multiplayer.burnedHearts}/
+                    {hud.multiplayer.heartsRequired}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                {isMultiplayerHost && onReturnToLobby && (
+                  <button
+                    type="button"
+                    onClick={onReturnToLobby}
+                    className="flex-1 py-3 px-4 rounded bg-emerald-500 hover:bg-emerald-400 text-[#021207] text-xs sm:text-sm font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Volver a la sala</span>
+                  </button>
+                )}
+                {onLeaveMultiplayerRoom && (
+                  <button
+                    type="button"
+                    onClick={onLeaveMultiplayerRoom}
+                    className="flex-1 py-3 px-4 rounded bg-[#020d06] border border-emerald-500/45 hover:bg-emerald-950/60 text-emerald-200 text-xs sm:text-sm font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Salir al menú</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));

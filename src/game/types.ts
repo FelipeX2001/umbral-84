@@ -138,6 +138,10 @@ export interface MultiplayerHudInfo {
   introSkipEligible: number;
   hasVotedSkipIntro: boolean;
   capturedIntroBootSec: number | null;
+  controlRoomActive: boolean;
+  controlRoomConsoleOpen: boolean;
+  controlRoomFallback: boolean;
+  controlRoomStaticBurst: number;
 }
 
 export interface GameHudState {

@@ -153,6 +153,7 @@ export class TornMapTextureManager {
   }
 
   public applyToObject(root: THREE.Object3D): void {
+    let sheetMesh: THREE.Mesh | null = null;
     root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -161,11 +162,37 @@ export class TornMapTextureManager {
           m.map = this.texture;
           m.transparent = true;
           m.alphaTest = 0.05;
-          m.side = THREE.DoubleSide;
+          m.side = THREE.FrontSide;
           m.needsUpdate = true;
+          sheetMesh = obj;
         }
       }
     });
+    if (sheetMesh && !root.getObjectByName('hoja_mapa_reverso')) {
+      const m = sheetMesh as THREE.Mesh;
+      const box = new THREE.Box3().setFromObject(m);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const backGeo = new THREE.PlaneGeometry(
+        Math.max(0.1, size.x || 0.44),
+        Math.max(0.1, size.y || 0.55),
+      );
+      const backMat = new THREE.MeshStandardMaterial({
+        color: 0xc8b99c,
+        roughness: 0.94,
+        metalness: 0.0,
+        side: THREE.FrontSide,
+      });
+      const backMesh = new THREE.Mesh(backGeo, backMat);
+      backMesh.name = 'hoja_mapa_reverso';
+      backMesh.userData.sharedGeometry = false;
+      const localCenter = root.worldToLocal(center);
+      backMesh.position.set(localCenter.x, localCenter.y, localCenter.z - 0.002);
+      backMesh.rotation.set(0, Math.PI, 0);
+      root.add(backMesh);
+    }
   }
 
   public dispose(): void {

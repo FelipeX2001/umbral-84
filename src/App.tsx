@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
-import { CapturedConsole } from './components/CapturedConsole';
+import { CapturedConsole, CrtStaticCanvas } from './components/CapturedConsole';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
@@ -388,11 +388,27 @@ export default function App() {
           />
         )}
 
-      {/* Captured Player 1984 CRT Console */}
+      {/* CRT static burst on entering the 3D control room or switching roles mid-match */}
+      {loadState.status === 'ready' &&
+        isCapturedRole &&
+        hud.multiplayer &&
+        hud.multiplayer.controlRoomStaticBurst > 0.02 && (
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-30 bg-[#020a05] pointer-events-none"
+            style={{ opacity: Math.min(1, hud.multiplayer.controlRoomStaticBurst) }}
+          >
+            <CrtStaticCanvas reducedMotion={hud.reducedMotion} />
+          </div>
+        )}
+
+      {/* Captured Player 1984 CRT Console (overlay when zoomed into pantalla_principal, or full-screen fallback) */}
       {loadState.status === 'ready' &&
         isCapturedRole &&
         (hud.screen === 'playing' || hud.screen === 'paused') &&
-        hud.multiplayer && (
+        hud.multiplayer &&
+        (hud.multiplayer.controlRoomFallback ||
+          (hud.multiplayer.controlRoomActive && hud.multiplayer.controlRoomConsoleOpen)) && (
           <CapturedConsole
             roomCode={hud.multiplayer.roomCode}
             remainingSec={hud.multiplayer.remainingSec}
@@ -409,6 +425,10 @@ export default function App() {
             victory={mpState.victory}
             muted={hud.muted}
             reducedMotion={hud.reducedMotion}
+            inControlRoom={
+              hud.multiplayer.controlRoomActive && !hud.multiplayer.controlRoomFallback
+            }
+            onClose={() => engineRef.current?.closeControlRoomConsole()}
             onToggleMineLamp={() => mpClient.sendPuzzleAction({ action: 'toggle_mine_lamp' })}
             onSetMapMark={(u, v) => mpClient.sendMapSetMark(u, v)}
             onSendChat={(text) => mpClient.sendChat(text)}
@@ -440,12 +460,14 @@ export default function App() {
         />
       )}
 
-      {/* Mobile-first Touch Controls (hidden for capturado CRT console and open lock panel) */}
+      {/* Mobile-first Touch Controls (minimal mode inside 3D control room; hidden when console overlay or lock panel is open) */}
       {loadState.status === 'ready' &&
         hud.screen === 'playing' &&
         showTouchControls &&
-        !isCapturedRole &&
-        !hud.tornMapPanel && (
+        !hud.tornMapPanel &&
+        (!isCapturedRole ||
+          (Boolean(hud.multiplayer?.controlRoomActive) &&
+            !hud.multiplayer?.controlRoomConsoleOpen)) && (
           <TouchControls
             hud={hud}
             onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}

@@ -42,6 +42,7 @@ import { AllyAgent } from './entities/allyAgent';
 import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { MonsterView } from './entities/monsterView';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
+import { CONTROL_ROOM_LIMITS, ControlRoomInteractKind, ControlRoomLevel } from './levels/controlRoom';
 import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
 import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
@@ -157,6 +158,20 @@ export class GameEngine {
   private level1Scene: Level1PoolScene;
   private level2Scene: Level2ForestScene;
   private level2OtherSide: Level2OtherSideScene | null = null;
+  private controlRoom: ControlRoomLevel | null = null;
+  private controlRoomLoadPromise: Promise<boolean> | null = null;
+  private controlRoomFallback = false;
+  private controlRoomActive = false;
+  private controlRoomConsoleOpen = false;
+  private controlRoomZoomT = 0; // 0 walking .. 1 zoomed onto pantalla_principal
+  private controlRoomStaticBurst = 0; // 0..1 arrival/transition static overlay
+  private controlRoomInteractKind: ControlRoomInteractKind | null = null;
+  private controlRoomInteractPrompt: string | null = null;
+  private readonly _ctrlSavedWalkCamPos = new THREE.Vector3();
+  private readonly _ctrlSavedWalkCamLook = new THREE.Vector3();
+  private readonly _ctrlZoomPos = new THREE.Vector3();
+  private readonly _ctrlZoomLook = new THREE.Vector3();
+  private controlRoomRoleSwitching = false;
   private gameplayActorsGroup = new THREE.Group();
   private mapLoadingProgress: number | null = null;
   private mapLoadingLabel = '';
@@ -1257,6 +1272,9 @@ export class GameEngine {
       this.level1Scene.group.visible = true;
       this.level2Scene.group.visible = false;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
+      if (this.controlRoom) this.controlRoom.group.visible = false;
+      this.remotePlayers.group.visible = true;
+      this.scene.environmentIntensity = 0.24;
       this.gameplayActorsGroup.visible = false;
       this.setCameraProjection(this.camera.fov, CAMERA_BALANCE.thirdPersonNear);
       this.titleScene.setCharacter(this.selectedCatId);
@@ -1330,8 +1348,13 @@ export class GameEngine {
     }
     this.level2Scene.group.visible = target === 'level2_forest';
     if (this.level2OtherSide) {
-      this.level2OtherSide.group.visible = target === 'level2_other_side';
+      this.level2OtherSide.group.visible = target === 'level2_other_side' && !this.controlRoomActive;
     }
+    if (this.controlRoom) {
+      this.controlRoom.group.visible = this.controlRoomActive;
+    }
+    this.remotePlayers.group.visible = !this.controlRoomActive;
+    this.scene.environmentIntensity = this.controlRoomActive ? 0.08 : 0.24;
     this.gameplayActorsGroup.visible = isPlayableLevel2;
 
     const mood = LEVEL_BLUEPRINTS[target].environmentMood;
@@ -1852,7 +1875,9 @@ export class GameEngine {
           this.level1Scene.isIntroAssetsLoaded() &&
           (this.introAssetsShadersWarmed || this.isSoftwareGl);
         const forestReady =
-          curState.myRole === 'capturado' || Boolean(this.level2OtherSide?.isLoaded);
+          curState.myRole === 'capturado'
+            ? Boolean(this.controlRoom?.isLoaded || this.controlRoomFallback)
+            : Boolean(this.level2OtherSide?.isLoaded);
 
         if (meInfo?.loaded && introReady && forestReady) {
           const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
@@ -2268,6 +2293,25 @@ export class GameEngine {
         }
       },
 
+      onChatMessage: (message) => {
+        if (!this.isMultiplayer) return;
+        const st = client.getState();
+        if (st.myRole !== 'capturado') return;
+        if (message.senderId === st.playerId) return;
+        if (this.controlRoomActive && !this.controlRoomConsoleOpen) {
+          this.audio.playWalkieCue();
+          this.showSubtitle(
+            {
+              speaker: 'Radio',
+              text: `Mensaje de ${message.senderName}`,
+              tone: 'ally',
+            },
+            3.8,
+          );
+          this.emitHud();
+        }
+      },
+
       onRoleChanged: ({ room, role }) => {
         if (role === 'capturado') {
           if (room.phase === 'loading') {
@@ -2281,30 +2325,7 @@ export class GameEngine {
             return;
           }
           if (room.phase === 'playing') {
-            this.mpLoadSeq += 1;
-            this.mpLoadingActive = false;
-            this.mapLoadingProgress = null;
-            this.mapLoadingLabel = '';
-            this.mapLoadingError = null;
-            this.mpFlashlightLockTimer = 0;
-            this.mpRespawnFadeTimer = 0;
-            this.mpBlackoutCreakDelays.length = 0;
-            this.cinematicFade = 0;
-            this.resetHidingState();
-            this.clearInputs();
-            this.isMultiplayer = true;
-            this.mpRemainingSec = room.remainingSec;
-            this.levelId = 'level2_other_side';
-            this.remotePlayers.clear();
-            this.monsterView.clear();
-            this.ally.rig.root.visible = false;
-            this.playerRig.root.visible = false;
-            this.fpHandRig.root.visible = false;
-            this.screen = 'playing';
-            if (document.pointerLockElement) {
-              document.exitPointerLock?.();
-            }
-            this.emitHud();
+            void this.transitionToCapturedRoleMidMatch(room);
           }
         }
       },
@@ -2566,8 +2587,9 @@ export class GameEngine {
             }
           });
           applyTex(clone);
-          clone.position.set(0, 0.2, 0.34);
-          clone.rotation.set(-0.32, 0, 0);
+          clone.scale.setScalar(0.8);
+          clone.position.set(0, 0.06, 0.42);
+          clone.rotation.set(-0.38, Math.PI, 0);
           const attachParent = this.playerRig.body ?? this.playerRig.root;
           attachParent.add(clone);
           this.localHoldingMapNode = clone;
@@ -2730,8 +2752,15 @@ export class GameEngine {
       }
     }
 
-    // 2. Captured player watches the pool intro then enters the CRT console (no forest or monsters needed)
+    // 2. Captured player loads the 3D control room (with console fallback on failure) before map_loaded
     if (isCaptured) {
+      this.mapLoadingProgress = 0.72;
+      this.mapLoadingLabel = 'Cargando sala de control...';
+      this.emitHud();
+      await this.ensureControlRoomLoaded();
+      if (seq !== this.mpLoadSeq) {
+        return;
+      }
       this.mpLoadingActive = false;
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
@@ -3241,8 +3270,12 @@ export class GameEngine {
       this.applySelectedCharacters(myInfo.catId);
     }
 
-    // Captured player enters full-screen CRT console immediately without forest body or collision
+    // Captured player enters the 3D control room (or full-screen CRT console fallback if loading failed)
     if (myInfo?.role === 'capturado') {
+      const ok = await this.ensureControlRoomLoaded();
+      if (seq !== this.mpLoadSeq) {
+        return;
+      }
       this.mpLoadingActive = false;
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
@@ -3253,8 +3286,14 @@ export class GameEngine {
       this.remotePlayers.clear();
       this.monsterView.clear();
       this.ally.rig.root.visible = false;
-      this.playerRig.root.visible = false;
       this.fpHandRig.root.visible = false;
+      this.resetHidingState();
+      this.closeTornMapPanel();
+      if (ok && this.controlRoom?.isLoaded) {
+        this.enterControlRoomScene(true);
+      } else {
+        this.enterControlRoomFallback();
+      }
       this.screen = 'playing';
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
@@ -3435,6 +3474,515 @@ export class GameEngine {
     });
   }
 
+  private async ensureControlRoomLoaded(): Promise<boolean> {
+    if (this.controlRoom?.isLoaded) {
+      this.controlRoomFallback = false;
+      return true;
+    }
+    if (this.controlRoomLoadPromise) {
+      return this.controlRoomLoadPromise;
+    }
+    const room = new ControlRoomLevel(this.isSoftwareGl);
+    this.controlRoom = room;
+    this.controlRoomLoadPromise = room
+      .load()
+      .then(() => {
+        if (this.disposed || this.controlRoom !== room) {
+          room.dispose();
+          return false;
+        }
+        this.scene.add(room.group);
+        this.controlRoomFallback = false;
+        return true;
+      })
+      .catch((err) => {
+        console.error('[ControlRoom] Error cargando la sala de control 3D. Usando consola completa.', err);
+        if (this.controlRoom === room) {
+          this.controlRoom = null;
+        }
+        room.dispose();
+        this.controlRoomFallback = true;
+        return false;
+      })
+      .finally(() => {
+        this.controlRoomLoadPromise = null;
+      });
+    return this.controlRoomLoadPromise;
+  }
+
+  private enterControlRoomScene(withArrivalStatic: boolean): void {
+    const room = this.controlRoom;
+    if (!room || !room.isLoaded) {
+      this.enterControlRoomFallback();
+      return;
+    }
+    this.controlRoomActive = true;
+    this.controlRoomFallback = false;
+    this.controlRoomConsoleOpen = false;
+    this.controlRoomZoomT = 0;
+    this.controlRoomInteractKind = null;
+    this.controlRoomInteractPrompt = null;
+    this.controlRoomStaticBurst = withArrivalStatic ? 1.0 : 0;
+
+    // Hide forest and other scenes; keep only control room & local cat visible
+    this.level1Scene.group.visible = false;
+    this.level2Scene.group.visible = false;
+    if (this.level2OtherSide) {
+      this.level2OtherSide.group.visible = false;
+    }
+    this.characterSelectGroup.visible = false;
+    room.group.visible = true;
+
+    this.gameplayActorsGroup.visible = true;
+    this.playerRig.root.visible = true;
+    this.ally.rig.root.visible = false;
+    this.remotePlayers.group.visible = false;
+    this.fpHandRig.root.visible = false;
+    this.setPlayerFirstPersonVisibility(false);
+    this.setPlayerNearFade(1.0);
+    if (this.playerRig.flashlightPivot) {
+      this.playerRig.flashlightPivot.visible = false;
+    }
+    if (this.playerRig.batMesh) {
+      this.playerRig.batMesh.visible = false;
+    }
+    this.flashlightOn = false;
+    this.flashlightFocused = false;
+    this.flashlight.intensity = 0;
+    this.flashlightBeamCone.visible = false;
+    this.hasBat = false;
+    this.holdingMap = false;
+    if (this.localHoldingMapNode) {
+      this.localHoldingMapNode.visible = false;
+    }
+    if (this.localCarriedPieceNode) {
+      this.localCarriedPieceNode.visible = false;
+    }
+
+    // Keep room dimly lit by its own 3 real lights only
+    this.hemiLight.intensity = 0;
+    this.moonLight.intensity = 0;
+    this.scene.environmentIntensity = 0.08;
+    this.sceneBgColor.setHex(0x020504);
+    this.sceneFog.color.setHex(0x020504);
+    this.sceneFog.density = 0.012;
+
+    this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
+    this.viewBlend = 0;
+    this.postura = 'de_pie';
+    this.crouchWeight = 0;
+    this.proneWeight = 0;
+    this.lowCeilingSquish = 0;
+    this.playerVelY = 0;
+    this.visualWallPullback = 0;
+    this.cameraObstacleFactor = 1.0;
+
+    const spawn = room.getSpawnPoint();
+    this.playerPos.set(spawn.x, spawn.y, spawn.z);
+    this.playerYaw = spawn.yaw;
+    this.cameraYaw = normalizeAngle(spawn.yaw - Math.PI);
+    this.cameraPitch = 0.2;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      0,
+      0,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
+    this.cameraCurrentPos.y = THREE.MathUtils.clamp(
+      this.cameraCurrentPos.y,
+      CONTROL_ROOM_LIMITS.CAMERA_MIN_Y,
+      CONTROL_ROOM_LIMITS.CAMERA_MAX_Y,
+    );
+    this.camera.position.copy(this.cameraCurrentPos);
+    this.camera.lookAt(this.cameraLookAtCurrent);
+    this.camera.updateMatrixWorld(true);
+
+    this.audio.setMode('paused');
+    if (withArrivalStatic) {
+      this.audio.playCrtBootStatic();
+    }
+  }
+
+  private enterControlRoomFallback(): void {
+    this.controlRoomActive = false;
+    this.controlRoomFallback = true;
+    this.controlRoomConsoleOpen = true;
+    this.controlRoomZoomT = 0;
+    this.controlRoomStaticBurst = 0;
+    this.controlRoomInteractKind = null;
+    this.controlRoomInteractPrompt = null;
+    this.playerRig.root.visible = false;
+    this.ally.rig.root.visible = false;
+    this.fpHandRig.root.visible = false;
+    this.remotePlayers.group.visible = false;
+    if (this.level2OtherSide) {
+      this.level2OtherSide.group.visible = false;
+    }
+    this.flashlight.intensity = 0;
+    this.flashlightBeamCone.visible = false;
+  }
+
+  private async transitionToCapturedRoleMidMatch(room: RoomSnapshot): Promise<void> {
+    if (this.controlRoomRoleSwitching) return;
+    this.controlRoomRoleSwitching = true;
+    const seq = ++this.mpLoadSeq;
+    this.mpLoadingActive = false;
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
+    this.mpFlashlightLockTimer = 0;
+    this.mpRespawnFadeTimer = 0;
+    this.mpBlackoutCreakDelays.length = 0;
+    this.cinematicFade = 0;
+    this.resetHidingState();
+    this.closeTornMapPanel();
+    this.clearInputs();
+    this.isMultiplayer = true;
+    this.mpRemainingSec = room.remainingSec;
+    this.levelId = 'level2_other_side';
+    this.remotePlayers.clear();
+    this.monsterView.clear();
+    this.ally.rig.root.visible = false;
+    this.fpHandRig.root.visible = false;
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    // Show CRT static transition immediately while loading the control room before hiding forest
+    this.controlRoomStaticBurst = 1.0;
+    this.screen = 'playing';
+    this.audio.playCrtBootStatic();
+    this.emitHud();
+
+    const ok = await this.ensureControlRoomLoaded();
+    this.controlRoomRoleSwitching = false;
+    if (seq !== this.mpLoadSeq || this.disposed) return;
+
+    if (ok && this.controlRoom?.isLoaded) {
+      this.enterControlRoomScene(true);
+    } else {
+      this.enterControlRoomFallback();
+    }
+    this.emitHud();
+  }
+
+  public openControlRoomConsole(): void {
+    if (!this.controlRoomActive || this.controlRoomConsoleOpen) return;
+    this.controlRoomConsoleOpen = true;
+    this.controlRoomInteractKind = null;
+    this.controlRoomInteractPrompt = null;
+    this._ctrlSavedWalkCamPos.copy(this.cameraCurrentPos);
+    this._ctrlSavedWalkCamLook.copy(this.cameraLookAtCurrent);
+    this.clearInputs();
+    this.exitPointerLockSafely();
+    this.audio.playWalkieCue();
+    this.emitHud();
+  }
+
+  public closeControlRoomConsole(): void {
+    if (!this.controlRoomActive || !this.controlRoomConsoleOpen) return;
+    this.controlRoomConsoleOpen = false;
+    this.clearInputs();
+    this.emitHud();
+  }
+
+  private disposeControlRoom(): void {
+    this.controlRoomActive = false;
+    this.controlRoomConsoleOpen = false;
+    this.controlRoomFallback = false;
+    this.controlRoomZoomT = 0;
+    this.controlRoomStaticBurst = 0;
+    this.controlRoomInteractKind = null;
+    this.controlRoomInteractPrompt = null;
+    this.controlRoomRoleSwitching = false;
+    this.controlRoomLoadPromise = null;
+    if (this.controlRoom) {
+      this.controlRoom.dispose();
+      this.controlRoom = null;
+    }
+    this.remotePlayers.group.visible = true;
+    this.scene.environmentIntensity = 0.24;
+    if (this.playerRig.flashlightPivot) {
+      this.playerRig.flashlightPivot.visible = true;
+    }
+  }
+
+  private updateControlRoomFrame(dt: number, pausedOverlay: boolean): void {
+    const room = this.controlRoom;
+    if (!room || !room.isLoaded) return;
+
+    // Fade arrival static burst smoothly (held at 1 while mid-match role switch is loading)
+    if (!this.controlRoomRoleSwitching && this.controlRoomStaticBurst > 0) {
+      const prev = this.controlRoomStaticBurst;
+      this.controlRoomStaticBurst = Math.max(0, this.controlRoomStaticBurst - dt * 1.15);
+      if (Math.floor(prev * 12) !== Math.floor(this.controlRoomStaticBurst * 12) || this.controlRoomStaticBurst === 0) {
+        this.emitHud();
+      }
+    }
+
+    // Keep room lights dim and flashlight strictly off
+    this.flashlight.intensity = 0;
+    this.flashlightBeamCone.visible = false;
+    this.hemiLight.intensity = 0;
+    this.moonLight.intensity = 0;
+
+    // Consume inputs strictly when walking (no console overlay, no pause modal)
+    const canControl = !pausedOverlay && !this.controlRoomConsoleOpen && !this.controlRoomRoleSwitching;
+    const input = canControl ? this.collectInput() : null;
+
+    let moveMag = 0;
+    let isSprinting = false;
+    let movedHorizDist = 0;
+
+    if (input) {
+      this.cameraYaw -= input.lookDeltaX;
+      this.cameraPitch = THREE.MathUtils.clamp(
+        this.cameraPitch + input.lookDeltaY,
+        CAMERA_BALANCE.thirdPersonPitchMin,
+        CAMERA_BALANCE.thirdPersonPitchMax,
+      );
+
+      this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
+      if (input.crouchTogglePressed) {
+        const targetPostura: Postura = this.postura === 'agachado' ? 'de_pie' : 'agachado';
+        if (room.world.canChangePosture(targetPostura, this.playerPos.x, this.playerPos.z, this.playerPos.y, PLAYER_BALANCE.actorRadius)) {
+          this.postura = targetPostura;
+        } else {
+          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+        }
+      }
+      if (input.proneTogglePressed) {
+        const targetPostura: Postura = this.postura === 'acostado' ? 'de_pie' : 'acostado';
+        if (room.world.canChangePosture(targetPostura, this.playerPos.x, this.playerPos.z, this.playerPos.y, PLAYER_BALANCE.actorRadius)) {
+          this.postura = targetPostura;
+        } else {
+          this.showSubtitle({ speaker: 'Postura', text: 'No hay espacio', tone: 'system' }, 1.8);
+        }
+      }
+
+      this._forward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+      this._right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+      this._moveVec
+        .set(0, 0, 0)
+        .addScaledVector(this._forward, input.moveY)
+        .addScaledVector(this._right, input.moveX);
+
+      const rawMoveMag = Math.min(1, this._moveVec.length());
+      moveMag = rawMoveMag;
+      const isMoving = rawMoveMag > 0.04;
+      isSprinting = input.sprint && isMoving && this.postura === 'de_pie';
+
+      const postureHeight =
+        this.postura === 'acostado'
+          ? PLAYER_BALANCE.postureMaxHeight.acostado
+          : this.postura === 'agachado'
+            ? PLAYER_BALANCE.postureMaxHeight.agachado
+            : PLAYER_BALANCE.postureMaxHeight.de_pie;
+
+      const prevX = this.playerPos.x;
+      const prevZ = this.playerPos.z;
+      if (isMoving) {
+        this._moveVec.normalize();
+        const moveSpeed = isSprinting
+          ? PLAYER_BALANCE.sprintSpeed
+          : this.postura === 'acostado'
+            ? PLAYER_BALANCE.proneSpeed
+            : this.postura === 'agachado'
+              ? PLAYER_BALANCE.crouchSpeed
+              : PLAYER_BALANCE.walkSpeed;
+        const resolved = room.world.moveActor(
+          this.playerPos.x,
+          this.playerPos.z,
+          this.playerPos.y,
+          this._moveVec.x * moveSpeed * moveMag * dt,
+          this._moveVec.z * moveSpeed * moveMag * dt,
+          PLAYER_BALANCE.actorRadius,
+          postureHeight,
+        );
+        this.playerPos.set(resolved.x, resolved.y, resolved.z);
+        const moveYaw = Math.atan2(this._moveVec.x, this._moveVec.z);
+        const diff = normalizeAngle(moveYaw - this.playerYaw);
+        this.playerYaw = normalizeAngle(this.playerYaw + diff * Math.min(1, dt * 12));
+      }
+      movedHorizDist = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
+
+      // Update nearest interaction target
+      const target = room.getInteractTarget(this.playerPos);
+      const nextKind = target?.kind ?? null;
+      const nextPrompt = target?.prompt ?? null;
+      if (nextKind !== this.controlRoomInteractKind || nextPrompt !== this.controlRoomInteractPrompt) {
+        this.controlRoomInteractKind = nextKind;
+        this.controlRoomInteractPrompt = nextPrompt;
+        this.emitHud();
+      }
+
+      if (input.interactPressed && nextKind) {
+        if (nextKind === 'main_console') {
+          this.openControlRoomConsole();
+        } else if (nextKind === 'cell_door') {
+          this.showSubtitle(
+            { speaker: 'Puerta', text: 'Está cerrada por fuera.', tone: 'system' },
+            2.6,
+          );
+          this.emitHud();
+        }
+      }
+    }
+
+    // Smooth posture weights
+    const postureStep = this.reducedMotion ? 1 : dt / PLAYER_BALANCE.postureTransitionDuration;
+    const targetCrouch = this.postura === 'agachado' ? 1 : 0;
+    const targetProne = this.postura === 'acostado' ? 1 : 0;
+    this.crouchWeight += Math.sign(targetCrouch - this.crouchWeight) * Math.min(Math.abs(targetCrouch - this.crouchWeight), postureStep);
+    this.proneWeight += Math.sign(targetProne - this.proneWeight) * Math.min(Math.abs(targetProne - this.proneWeight), postureStep);
+
+    // Update cat rig & footsteps
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
+    if (movedHorizDist > 0.0005) {
+      const phasePerMeter = isSprinting
+        ? 2.15
+        : this.postura === 'acostado'
+          ? 4.8
+          : this.postura === 'agachado'
+            ? 3.4
+            : 2.55;
+      this.playerAnimPhase += movedHorizDist * phasePerMeter;
+      const currentStride = Math.floor(this.playerAnimPhase / Math.PI);
+      if (currentStride !== this.lastFootstepStep) {
+        this.lastFootstepStep = currentStride;
+        const pace = isSprinting
+          ? 'sprint'
+          : this.postura === 'acostado'
+            ? 'prone'
+            : this.postura === 'agachado'
+              ? 'crouch'
+              : 'walk';
+        this.audio.playCatFootstep(pace);
+      }
+    } else {
+      this.playerAnimPhase += dt * 1.5;
+      this.lastFootstepStep = Math.floor(this.playerAnimPhase / Math.PI);
+    }
+
+    animateCatRig(this.playerRig, {
+      dt,
+      elapsed: this.elapsed,
+      animPhase: this.playerAnimPhase,
+      moveMag,
+      isSprinting,
+      postura: this.postura,
+      crouchWeight: this.crouchWeight,
+      proneWeight: this.proneWeight,
+      aplastado: 0,
+      dangerLevel: 0.1,
+      holdingFlashlight: false,
+      flashlightOn: false,
+      flashlightFocused: false,
+      aimTwistYaw: 0,
+      aimPitch: 0,
+    });
+
+    // 3P chase camera with room wall/ceiling clamping
+    const catH = this.playerRig.height;
+    const postureDrop =
+      catH *
+      (CAMERA_BALANCE.crouchDropRatio * this.crouchWeight +
+        CAMERA_BALANCE.proneDropRatio * this.proneWeight);
+    const tpPitch = THREE.MathUtils.clamp(
+      this.cameraPitch,
+      CAMERA_BALANCE.thirdPersonPitchMin,
+      CAMERA_BALANCE.thirdPersonPitchMax,
+    );
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      tpPitch,
+      catH,
+      this.crouchWeight,
+      this.proneWeight,
+      false,
+      this._camDesiredPos,
+      this._camDesiredLook,
+    );
+    this._camPivot.set(
+      this.playerPos.x,
+      this.playerPos.y + Math.max(0.24, catH * 0.72 - postureDrop * 0.5),
+      this.playerPos.z,
+    );
+    const targetObsFactor = room.world.resolveCameraFactor(
+      this._camPivot.x,
+      this._camPivot.y,
+      this._camPivot.z,
+      this._camDesiredPos.x,
+      this._camDesiredPos.y,
+      this._camDesiredPos.z,
+      0.2,
+      0.16,
+    );
+    const obsSpeed = targetObsFactor < this.cameraObstacleFactor ? 18.0 : 5.5;
+    this.cameraObstacleFactor +=
+      (targetObsFactor - this.cameraObstacleFactor) * (1 - Math.exp(-obsSpeed * dt));
+    if (this.cameraObstacleFactor < 0.995) {
+      this._camDesiredPos.lerpVectors(this._camPivot, this._camDesiredPos, this.cameraObstacleFactor);
+    }
+    this._camDesiredPos.x = THREE.MathUtils.clamp(this._camDesiredPos.x, -4.85, 4.85);
+    this._camDesiredPos.z = THREE.MathUtils.clamp(this._camDesiredPos.z, -3.85, 3.85);
+    this._camDesiredPos.y = THREE.MathUtils.clamp(
+      this._camDesiredPos.y,
+      CONTROL_ROOM_LIMITS.CAMERA_MIN_Y,
+      CONTROL_ROOM_LIMITS.CAMERA_MAX_Y,
+    );
+
+    const dampFactor = 1 - Math.exp(-9.5 * dt);
+    if (!this.controlRoomConsoleOpen && this.controlRoomZoomT <= 0.001) {
+      this.cameraCurrentPos.lerp(this._camDesiredPos, dampFactor);
+      this.cameraLookAtCurrent.lerp(this._camDesiredLook, dampFactor);
+      this.cameraCurrentPos.y = THREE.MathUtils.clamp(
+        this.cameraCurrentPos.y,
+        CONTROL_ROOM_LIMITS.CAMERA_MIN_Y,
+        CONTROL_ROOM_LIMITS.CAMERA_MAX_Y,
+      );
+      this.camera.position.copy(this.cameraCurrentPos);
+      this.camera.lookAt(this.cameraLookAtCurrent);
+    }
+
+    // Smooth 0.4 s camera zoom to/from pantalla_principal
+    const zoomTarget = this.controlRoomConsoleOpen ? 1 : 0;
+    const zoomStep = this.reducedMotion ? 1 : dt / CONTROL_ROOM_LIMITS.CONSOLE_ZOOM_DURATION_SEC;
+    if (this.controlRoomZoomT < zoomTarget) {
+      this.controlRoomZoomT = Math.min(zoomTarget, this.controlRoomZoomT + zoomStep);
+    } else if (this.controlRoomZoomT > zoomTarget) {
+      this.controlRoomZoomT = Math.max(zoomTarget, this.controlRoomZoomT - zoomStep);
+    }
+    if (this.controlRoomZoomT > 0.001) {
+      const eased = easeInOutCubic(this.controlRoomZoomT);
+      const pose = room.getMainConsoleCameraPose();
+      this._ctrlZoomPos.lerpVectors(this._ctrlSavedWalkCamPos, pose.position, eased);
+      this._ctrlZoomLook.lerpVectors(this._ctrlSavedWalkCamLook, pose.lookAt, eased);
+      this._ctrlZoomPos.y = THREE.MathUtils.clamp(
+        this._ctrlZoomPos.y,
+        CONTROL_ROOM_LIMITS.CAMERA_MIN_Y,
+        CONTROL_ROOM_LIMITS.CAMERA_MAX_Y,
+      );
+      this.camera.position.copy(this._ctrlZoomPos);
+      this.camera.lookAt(this._ctrlZoomLook);
+    }
+    this.camera.updateMatrixWorld(true);
+
+    // Update control room lights and frustum-gated <= 8 Hz / 1 Hz screens
+    const radioPowered = Boolean(this.mpClient?.getState().puzzleState?.radioPowered);
+    room.update(dt, this.elapsed, this.camera, this.mpRemainingSec, radioPowered, this.reducedMotion);
+  }
+
   private exitMultiplayerMatch(reopenLobby: boolean): void {
     this.mpLoadSeq += 1;
     this.mpLoadingActive = false;
@@ -3459,6 +4007,9 @@ export class GameEngine {
     if (this.localHoldingMapNode) {
       this.localHoldingMapNode.traverse((c) => {
         if (c instanceof THREE.Mesh) {
+          if (!c.userData?.sharedGeometry) {
+            c.geometry?.dispose();
+          }
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           for (const m of mats) m?.dispose();
         }
@@ -3467,6 +4018,7 @@ export class GameEngine {
       this.localHoldingMapNode = null;
     }
     this.tornMapTexManager.sync(null);
+    this.disposeControlRoom();
     this.playerRig.root.visible = true;
     this.remotePlayers.clear();
     this.monsterView.clear();
@@ -3942,6 +4494,7 @@ export class GameEngine {
     this.mpLoadingActive = false;
     this.resetMultiplayerIntroState();
     this.isMultiplayer = false;
+    this.disposeControlRoom();
     this.mpHidingOccupancy.clear();
     this.resetHidingState();
     this.remotePlayers.clear();
@@ -4235,10 +4788,35 @@ export class GameEngine {
       return;
     }
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
+      if (!this.controlRoomActive || this.controlRoomConsoleOpen) {
+        if (e.code === 'Escape') {
+          if (this.controlRoomActive && this.controlRoomConsoleOpen) {
+            this.closeControlRoomConsole();
+            return;
+          }
+          if (this.screen === 'playing') this.setPaused(true);
+          else if (this.screen === 'paused') this.setPaused(false);
+        }
+        return;
+      }
+      // Walking inside the 3D control room: allow movement, crouch, prone, R, Escape (no flashlight/bat/meow/view/map)
+      if (
+        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
+          e.code,
+        )
+      ) {
+        if (this.screen === 'playing') e.preventDefault();
+      }
+      this.keys.add(e.code);
       if (e.code === 'Escape') {
         if (this.screen === 'playing') this.setPaused(true);
         else if (this.screen === 'paused') this.setPaused(false);
+        return;
       }
+      if (this.screen !== 'playing') return;
+      if (e.code === 'KeyC' && !e.repeat) this.pendingCrouchToggle = true;
+      if (e.code === 'KeyX' && !e.repeat) this.pendingProneToggle = true;
+      if (e.code === 'KeyR' && !e.repeat) this.pendingInteract = true;
       return;
     }
 
@@ -4982,12 +5560,26 @@ export class GameEngine {
       return;
     }
 
+    // In multiplayer, pause overlay never halts the live control room either
+    if (this.screen === 'paused' && this.isMultiplayer && this.controlRoomActive) {
+      this.updateControlRoomFrame(dt, true);
+      this.audio.updateAmbience(dt, 0, false);
+      if (this.subtitleTimer > 0) {
+        this.subtitleTimer -= dt;
+        if (this.subtitleTimer <= 0) this.subtitle = null;
+      }
+      return;
+    }
+
     if (this.screen !== 'playing') {
       return;
     }
 
-    // Captured player operates the full-screen CRT console and has no forest body
+    // Captured player operates the 3D control room (or fallback flat CRT console if GLB failed)
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
+      if (this.controlRoomActive && this.controlRoom?.isLoaded) {
+        this.updateControlRoomFrame(dt, false);
+      }
       this.audio.updateAmbience(dt, 0, false);
       if (this.subtitleTimer > 0) {
         this.subtitleTimer -= dt;
@@ -6929,8 +7521,14 @@ export class GameEngine {
       mapLoadingProgress: this.mapLoadingProgress,
       mapLoadingLabel: this.mapLoadingLabel,
       mapLoadingError: this.mapLoadingError,
-      interactPrompt: isOtherSide ? this.activeInteractPrompt : null,
-      hidingMode: isOtherSide ? this.hidingCameraMode : 'none',
+      interactPrompt: this.controlRoomActive
+        ? this.controlRoomConsoleOpen
+          ? null
+          : this.controlRoomInteractPrompt
+        : isOtherSide
+          ? this.activeInteractPrompt
+          : null,
+      hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
       debugStats:
         isOtherSide && this.showDebugStats
@@ -7008,6 +7606,10 @@ export class GameEngine {
           hasVotedSkipIntro,
           capturedIntroBootSec:
             isIntro && this.mpIntroActive ? this.mpIntroCapturedBootSec : null,
+          controlRoomActive: this.controlRoomActive,
+          controlRoomConsoleOpen: this.controlRoomConsoleOpen,
+          controlRoomFallback: this.controlRoomFallback,
+          controlRoomStaticBurst: this.controlRoomStaticBurst,
         };
       })(),
       tornMapPanel: (() => {
@@ -7252,6 +7854,9 @@ export class GameEngine {
     if (this.localHoldingMapNode) {
       this.localHoldingMapNode.traverse((c) => {
         if (c instanceof THREE.Mesh) {
+          if (!c.userData?.sharedGeometry) {
+            c.geometry?.dispose();
+          }
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           for (const m of mats) m?.dispose();
         }
@@ -7266,6 +7871,7 @@ export class GameEngine {
     this.audio.dispose();
     this.textures.dispose();
     disposeFirstPersonHandRig(this.fpHandRig);
+    this.disposeControlRoom();
     this.level2OtherSide?.dispose();
 
     this.scene.traverse((obj) => {

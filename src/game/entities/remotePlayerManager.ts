@@ -369,8 +369,9 @@ export class RemotePlayerManager {
               }
             });
             applyTexture(clone);
-            clone.position.set(0, 0.2, 0.34);
-            clone.rotation.set(-0.32, 0, 0);
+            clone.scale.setScalar(0.8);
+            clone.position.set(0, 0.06, 0.42);
+            clone.rotation.set(-0.38, Math.PI, 0);
             const attachParent = actor.rig.body ?? actor.rig.root;
             attachParent.add(clone);
             actor.holdingMapNode = clone;
@@ -400,6 +401,9 @@ export class RemotePlayerManager {
     if (actor.holdingMapNode) {
       actor.holdingMapNode.traverse((c) => {
         if (c instanceof THREE.Mesh) {
+          if (!c.userData?.sharedGeometry) {
+            c.geometry?.dispose();
+          }
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           for (const m of mats) m?.dispose();
         }

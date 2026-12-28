@@ -226,6 +226,8 @@ export class Laboratorio {
     if (this.etapa === 'ultimo' && this.ultimo <= 0) this.fin(this.js[0].id);
   }
   private fin(atrapado: string | null): void { this.etapa = 'fin'; this.eventos.push({ tipo: 'fin', atrapado }); }
+  /** Ya paso por el portal: no se mueve ni lo atacan. */
+  yaCruzo(id: string): boolean { return this.cruzaron.has(id); }
   haTerminado(): boolean { return this.etapa === 'fin'; }
   /** Desde aqui el capturado deja el panel y camina: aparece en CONTROL. */
   controlAbierto(): boolean { return this.etapa === 'reunion' || this.etapa === 'palancas' || this.etapa === 'ultimo' || this.etapa === 'fin'; }

@@ -2,9 +2,15 @@ import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
 import type { AccionPrologo, EstadoPrologo, EventoPrologo } from '../game/assets/prologue3d/prologo';
 import type { AccionPueblo, EstadoPueblo, EventoPueblo } from '../game/assets/town3d/townMision';
+import type { AccionLab, EstadoLab, EventoLab } from '../game/assets/lab3d/labMision';
+import type { GuardianSnapshot } from '../game/assets/lab3d/guardian';
 
 export type EventoPuebloCliente = Exclude<EventoPueblo, { tipo: 'ruido' }>;
+export type EventoLabCliente = Exclude<EventoLab, { tipo: 'ruido' | 'dano' | 'trasladar' | 'g_golpe' | 'fin' }>;
 export type {
+  AccionLab,
+  EstadoLab,
+  GuardianSnapshot,
   AccionPrologo,
   AccionPueblo,
   EstadoPrologo,
@@ -58,6 +64,12 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
 
 export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'prologo' | 'playing';
 export type ZonaPartida = 'bosque' | 'pueblo' | 'laboratorio';
+export type ZonaInicial = ZonaPartida;
+/**
+ * false: al salir del pueblo la partida termina en victoria, como hasta ahora.
+ * true: sigue al laboratorio. Cambiar SOLO cuando el cliente ya sepa cargar 'laboratorio_inicio'.
+ */
+export const LAB_TRAS_PUEBLO: boolean = false;
 export type PlayerRole = 'capturado' | 'rescatador';
 export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
 export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';
@@ -344,7 +356,7 @@ export type ClientMessage =
       catId?: CatModelId;
       difficulty?: DifficultyId;
       preferredRole?: PlayerRole;
-      zonaInicial?: 'bosque' | 'pueblo';
+      zonaInicial?: ZonaInicial;
     }
   | {
       type: 'join_room';
@@ -375,6 +387,9 @@ export type ClientMessage =
   | { type: 'map_set_mark'; u: number; v: number }
   | { type: 'prologo_accion'; accion: AccionPrologo }
   | { type: 'pueblo_accion'; accion: AccionPueblo }
+  | { type: 'laboratorio_accion'; accion: AccionLab }
+  /** capturado: la camara que esta mirando, o null. Decide que monstruos se le envian */
+  | { type: 'laboratorio_camara'; id: string | null }
   | { type: 'zona_lista'; zona: ZonaPartida }
   | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
@@ -469,6 +484,38 @@ export type ServerMessage =
       serverTime: number;
     }
   | {
+      type: 'laboratorio_inicio';
+      room: RoomSnapshot;
+      spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
+      playersState: Record<string, RemotePlayerSnapshot>;
+      estado: EstadoLab;
+      remainingSec: number;
+      serverTime: number;
+    }
+  | {
+      type: 'laboratorio_estado';
+      estado: EstadoLab;
+      serverTime: number;
+    }
+  | {
+      type: 'laboratorio_evento';
+      evento: EventoLabCliente;
+      serverTime: number;
+    }
+  | {
+      type: 'laboratorio_aviso';
+      texto: string;
+    }
+  | {
+      /** El servidor movio a este jugador. 'control': el capturado deja el panel y desde ahora camina */
+      type: 'laboratorio_traslado';
+      motivo: 'montacargas' | 'control';
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+    }
+  | {
       type: 'pueblo_estado';
       estado: EstadoPueblo;
       serverTime: number;
@@ -490,6 +537,8 @@ export type ServerMessage =
       heartBurnProgress?: Record<HeartId, number>;
       monsters?: MonsterSnapshot[];
       vida?: number;
+      /** solo en el laboratorio */
+      guardian?: GuardianSnapshot;
     }
   | {
       type: 'monster_event';
@@ -547,6 +596,8 @@ export type ServerMessage =
       elapsedSec: number;
       burnedHearts: HeartId[];
       puzzleState: PublicPuzzleState;
+      /** Final del laboratorio: quien no alcanzo a cruzar, o null si cruzaron todos */
+      laboratorio?: { atrapado: string | null };
       serverTime: number;
     }
   | {
@@ -816,6 +867,46 @@ function parsePuebloAccion(raw: unknown): AccionPueblo | null {
   }
 }
 
+function parseLabAccion(raw: unknown): AccionLab | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const a = raw as Record<string, unknown>;
+  const entero = (v: unknown, max: number): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max;
+  switch (a.accion) {
+    case 'cuchilla':
+      return entero(a.n, 4) ? { accion: 'cuchilla', n: a.n } : null;
+    case 'girar_turbina':
+      return entero(a.n, 2) ? { accion: 'girar_turbina', n: a.n } : null;
+    case 'palanca':
+      return entero(a.n, 2) ? { accion: 'palanca', n: a.n } : null;
+    case 'tomar_carne':
+      return isSafeIdentifier(a.id, 40) ? { accion: 'tomar_carne', id: a.id } : null;
+    case 'tomar_frasco':
+      return isSafeIdentifier(a.id, 40) ? { accion: 'tomar_frasco', id: a.id } : null;
+    case 'telefono':
+      return isSafeIdentifier(a.id, 40) ? { accion: 'telefono', id: a.id } : null;
+    case 'cerrar_puerta':
+      return isSafeIdentifier(a.id, 40) ? { accion: 'cerrar_puerta', id: a.id } : null;
+    case 'maullar_bocina':
+      return entero(a.nota, 3) && typeof a.larga === 'boolean'
+        ? { accion: 'maullar_bocina', nota: a.nota, larga: a.larga }
+        : null;
+    case 'montacargas':
+      return entero(a.piso, 3) ? { accion: 'montacargas', piso: a.piso } : null;
+    case 'apagar_piso':
+      return entero(a.piso, 3) ? { accion: 'apagar_piso', piso: a.piso } : null;
+    case 'probar_carga':
+    case 'usar_carne':
+    case 'soltar_turbina':
+    case 'verter':
+    case 'cegar':
+    case 'anillo':
+      return { accion: a.accion };
+    default:
+      return null;
+  }
+}
+
 function parseVoiceSignalData(raw: unknown): VoiceSignalData | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
@@ -896,9 +987,9 @@ export function parseClientMessage(
       const difficulty =
         obj.difficulty !== undefined && isDifficultyId(obj.difficulty) ? obj.difficulty : undefined;
       const preferredRole = isPlayerRole(obj.preferredRole) ? obj.preferredRole : undefined;
-      let zonaInicial: 'bosque' | 'pueblo' | undefined;
+      let zonaInicial: ZonaInicial | undefined;
       if (obj.zonaInicial !== undefined) {
-        if (obj.zonaInicial !== 'bosque' && obj.zonaInicial !== 'pueblo') {
+        if (!isZonaPartida(obj.zonaInicial)) {
           return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona inicial inválida.' };
         }
         zonaInicial = obj.zonaInicial;
@@ -1122,6 +1213,21 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de pueblo inválida.' };
       }
       return { ok: true, msg: { type: 'pueblo_accion', accion } };
+    }
+
+    case 'laboratorio_accion': {
+      const accion = parseLabAccion(obj.accion);
+      if (!accion) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción de laboratorio inválida.' };
+      }
+      return { ok: true, msg: { type: 'laboratorio_accion', accion } };
+    }
+
+    case 'laboratorio_camara': {
+      if (obj.id !== null && !isSafeIdentifier(obj.id, 40)) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Cámara inválida.' };
+      }
+      return { ok: true, msg: { type: 'laboratorio_camara', id: obj.id } };
     }
 
     case 'zona_lista': {

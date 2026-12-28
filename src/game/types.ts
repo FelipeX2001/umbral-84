@@ -107,6 +107,9 @@ export interface DebugStats {
   fps: number;
   triangles: number;
   calls: number;
+  geometries: number;
+  textures: number;
+  programs: number;
 }
 
 export interface MultiplayerHudInfo {

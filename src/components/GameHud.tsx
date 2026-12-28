@@ -458,6 +458,24 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
+        {/* Multiplayer Debug Stats Overlay (toggled with P inside 3D Control Room) */}
+        {hud.debugStats?.visible && (
+          <div className="fixed left-3 top-14 z-20 px-3 py-2 rounded-md bg-[#030b06]/92 border border-emerald-500/45 text-[11px] font-mono-tabular text-emerald-100 leading-relaxed pointer-events-none">
+            <div className="text-emerald-300 font-semibold">
+              FPS {hud.debugStats.fps} · Tri {hud.debugStats.triangles.toLocaleString('es-ES')} · Calls{' '}
+              {hud.debugStats.calls}
+            </div>
+            <div className="text-emerald-200/90">
+              Geo {hud.debugStats.geometries} · Tex {hud.debugStats.textures} · Prog {hud.debugStats.programs}
+            </div>
+            <div className="text-emerald-200/80">
+              Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z{' '}
+              {hud.debugStats.z.toFixed(2)}
+            </div>
+            <div className="text-[10px] text-emerald-400/75">R Estación · P Ocultar</div>
+          </div>
+        )}
+
         {/* Contextual Interact Button (Desktop, walking only) */}
         {!showTouchControls && !activeStation && hud.interactPrompt && (
           <button
@@ -1175,7 +1193,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Exploration Debug Stats Overlay (toggled with P in El Otro Lado only) */}
+      {/* Exploration & Multiplayer Debug Stats Overlay (toggled with P) */}
       {hud.debugStats?.visible && (
         <div
           className={`fixed left-3 z-20 px-3 py-2 rounded-md bg-[#050a14]/88 border border-slate-700/70 text-[11px] font-mono-tabular text-slate-200 leading-relaxed pointer-events-none ${
@@ -1184,6 +1202,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         >
           <div className="text-sky-300 font-semibold">
             FPS {hud.debugStats.fps} · Tri {hud.debugStats.triangles.toLocaleString('es-ES')} · Calls {hud.debugStats.calls}
+          </div>
+          <div className="text-emerald-300">
+            Geo {hud.debugStats.geometries} · Tex {hud.debugStats.textures} · Prog {hud.debugStats.programs}
           </div>
           <div className="text-slate-300">
             Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z {hud.debugStats.z.toFixed(2)}

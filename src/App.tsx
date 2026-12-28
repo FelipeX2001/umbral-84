@@ -306,7 +306,7 @@ export default function App() {
       {loadState.status === 'ready' &&
         (hud.mapLoadingProgress !== null || hud.mapLoadingError !== null) &&
         mpState.room?.phase !== 'loading' && (
-          <div className="fixed inset-0 z-50 bg-[#040812]/94 flex flex-col items-center justify-center p-6 text-center">
+          <div className="fixed inset-0 z-50 bg-[#040812] flex flex-col items-center justify-center p-6 text-center">
             <div className="w-full max-w-xs space-y-3">
               <h2 className="font-display text-3xl font-bold tracking-tight text-slate-50">
                 {hud.mapLoadingLabel.includes('piscina') ||

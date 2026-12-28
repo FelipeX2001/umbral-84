@@ -481,6 +481,14 @@ export class TitleScene {
     }
   }
 
+  public getDemonReflectionRoot(): THREE.Object3D {
+    return this.demonReflectionHolder;
+  }
+
+  public getCatRoots(): THREE.Object3D[] {
+    return [this.catRig.root, this.catReflectionHolder];
+  }
+
   public leave(level1: Level1PoolScene, camera: THREE.PerspectiveCamera, audio?: RetroSynthAudio): void {
     this.group.visible = false;
     this.lightsFlickering = false;

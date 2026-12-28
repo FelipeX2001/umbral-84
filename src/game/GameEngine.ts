@@ -13,7 +13,7 @@ import {
   setCharacterRigFirstPersonHidden,
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
-import { INICIO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
+import { INICIO, LAGO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
 import { WorldCollision } from './assets/forest3d/worldCollision';
 import {
   crearColisionesPrologo,
@@ -516,6 +516,15 @@ export class GameEngine {
   private readonly _monsterDistBuf: number[] = [];
   private disposed = false;
   private isWarmingShaders = false;
+  private readonly bootPerfMs = performance.now();
+  private level2ForestWarmedUp = false;
+  private otherSideWarmedUp = false;
+  private controlRoomWarmedUp = false;
+  private poolGpuReleaseTimer: number | null = null;
+  private mpMetrics5sTimer: number | null = null;
+  private titleReadyLogged = false;
+  private pendingWakeMetricLog = false;
+  private readonly matchMomentsLogged = new Set<string>();
   private frameId = 0;
   private lastTimestamp = 0;
   private elapsed = 0;
@@ -808,24 +817,696 @@ export class GameEngine {
   }
 
   /**
-   * Pre-warms GPU shaders asynchronously during the loading screen for all 4 scenes
-   * (portada, selección, intro, bosque) with their lights visible so there are zero first-frame hitches.
+   * Compiles the active scene matching the real draw target: when post-processing is active,
+   * activates HorrorPostProcess's scene render target synchronously for compileAsync and
+   * immediately restores the previous render target before awaiting completion.
+   */
+  private compilarEscena(): Promise<void> {
+    const compileNow = (): Promise<void> => {
+      if (typeof this.renderer.compileAsync === 'function') {
+        return this.renderer.compileAsync(this.scene, this.camera).then(() => undefined);
+      }
+      this.renderer.compile(this.scene, this.camera);
+      return Promise.resolve();
+    };
+    if (this.postProcess?.isEnabled()) {
+      return this.postProcess.withSceneRenderTarget(compileNow);
+    }
+    return compileNow();
+  }
+
+  private logGpuMetrics(momento: string, dedupeKey?: string): void {
+    if (dedupeKey) {
+      if (this.matchMomentsLogged.has(dedupeKey)) return;
+      this.matchMomentsLogged.add(dedupeKey);
+    }
+    const elapsedSec = ((performance.now() - this.bootPerfMs) / 1000).toFixed(2);
+    const { geometries, textures } = this.renderer.info.memory;
+    const programs = this.renderer.info.programs?.length ?? 0;
+    console.info(
+      `[Umbral84][GPU] ${momento} | t=${elapsedSec}s | geo=${geometries} | tex=${textures} | prog=${programs}`,
+    );
+  }
+
+  private cancelPoolGpuRelease(): void {
+    if (this.poolGpuReleaseTimer !== null) {
+      window.clearTimeout(this.poolGpuReleaseTimer);
+      this.poolGpuReleaseTimer = null;
+    }
+  }
+
+  private cancelMatch5sMetricLog(): void {
+    if (this.mpMetrics5sTimer !== null) {
+      window.clearTimeout(this.mpMetrics5sTimer);
+      this.mpMetrics5sTimer = null;
+    }
+  }
+
+  private scheduleMatch5sMetricLog(): void {
+    this.cancelMatch5sMetricLog();
+    this.mpMetrics5sTimer = window.setTimeout(() => {
+      this.mpMetrics5sTimer = null;
+      if (this.disposed || !this.isMultiplayer || this.screen !== 'playing') return;
+      this.logGpuMetrics('5 s después de iniciar la partida', 'partida_5s');
+    }, 5000);
+  }
+
+  private collectObjectGpuRefs(
+    root: THREE.Object3D | null | undefined,
+    out: Set<THREE.BufferGeometry | THREE.Texture>,
+  ): void {
+    if (!root) return;
+    const addMaterialTextures = (mat: THREE.Material | null | undefined) => {
+      if (!mat) return;
+      for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+        if (value instanceof THREE.Texture) {
+          out.add(value);
+        }
+      }
+      const uniforms = (mat as THREE.ShaderMaterial).uniforms;
+      if (uniforms && typeof uniforms === 'object') {
+        for (const u of Object.values(uniforms)) {
+          if (u && typeof u === 'object' && (u as { value?: unknown }).value instanceof THREE.Texture) {
+            out.add((u as { value: THREE.Texture }).value);
+          }
+        }
+      }
+    };
+
+    root.traverse((obj) => {
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo instanceof THREE.BufferGeometry) {
+        out.add(geo);
+      }
+      const rawMat = (obj as THREE.Mesh).material;
+      if (Array.isArray(rawMat)) {
+        for (const m of rawMat) addMaterialTextures(m);
+      } else if (rawMat) {
+        addMaterialTextures(rawMat);
+      }
+    });
+  }
+
+  /**
+   * Releases GPU buffers and textures under `raiz` without duplicates, skipping anything
+   * referenced in `excluidos`. Never disposes materials or removes objects/references so
+   * Three.js automatically re-uploads geometry/textures on the next draw.
+   */
+  private liberarGpu(
+    raiz: THREE.Object3D,
+    excluidos: Set<THREE.BufferGeometry | THREE.Texture>,
+    vistos: Set<THREE.BufferGeometry | THREE.Texture> = new Set(),
+  ): void {
+    const releaseMaterialTextures = (mat: THREE.Material | null | undefined) => {
+      if (!mat) return;
+      const disposeTex = (val: unknown) => {
+        if (!(val instanceof THREE.Texture)) return;
+        if ((val as unknown as { isRenderTargetTexture?: boolean }).isRenderTargetTexture) return;
+        if (excluidos.has(val) || vistos.has(val)) return;
+        vistos.add(val);
+        val.dispose();
+        // Guarantee Three.js re-uploads on next draw even if version was 0
+        if (val.image != null && val.version === 0) {
+          val.needsUpdate = true;
+        }
+      };
+
+      for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+        disposeTex(value);
+      }
+      const uniforms = (mat as THREE.ShaderMaterial).uniforms;
+      if (uniforms && typeof uniforms === 'object') {
+        for (const u of Object.values(uniforms)) {
+          if (u && typeof u === 'object') {
+            disposeTex((u as { value?: unknown }).value);
+          }
+        }
+      }
+    };
+
+    raiz.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj.geometry && !excluidos.has(obj.geometry) && !vistos.has(obj.geometry)) {
+        vistos.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      const rawMat = obj.material;
+      if (Array.isArray(rawMat)) {
+        for (const m of rawMat) releaseMaterialTextures(m);
+      } else if (rawMat) {
+        releaseMaterialTextures(rawMat);
+      }
+    });
+  }
+
+  private releasePoolGpuResources(): void {
+    if (this.disposed || this.isWarmingShaders) return;
+    if (!this.isMultiplayer || this.screen !== 'playing') return;
+    if (
+      this.level1Scene.group.visible ||
+      this.prologueStage.group.visible ||
+      this.titleScene.group.visible
+    ) {
+      return;
+    }
+
+    const excluidos = new Set<THREE.BufferGeometry | THREE.Texture>();
+    // Shared procedural textures and scene environment
+    excluidos.add(this.textures.forestGround);
+    excluidos.add(this.textures.poolTiles);
+    excluidos.add(this.textures.concreteDeck);
+    excluidos.add(this.textures.bark);
+    excluidos.add(this.textures.sporeParticle);
+    excluidos.add(this.textures.contactShadow);
+    excluidos.add(this.textures.softHalo);
+    if (this.scene.environment instanceof THREE.Texture) {
+      excluidos.add(this.scene.environment);
+    }
+
+    // Cats (by reference)
+    this.collectObjectGpuRefs(this.playerRig.root, excluidos);
+    this.collectObjectGpuRefs(this.ally.rig.root, excluidos);
+    this.collectObjectGpuRefs(this.fpHandRig.root, excluidos);
+    this.collectObjectGpuRefs(this.remotePlayers.group, excluidos);
+    this.collectObjectGpuRefs(this.characterSelectGroup, excluidos);
+    this.collectObjectGpuRefs(this.level1Scene.introActorsGroup, excluidos);
+    for (const catRoot of this.titleScene.getCatRoots()) {
+      this.collectObjectGpuRefs(catRoot, excluidos);
+    }
+
+    // Everything used by El Otro Lado, MonsterView, and the 3D control room
+    this.collectObjectGpuRefs(this.level2OtherSide?.group, excluidos);
+    this.collectObjectGpuRefs(this.controlRoom?.group, excluidos);
+    this.collectObjectGpuRefs(this.monsterView.group, excluidos);
+    for (const templateRoot of this.monsterView.getTemplateRoots()) {
+      this.collectObjectGpuRefs(templateRoot, excluidos);
+    }
+
+    const vistos = new Set<THREE.BufferGeometry | THREE.Texture>();
+    const targets: THREE.Object3D[] = [
+      ...this.level1Scene.getPoolReleaseRoots(),
+      this.titleScene.getDemonReflectionRoot(),
+      this.prologueStage.group,
+    ];
+    for (const root of targets) {
+      this.liberarGpu(root, excluidos, vistos);
+    }
+  }
+
+  private schedulePoolGpuRelease(delayMs = 2000): void {
+    this.cancelPoolGpuRelease();
+    this.poolGpuReleaseTimer = window.setTimeout(() => {
+      this.poolGpuReleaseTimer = null;
+      this.releasePoolGpuResources();
+    }, delayMs);
+  }
+
+  private async awaitWithDeadline(promise: Promise<void>, deadlineMs: number): Promise<boolean> {
+    const remaining = Math.max(0, deadlineMs - performance.now());
+    if (remaining <= 0) return false;
+    let timer: number | null = null;
+    try {
+      const completed = await Promise.race<boolean>([
+        promise.then(
+          () => true,
+          () => false,
+        ),
+        new Promise<boolean>((resolve) => {
+          timer = window.setTimeout(() => resolve(false), remaining);
+        }),
+      ]);
+      return completed;
+    } finally {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    }
+  }
+
+  private async warmUpLevel2ForestShaders(): Promise<void> {
+    if (this.disposed || this.isSoftwareGl || this.level2ForestWarmedUp || this.isWarmingShaders) {
+      return;
+    }
+
+    const savedL1Vis = this.level1Scene.group.visible;
+    const savedL2Vis = this.level2Scene.group.visible;
+    const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
+    const savedControlVis = this.controlRoom?.group.visible ?? false;
+    const savedPrologueVis = this.prologueStage.group.visible;
+    const savedActorsVis = this.gameplayActorsGroup.visible;
+    const savedSelectVis = this.characterSelectGroup.visible;
+    const savedTitleVis = this.titleScene.group.visible;
+    const savedRemoteVis = this.remotePlayers.group.visible;
+    const savedEnemyVis = this.enemies.map((e) => e.rig.root.visible);
+    const savedBg = this.sceneBgColor.clone();
+    const savedFogColor = this.sceneFog.color.clone();
+    const savedFogDensity = this.sceneFog.density;
+    const savedEnvInt = this.scene.environmentIntensity;
+    const savedHemiColor = this.hemiLight.color.clone();
+    const savedHemiGround = this.hemiLight.groundColor.clone();
+    const savedHemiInt = this.hemiLight.intensity;
+    const savedMoonColor = this.moonLight.color.clone();
+    const savedMoonInt = this.moonLight.intensity;
+    const savedMoonPos = this.moonLight.position.clone();
+    const savedMoonTarget = this.moonLight.target.position.clone();
+    const savedFlashInt = this.flashlight.intensity;
+    const savedBeamVis = this.flashlightBeamCone.visible;
+    const savedCamPos = this.camera.position.clone();
+    const savedCamQuat = this.camera.quaternion.clone();
+    const savedCamFov = this.camera.fov;
+    const savedCamNear = this.camera.near;
+    const savedLevelId = this.levelId;
+    const savedSceneTarget = this.activeSceneTarget;
+
+    this.isWarmingShaders = true;
+    try {
+      this.setActiveSceneVisibility('level2_forest');
+      this.level2Scene.setLairRootsState(true, 0, 1);
+      for (const enemy of this.enemies) {
+        enemy.rig.root.visible = true;
+      }
+      this.flashlight.intensity = 24;
+      this.flashlightBeamCone.visible = true;
+      this.camera.position.copy(this.cameraCurrentPos);
+      this.camera.lookAt(this.cameraLookAtCurrent);
+      await this.compilarEscena();
+      if (!this.disposed) {
+        this.level2ForestWarmedUp = true;
+      }
+    } catch {
+      // Non-fatal fallback
+    } finally {
+      this.level2Scene.setLairRootsState(false, 0, 0);
+      this.enemies.forEach((e, i) => {
+        e.rig.root.visible = savedEnemyVis[i] ?? false;
+      });
+      this.level1Scene.group.visible = savedL1Vis;
+      this.level2Scene.group.visible = savedL2Vis;
+      if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
+      if (this.controlRoom) this.controlRoom.group.visible = savedControlVis;
+      this.prologueStage.setVisible(savedPrologueVis);
+      this.gameplayActorsGroup.visible = savedActorsVis;
+      this.characterSelectGroup.visible = savedSelectVis;
+      this.titleScene.group.visible = savedTitleVis;
+      this.remotePlayers.group.visible = savedRemoteVis;
+      this.sceneBgColor.copy(savedBg);
+      this.sceneFog.color.copy(savedFogColor);
+      this.sceneFog.density = savedFogDensity;
+      this.scene.environmentIntensity = savedEnvInt;
+      this.hemiLight.color.copy(savedHemiColor);
+      this.hemiLight.groundColor.copy(savedHemiGround);
+      this.hemiLight.intensity = savedHemiInt;
+      this.moonLight.color.copy(savedMoonColor);
+      this.moonLight.intensity = savedMoonInt;
+      this.moonLight.position.copy(savedMoonPos);
+      this.moonLight.target.position.copy(savedMoonTarget);
+      this.moonLight.target.updateMatrixWorld();
+      this.flashlight.intensity = savedFlashInt;
+      this.flashlightBeamCone.visible = savedBeamVis;
+      this.camera.fov = savedCamFov;
+      this.camera.near = savedCamNear;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(savedCamPos);
+      this.camera.quaternion.copy(savedCamQuat);
+      this.levelId = savedLevelId;
+      this.activeSceneTarget = savedSceneTarget;
+      this.isWarmingShaders = false;
+    }
+  }
+
+  private async warmUpOtherSideForMatch(seq: number): Promise<void> {
+    if (
+      this.disposed ||
+      this.isSoftwareGl ||
+      this.otherSideWarmedUp ||
+      !this.level2OtherSide?.isLoaded ||
+      this.isWarmingShaders
+    ) {
+      return;
+    }
+
+    const deadline = performance.now() + 6000;
+    const isAborted = () => this.disposed || seq !== this.mpLoadSeq;
+
+    const savedL1Vis = this.level1Scene.group.visible;
+    const savedL2Vis = this.level2Scene.group.visible;
+    const savedOtherVis = this.level2OtherSide.group.visible;
+    const savedControlVis = this.controlRoom?.group.visible ?? false;
+    const savedPrologueVis = this.prologueStage.group.visible;
+    const savedActorsVis = this.gameplayActorsGroup.visible;
+    const savedSelectVis = this.characterSelectGroup.visible;
+    const savedTitleVis = this.titleScene.group.visible;
+    const savedRemoteVis = this.remotePlayers.group.visible;
+    const savedMonsterVis = this.monsterView.group.visible;
+    const savedPlayerVis = this.playerRig.root.visible;
+    const savedPlayerPos = this.playerRig.root.position.clone();
+    const savedPlayerRot = this.playerRig.root.rotation.clone();
+    const savedAllyVis = this.ally.rig.root.visible;
+    const savedFpHandVis = this.fpHandRig.root.visible;
+    const savedFlashPivotVis = this.playerRig.flashlightPivot?.visible ?? true;
+    const savedBg = this.sceneBgColor.clone();
+    const savedFogColor = this.sceneFog.color.clone();
+    const savedFogDensity = this.sceneFog.density;
+    const savedEnvInt = this.scene.environmentIntensity;
+    const savedHemiColor = this.hemiLight.color.clone();
+    const savedHemiGround = this.hemiLight.groundColor.clone();
+    const savedHemiInt = this.hemiLight.intensity;
+    const savedMoonColor = this.moonLight.color.clone();
+    const savedMoonInt = this.moonLight.intensity;
+    const savedMoonPos = this.moonLight.position.clone();
+    const savedMoonTarget = this.moonLight.target.position.clone();
+    const savedMoonShadowAuto = this.moonLight.shadow.autoUpdate;
+    const savedFlashInt = this.flashlight.intensity;
+    const savedFlashAngle = this.flashlight.angle;
+    const savedFlashPenumbra = this.flashlight.penumbra;
+    const savedFlashDist = this.flashlight.distance;
+    const savedFlashPos = this.flashlight.position.clone();
+    const savedFlashTarget = this.flashlight.target.position.clone();
+    const savedFlashShadowAuto = this.flashlight.shadow.autoUpdate;
+    const savedBeamVis = this.flashlightBeamCone.visible;
+    const savedBeamPos = this.flashlightBeamCone.position.clone();
+    const savedBeamQuat = this.flashlightBeamCone.quaternion.clone();
+    const savedCamPos = this.camera.position.clone();
+    const savedCamQuat = this.camera.quaternion.clone();
+    const savedCamFov = this.camera.fov;
+    const savedCamNear = this.camera.near;
+
+    let cleanupShowcase: (() => void) | null = null;
+    this.isWarmingShaders = true;
+    try {
+      // Show ONLY El Otro Lado + local cat + empty remote light pool + temporary monster showcase
+      this.level1Scene.group.visible = false;
+      this.level2Scene.group.visible = false;
+      this.prologueStage.setVisible(false);
+      if (this.controlRoom) this.controlRoom.group.visible = false;
+      this.characterSelectGroup.visible = false;
+      this.titleScene.group.visible = false;
+
+      this.level2OtherSide.setQuality(this.activeQuality);
+      this.remotePlayers.applyQuality(this.activeQuality);
+      this.monsterView.applyQuality(this.activeQuality);
+      this.level2OtherSide.group.visible = true;
+      this.monsterView.group.visible = true;
+      // Keep remotePlayers group visible (with 0 actors) so NUM_SPOT_LIGHTS matches the real match
+      this.remotePlayers.group.visible = true;
+      this.gameplayActorsGroup.visible = true;
+      this.playerRig.root.visible = true;
+      this.playerRig.root.position.set(INICIO.x, INICIO.y, INICIO.z);
+      this.playerRig.root.rotation.set(0, INICIO.yaw, 0);
+      if (this.playerRig.flashlightPivot) {
+        this.playerRig.flashlightPivot.visible = true;
+      }
+      this.ally.rig.root.visible = false;
+      this.fpHandRig.root.visible = false;
+
+      const mood = LEVEL_BLUEPRINTS.level2_other_side.environmentMood;
+      this.sceneBgColor.setHex(mood.skyColor);
+      this.sceneFog.color.setHex(mood.fogColor);
+      this.sceneFog.density = mood.fogDensity;
+      this.scene.environmentIntensity = 0.24;
+      this.hemiLight.color.setHex(mood.hemiSkyColor);
+      this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
+      this.hemiLight.intensity = 0.58;
+      this.moonLight.color.setHex(mood.keyLightColor);
+      this.moonLight.intensity = 0.85;
+      this.moonLight.shadow.autoUpdate = true;
+      this.flashlight.shadow.autoUpdate = true;
+      this.flashlight.intensity = 22;
+      this.flashlight.angle = Math.PI / 5.4;
+      this.flashlight.penumbra = 0.52;
+      this.flashlight.distance = 34;
+      this.flashlightBeamCone.visible = true;
+
+      this.camera.fov = CAMERA_BALANCE.thirdPersonFov;
+      this.camera.near = CAMERA_BALANCE.thirdPersonNear;
+      this.camera.clearViewOffset();
+      this.camera.updateProjectionMatrix();
+
+      cleanupShowcase = this.monsterView.showWarmupShowcase(
+        new THREE.Vector3(INICIO.x, 0, INICIO.z - 10),
+      );
+
+      const viewpoints = [
+        {
+          pos: new THREE.Vector3(INICIO.x, Math.max(1.8, INICIO.y + 3.2), INICIO.z + 2.8),
+          look: new THREE.Vector3(INICIO.x, 0.8, INICIO.z - 11),
+        },
+        {
+          pos: new THREE.Vector3(0, 2.2, 13.5),
+          look: new THREE.Vector3(0, 1.8, 0),
+        },
+        {
+          pos: new THREE.Vector3(LAGO.x + 36, 3.2, LAGO.z + 16),
+          look: new THREE.Vector3(LAGO.x + 8, -0.2, LAGO.z - 2),
+        },
+      ];
+
+      this.camera.position.copy(viewpoints[0].pos);
+      this.camera.lookAt(viewpoints[0].look);
+
+      if (!isAborted() && performance.now() < deadline) {
+        await this.awaitWithDeadline(this.compilarEscena(), deadline);
+      }
+
+      for (const vp of viewpoints) {
+        if (isAborted() || performance.now() >= deadline) break;
+        this.camera.position.copy(vp.pos);
+        this.camera.lookAt(vp.look);
+        this.moonLight.position.set(vp.look.x + 14, vp.look.y + 24, vp.look.z + 10);
+        this.moonLight.target.position.copy(vp.look);
+        this.moonLight.target.updateMatrixWorld();
+        this.moonLight.shadow.needsUpdate = true;
+
+        this.flashlight.position.set(vp.pos.x, Math.max(0.8, vp.pos.y - 0.3), vp.pos.z);
+        this.flashlight.target.position.copy(vp.look);
+        this.flashlight.target.updateMatrixWorld();
+        this.flashlight.shadow.needsUpdate = true;
+        this.flashlightBeamCone.position.copy(this.flashlight.position);
+        this.flashlightBeamCone.lookAt(vp.look);
+
+        if (this.postProcess?.isEnabled()) {
+          this.postProcess.render(0, 0.14, this.reducedMotion, false);
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
+      }
+
+      if (!isAborted()) {
+        this.otherSideWarmedUp = true;
+      }
+    } catch {
+      // Optional warmup: never block match entry
+    } finally {
+      cleanupShowcase?.();
+      this.level1Scene.group.visible = savedL1Vis;
+      this.level2Scene.group.visible = savedL2Vis;
+      this.level2OtherSide.group.visible = savedOtherVis;
+      if (this.controlRoom) this.controlRoom.group.visible = savedControlVis;
+      this.prologueStage.setVisible(savedPrologueVis);
+      this.gameplayActorsGroup.visible = savedActorsVis;
+      this.characterSelectGroup.visible = savedSelectVis;
+      this.titleScene.group.visible = savedTitleVis;
+      this.remotePlayers.group.visible = savedRemoteVis;
+      this.monsterView.group.visible = savedMonsterVis;
+      this.playerRig.root.visible = savedPlayerVis;
+      this.playerRig.root.position.copy(savedPlayerPos);
+      this.playerRig.root.rotation.copy(savedPlayerRot);
+      this.ally.rig.root.visible = savedAllyVis;
+      this.fpHandRig.root.visible = savedFpHandVis;
+      if (this.playerRig.flashlightPivot) {
+        this.playerRig.flashlightPivot.visible = savedFlashPivotVis;
+      }
+      this.sceneBgColor.copy(savedBg);
+      this.sceneFog.color.copy(savedFogColor);
+      this.sceneFog.density = savedFogDensity;
+      this.scene.environmentIntensity = savedEnvInt;
+      this.hemiLight.color.copy(savedHemiColor);
+      this.hemiLight.groundColor.copy(savedHemiGround);
+      this.hemiLight.intensity = savedHemiInt;
+      this.moonLight.color.copy(savedMoonColor);
+      this.moonLight.intensity = savedMoonInt;
+      this.moonLight.position.copy(savedMoonPos);
+      this.moonLight.target.position.copy(savedMoonTarget);
+      this.moonLight.target.updateMatrixWorld();
+      this.moonLight.shadow.autoUpdate = savedMoonShadowAuto;
+      this.flashlight.intensity = savedFlashInt;
+      this.flashlight.angle = savedFlashAngle;
+      this.flashlight.penumbra = savedFlashPenumbra;
+      this.flashlight.distance = savedFlashDist;
+      this.flashlight.position.copy(savedFlashPos);
+      this.flashlight.target.position.copy(savedFlashTarget);
+      this.flashlight.target.updateMatrixWorld();
+      this.flashlight.shadow.autoUpdate = savedFlashShadowAuto;
+      this.flashlightBeamCone.visible = savedBeamVis;
+      this.flashlightBeamCone.position.copy(savedBeamPos);
+      this.flashlightBeamCone.quaternion.copy(savedBeamQuat);
+      this.camera.fov = savedCamFov;
+      this.camera.near = savedCamNear;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(savedCamPos);
+      this.camera.quaternion.copy(savedCamQuat);
+      this.isWarmingShaders = false;
+    }
+  }
+
+  private async warmUpControlRoomForMatch(seq: number): Promise<void> {
+    if (
+      this.disposed ||
+      this.isSoftwareGl ||
+      this.controlRoomWarmedUp ||
+      !this.controlRoom?.isLoaded ||
+      this.isWarmingShaders
+    ) {
+      return;
+    }
+
+    const deadline = performance.now() + 6000;
+    const isAborted = () => this.disposed || seq !== this.mpLoadSeq;
+    const room = this.controlRoom;
+
+    const savedL1Vis = this.level1Scene.group.visible;
+    const savedL2Vis = this.level2Scene.group.visible;
+    const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
+    const savedControlVis = room.group.visible;
+    const savedPrologueVis = this.prologueStage.group.visible;
+    const savedActorsVis = this.gameplayActorsGroup.visible;
+    const savedSelectVis = this.characterSelectGroup.visible;
+    const savedTitleVis = this.titleScene.group.visible;
+    const savedRemoteVis = this.remotePlayers.group.visible;
+    const savedMonsterVis = this.monsterView.group.visible;
+    const savedPlayerVis = this.playerRig.root.visible;
+    const savedPlayerPos = this.playerRig.root.position.clone();
+    const savedPlayerRot = this.playerRig.root.rotation.clone();
+    const savedAllyVis = this.ally.rig.root.visible;
+    const savedFpHandVis = this.fpHandRig.root.visible;
+    const savedFlashPivotVis = this.playerRig.flashlightPivot?.visible ?? true;
+    const savedBg = this.sceneBgColor.clone();
+    const savedFogColor = this.sceneFog.color.clone();
+    const savedFogDensity = this.sceneFog.density;
+    const savedEnvInt = this.scene.environmentIntensity;
+    const savedHemiInt = this.hemiLight.intensity;
+    const savedMoonInt = this.moonLight.intensity;
+    const savedMoonShadowAuto = this.moonLight.shadow.autoUpdate;
+    const savedFlashInt = this.flashlight.intensity;
+    const savedFlashShadowAuto = this.flashlight.shadow.autoUpdate;
+    const savedBeamVis = this.flashlightBeamCone.visible;
+    const savedCamPos = this.camera.position.clone();
+    const savedCamQuat = this.camera.quaternion.clone();
+    const savedCamFov = this.camera.fov;
+    const savedCamNear = this.camera.near;
+
+    this.isWarmingShaders = true;
+    try {
+      this.level1Scene.group.visible = false;
+      this.level2Scene.group.visible = false;
+      if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
+      this.prologueStage.setVisible(false);
+      this.characterSelectGroup.visible = false;
+      this.titleScene.group.visible = false;
+      this.remotePlayers.group.visible = false;
+      this.monsterView.group.visible = false;
+      room.group.visible = true;
+
+      this.gameplayActorsGroup.visible = true;
+      this.playerRig.root.visible = true;
+      this.ally.rig.root.visible = false;
+      this.fpHandRig.root.visible = false;
+      if (this.playerRig.flashlightPivot) {
+        this.playerRig.flashlightPivot.visible = false;
+      }
+
+      const spawn = room.getSpawnPoint();
+      this.playerRig.root.position.set(spawn.x, spawn.y, spawn.z);
+      this.playerRig.root.rotation.set(0, spawn.yaw, 0);
+
+      this.hemiLight.intensity = 0;
+      this.moonLight.intensity = 0;
+      this.moonLight.shadow.autoUpdate = false;
+      this.flashlight.shadow.autoUpdate = false;
+      this.flashlight.intensity = 0;
+      this.flashlightBeamCone.visible = false;
+      this.scene.environmentIntensity = 0.08;
+      this.sceneBgColor.setHex(0x020504);
+      this.sceneFog.color.setHex(0x020504);
+      this.sceneFog.density = 0.012;
+
+      this.camera.fov = CAMERA_BALANCE.thirdPersonFov;
+      this.camera.near = CAMERA_BALANCE.thirdPersonNear;
+      this.camera.clearViewOffset();
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(spawn.x, spawn.y + 1.55, spawn.z + 1.8);
+      this.camera.lookAt(spawn.x, spawn.y + 1.15, spawn.z - 2.2);
+
+      if (!isAborted() && performance.now() < deadline) {
+        await this.awaitWithDeadline(this.compilarEscena(), deadline);
+      }
+
+      if (!isAborted() && performance.now() < deadline) {
+        if (this.postProcess?.isEnabled()) {
+          this.postProcess.render(0, 0, this.reducedMotion, false);
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
+      }
+
+      if (!isAborted()) {
+        this.controlRoomWarmedUp = true;
+      }
+    } catch {
+      // Optional warmup: never block match entry
+    } finally {
+      this.level1Scene.group.visible = savedL1Vis;
+      this.level2Scene.group.visible = savedL2Vis;
+      if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
+      room.group.visible = savedControlVis;
+      this.prologueStage.setVisible(savedPrologueVis);
+      this.gameplayActorsGroup.visible = savedActorsVis;
+      this.characterSelectGroup.visible = savedSelectVis;
+      this.titleScene.group.visible = savedTitleVis;
+      this.remotePlayers.group.visible = savedRemoteVis;
+      this.monsterView.group.visible = savedMonsterVis;
+      this.playerRig.root.visible = savedPlayerVis;
+      this.playerRig.root.position.copy(savedPlayerPos);
+      this.playerRig.root.rotation.copy(savedPlayerRot);
+      this.ally.rig.root.visible = savedAllyVis;
+      this.fpHandRig.root.visible = savedFpHandVis;
+      if (this.playerRig.flashlightPivot) {
+        this.playerRig.flashlightPivot.visible = savedFlashPivotVis;
+      }
+      this.sceneBgColor.copy(savedBg);
+      this.sceneFog.color.copy(savedFogColor);
+      this.sceneFog.density = savedFogDensity;
+      this.scene.environmentIntensity = savedEnvInt;
+      this.hemiLight.intensity = savedHemiInt;
+      this.moonLight.intensity = savedMoonInt;
+      this.moonLight.shadow.autoUpdate = savedMoonShadowAuto;
+      this.flashlight.intensity = savedFlashInt;
+      this.flashlight.shadow.autoUpdate = savedFlashShadowAuto;
+      this.flashlightBeamCone.visible = savedBeamVis;
+      this.camera.fov = savedCamFov;
+      this.camera.near = savedCamNear;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(savedCamPos);
+      this.camera.quaternion.copy(savedCamQuat);
+      this.isWarmingShaders = false;
+    }
+  }
+
+  /**
+   * Pre-warms GPU shaders asynchronously during the loading screen for startup scenes
+   * (portada, selección, intro base) matching the real render target so there are zero first-frame hitches.
    */
   public async warmUpShaders(): Promise<void> {
     if (this.disposed) return;
     if (this.isSoftwareGl) {
+      if (!this.titleReadyLogged) {
+        this.titleReadyLogged = true;
+        this.logGpuMetrics('portada lista');
+      }
       // Do not block the title screen waiting for casa_ruina, forest trees, or demonio
       this.startBackgroundIntroPreload();
       return;
     }
-
-    const compileFn =
-      typeof this.renderer.compileAsync === 'function'
-        ? (s: THREE.Scene, c: THREE.Camera) => this.renderer.compileAsync(s, c)
-        : (s: THREE.Scene, c: THREE.Camera) => {
-            this.renderer.compile(s, c);
-            return Promise.resolve();
-          };
 
     this.isWarmingShaders = true;
     try {
@@ -841,7 +1522,7 @@ export class GameEngine {
         this.reducedMotion,
         false,
       );
-      await compileFn(this.scene, this.camera);
+      await this.compilarEscena();
       if (this.disposed) return;
 
       // 2. Selección (characterSelectGroup + pool backdrop + showcase lights)
@@ -850,7 +1531,7 @@ export class GameEngine {
       this.selectBeamCone.visible = true;
       this.camera.position.set(0, 1.06, 12.48);
       this.camera.lookAt(0, 0.46, 9.25);
-      await compileFn(this.scene, this.camera);
+      await this.compilarEscena();
       if (this.disposed) return;
 
       // 3. Intro base pool shaders (day + night)
@@ -858,30 +1539,17 @@ export class GameEngine {
       this.level1Scene.setCastVisible(true);
       this.camera.position.set(6, 2.5, 5);
       this.camera.lookAt(0, 0, 0);
-      await compileFn(this.scene, this.camera);
+      await this.compilarEscena();
       if (this.disposed) return;
 
       this.setIntroSceneMode('pool');
       this.level1Scene.setAllLamps(7.5, 2.6);
       this.level1Scene.setUnderwaterLight(5.5);
       this.level1Scene.setEmergencyLight(4.8, 3.2);
-      await compileFn(this.scene, this.camera);
+      await this.compilarEscena();
       if (this.disposed) return;
 
-      // 4. Bosque (level2Scene + lair roots + trees + mushrooms + mist + wolf ash + enemies + ally + active flashlight)
-      this.setActiveSceneVisibility('level2_forest');
-      this.level2Scene.setLairRootsState(true, 0, 1);
-      for (const enemy of this.enemies) {
-        enemy.rig.root.visible = true;
-      }
-      this.flashlight.intensity = 24;
-      this.flashlightBeamCone.visible = true;
-      this.camera.position.copy(this.cameraCurrentPos);
-      this.camera.lookAt(this.cameraLookAtCurrent);
-      await compileFn(this.scene, this.camera);
-      if (this.disposed) return;
-
-      // 5. Warm up MSAA EffectComposer + Bloom + FilmGrain/Vignette/Chromatic + OutputPass shaders
+      // 4. Warm up MSAA EffectComposer + Bloom + FilmGrain/Vignette/Chromatic + OutputPass shaders
       if (this.postProcess?.isEnabled()) {
         this.postProcess.warmUp();
       }
@@ -890,7 +1558,6 @@ export class GameEngine {
     } finally {
       this.isWarmingShaders = false;
       if (!this.disposed) {
-        this.level2Scene.setLairRootsState(false, 0, 0);
         this.selectBeamCone.visible = false;
         this.setActiveSceneVisibility('title');
         const w = this.container.clientWidth || window.innerWidth;
@@ -904,6 +1571,10 @@ export class GameEngine {
           h,
           this.reducedMotion,
         );
+        if (!this.titleReadyLogged) {
+          this.titleReadyLogged = true;
+          this.logGpuMetrics('portada lista');
+        }
         // Kick off casa_piscina, forest trees, and demonio load + shader compile in background
         this.startBackgroundIntroPreload();
       }
@@ -959,14 +1630,6 @@ export class GameEngine {
       return Promise.resolve();
     }
 
-    const compileFn =
-      typeof this.renderer.compileAsync === 'function'
-        ? (s: THREE.Scene, c: THREE.Camera) => this.renderer.compileAsync(s, c)
-        : (s: THREE.Scene, c: THREE.Camera) => {
-            this.renderer.compile(s, c);
-            return Promise.resolve();
-          };
-
     this.introAssetsWarmPromise = (async () => {
       if (this.disposed || this.isWarmingShaders) return;
       const savedL1Vis = this.level1Scene.group.visible;
@@ -1008,7 +1671,7 @@ export class GameEngine {
         this.level1Scene.setDemonVisible(true);
         this.camera.position.set(8, 3.2, 8);
         this.camera.lookAt(0, 0.5, -6);
-        await compileFn(this.scene, this.camera);
+        await this.compilarEscena();
 
         // Also compile title cover mode with the real demon reflection visible so the first flicker never hitches
         if (!this.disposed) {
@@ -1029,7 +1692,7 @@ export class GameEngine {
           this.camera.updateProjectionMatrix();
           this.camera.position.copy(snap.position);
           this.camera.lookAt(snap.lookAt);
-          await compileFn(this.scene, this.camera);
+          await this.compilarEscena();
         }
 
         if (!this.disposed) {
@@ -1859,25 +2522,41 @@ export class GameEngine {
     this.clearInputs();
     const seq = ++this.storyStartSeq;
 
-    if (
-      this.level1Scene.isIntroAssetsLoaded() &&
-      (this.introAssetsShadersWarmed || this.isSoftwareGl)
-    ) {
+    const needsIntro =
+      !this.level1Scene.isIntroAssetsLoaded() ||
+      (!this.introAssetsShadersWarmed && !this.isSoftwareGl);
+    const needsForest = !this.level2ForestWarmedUp && !this.isSoftwareGl;
+
+    if (!needsIntro && !needsForest) {
       this.launchSinglePlayerIntro();
       return;
     }
 
-    // Background load of casa_ruina / trees / demonio still running: show progress bar until ready
-    this.mapLoadingProgress = 0.06;
-    this.mapLoadingLabel = 'Cargando piscina y bosque...';
+    // Show opaque loading overlay while preparing intro assets and/or single-player forest shaders
+    this.mapLoadingProgress = needsIntro ? 0.06 : 0.86;
+    this.mapLoadingLabel = needsIntro ? 'Cargando piscina y bosque...' : 'Preparando el bosque...';
     this.emitHud();
 
-    void this.ensureIntroAssetsReady((progress, label) => {
-      if (this.disposed || this.storyStartSeq !== seq) return;
-      this.mapLoadingProgress = Math.max(0.06, Math.min(1, progress));
-      this.mapLoadingLabel = label;
-      this.emitHud();
-    }, true)
+    void (async () => {
+      if (needsIntro) {
+        await this.ensureIntroAssetsReady((progress, label) => {
+          if (this.disposed || this.storyStartSeq !== seq) return;
+          this.mapLoadingProgress = Math.max(0.06, Math.min(0.84, progress * 0.84));
+          this.mapLoadingLabel = label;
+          this.emitHud();
+        }, true);
+        if (this.disposed || this.storyStartSeq !== seq) return;
+      }
+
+      if (!this.level2ForestWarmedUp && !this.isSoftwareGl) {
+        this.mapLoadingProgress = 0.92;
+        this.mapLoadingLabel = 'Preparando el bosque...';
+        this.emitHud();
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        if (this.disposed || this.storyStartSeq !== seq) return;
+        await this.warmUpLevel2ForestShaders();
+      }
+    })()
       .catch(() => {
         // Non-fatal: proceed even if an optional asset failed
       })
@@ -2419,6 +3098,8 @@ export class GameEngine {
 
       onMatchVictory: () => {
         if (!this.isMultiplayer) return;
+        this.cancelPoolGpuRelease();
+        this.cancelMatch5sMetricLog();
         this.audio.playPortalVictory();
         if (document.pointerLockElement) {
           document.exitPointerLock?.();
@@ -2983,14 +3664,6 @@ export class GameEngine {
       return this.prologueWarmPromise;
     }
 
-    const compileFn =
-      typeof this.renderer.compileAsync === 'function'
-        ? (s: THREE.Scene, c: THREE.Camera) => this.renderer.compileAsync(s, c)
-        : (s: THREE.Scene, c: THREE.Camera) => {
-            this.renderer.compile(s, c);
-            return Promise.resolve();
-          };
-
     this.prologueWarmPromise = (async () => {
       let enteredWarm = false;
       let savedL1Vis = false;
@@ -3045,7 +3718,7 @@ export class GameEngine {
         this.camera.updateProjectionMatrix();
         this.camera.position.set(7.5, 3.2, 10.5);
         this.camera.lookAt(-3.5, 0.8, -6.0);
-        await compileFn(this.scene, this.camera);
+        await this.compilarEscena();
         if (!this.disposed) {
           this.prologueShadersWarmed = true;
         }
@@ -3087,6 +3760,9 @@ export class GameEngine {
   private async preloadMultiplayerMap(room: RoomSnapshot): Promise<void> {
     const seq = ++this.mpLoadSeq;
     const targetCode = room.code;
+    if (room.phase === 'loading') {
+      this.matchMomentsLogged.clear();
+    }
     this.mpLoadingActive = true;
     this.mapLoadingError = null;
     this.clearInputs();
@@ -3109,7 +3785,7 @@ export class GameEngine {
       this.emitHud();
       await this.ensureIntroAssetsReady((p, label) => {
         if (seq !== this.mpLoadSeq || !this.mpLoadingActive) return;
-        this.mapLoadingProgress = isCaptured ? p : Math.min(0.22, p * 0.22);
+        this.mapLoadingProgress = isCaptured ? p * 0.68 : Math.min(0.22, p * 0.22);
         this.mapLoadingLabel = label;
         this.emitHud();
       }, true);
@@ -3127,6 +3803,19 @@ export class GameEngine {
       if (seq !== this.mpLoadSeq) {
         return;
       }
+      if (!this.controlRoomWarmedUp && !this.isSoftwareGl && this.controlRoom?.isLoaded) {
+        this.mapLoadingProgress = 0.92;
+        this.mapLoadingLabel = 'Preparando sala de control...';
+        this.emitHud();
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        if (seq !== this.mpLoadSeq) {
+          return;
+        }
+        await this.warmUpControlRoomForMatch(seq);
+        if (seq !== this.mpLoadSeq) {
+          return;
+        }
+      }
       this.mpLoadingActive = false;
       this.mapLoadingProgress = null;
       this.mapLoadingLabel = '';
@@ -3141,6 +3830,7 @@ export class GameEngine {
           currentRoom.phase === 'prologo' ||
           currentRoom.phase === 'playing')
       ) {
+        this.logGpuMetrics('carga terminada', 'carga_terminada');
         this.mpClient?.sendMapLoaded();
       }
       return;
@@ -3212,6 +3902,20 @@ export class GameEngine {
       return;
     }
 
+    if (!this.otherSideWarmedUp && !this.isSoftwareGl && this.level2OtherSide?.isLoaded) {
+      this.mapLoadingProgress = 0.96;
+      this.mapLoadingLabel = 'Preparando el bosque...';
+      this.emitHud();
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      if (seq !== this.mpLoadSeq) {
+        return;
+      }
+      await this.warmUpOtherSideForMatch(seq);
+      if (seq !== this.mpLoadSeq) {
+        return;
+      }
+    }
+
     this.mpLoadingActive = false;
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
@@ -3231,6 +3935,7 @@ export class GameEngine {
     ) {
       return;
     }
+    this.logGpuMetrics('carga terminada', 'carga_terminada');
     this.mpClient.sendMapLoaded();
   }
 
@@ -3566,11 +4271,15 @@ export class GameEngine {
       }
       this.syncCapturedPrologueScreen(estado);
       this.screen = 'playing';
+      this.logGpuMetrics('inicio del prólogo', 'inicio_prologo');
+      this.schedulePoolGpuRelease(2000);
       this.emitHud();
       return;
     }
 
     // Rescuer enters the daytime pool yard + prologue stage (idempotent if prologo_inicio arrives twice)
+    this.cancelPoolGpuRelease();
+    this.logGpuMetrics('inicio del prólogo', 'inicio_prologo');
     const alreadyInPrologo =
       this.prologoActive && this.levelId === 'level1_pool' && !this.controlRoomActive;
     const alreadyCrossed = Boolean(myId && estado.cruzaron.includes(myId));
@@ -4308,6 +5017,10 @@ export class GameEngine {
     const isPoolPhase = serverTime - intro.startedAt < MP_INTRO_POOL_DURATION_SEC * 1000;
     const resolvedRole = st?.myRole ?? myInfo?.role ?? 'rescatador';
 
+    if (isPoolPhase) {
+      this.cancelPoolGpuRelease();
+    }
+
     // Capturado already inside control room from prologue: stay in control room during wake-up intro
     if (!isPoolPhase && resolvedRole === 'capturado' && (this.controlRoomActive || this.controlRoomFallback)) {
       this.exitPrologue();
@@ -4320,6 +5033,7 @@ export class GameEngine {
       this.mpIntroRole = 'capturado';
       this.controlRoom?.setMainScreenText(null);
       this.screen = 'playing';
+      this.pendingWakeMetricLog = true;
       this.emitHud();
       return;
     }
@@ -4440,6 +5154,7 @@ export class GameEngine {
 
       if (!this.mpIntroWakeEntered) {
         this.mpIntroWakeEntered = true;
+        this.pendingWakeMetricLog = true;
         this.introDaylightActive = false;
         this.audio.stopIntroSummerAudio();
         this.audio.setUnderwaterFilter(false);
@@ -4741,6 +5456,7 @@ export class GameEngine {
       this.mpRemainingSec = room.remainingSec;
       this.controlRoom?.setMainScreenText(null);
       this.screen = 'playing';
+      this.scheduleMatch5sMetricLog();
       this.emitHud();
       return;
     }
@@ -4800,6 +5516,8 @@ export class GameEngine {
         this.enterControlRoomFallback();
       }
       this.screen = 'playing';
+      this.schedulePoolGpuRelease(2000);
+      this.scheduleMatch5sMetricLog();
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
@@ -4906,6 +5624,8 @@ export class GameEngine {
 
     this.setActiveSceneVisibility('level2_other_side');
     this.screen = 'playing';
+    this.schedulePoolGpuRelease(2000);
+    this.scheduleMatch5sMetricLog();
     this.showSubtitle(
       {
         speaker: `Sala ${room.code} · Rescatador`,
@@ -5566,6 +6286,9 @@ export class GameEngine {
   }
 
   private exitMultiplayerMatch(reopenLobby: boolean): void {
+    this.cancelPoolGpuRelease();
+    this.cancelMatch5sMetricLog();
+    this.pendingWakeMetricLog = false;
     this.mpLoadSeq += 1;
     this.mpLoadingActive = false;
     this.exitPrologue();
@@ -5615,7 +6338,11 @@ export class GameEngine {
     this.ally.rig.root.visible = true;
     this.returnToTitle();
     if (reopenLobby) {
+      this.logGpuMetrics('regreso a la sala', 'regreso_sala');
+      this.matchMomentsLogged.clear();
       this.mpOnReturnToLobby?.();
+    } else {
+      this.matchMomentsLogged.clear();
     }
   }
 
@@ -6082,6 +6809,9 @@ export class GameEngine {
   }
 
   public returnToTitle(): void {
+    this.cancelPoolGpuRelease();
+    this.cancelMatch5sMetricLog();
+    this.pendingWakeMetricLog = false;
     this.storyStartSeq += 1;
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
@@ -6414,6 +7144,11 @@ export class GameEngine {
       return;
     }
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
+      if (this.controlRoomActive && this.screen === 'playing' && e.code === 'KeyP' && !e.repeat) {
+        this.showDebugStats = !this.showDebugStats;
+        this.emitHud();
+        return;
+      }
       if (!this.controlRoomActive || this.controlRoomConsoleOpen) {
         if (this.controlRoomActive && this.controlRoomConsoleOpen) {
           if ((e.code === 'Escape' || e.code === 'KeyR') && !e.repeat) {
@@ -6496,6 +7231,11 @@ export class GameEngine {
     }
 
     if (this.prologoActive) {
+      if (this.isMultiplayer && e.code === 'KeyP' && !e.repeat) {
+        this.showDebugStats = !this.showDebugStats;
+        this.emitHud();
+        return;
+      }
       if (e.code === 'KeyC' && !e.repeat) {
         this.pendingCrouchToggle = true;
       }
@@ -9285,7 +10025,8 @@ export class GameEngine {
       hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
       debugStats:
-        isOtherSide && this.showDebugStats
+        this.showDebugStats &&
+        (isOtherSide || (this.isMultiplayer && (this.prologoActive || this.controlRoomActive)))
           ? {
               visible: true,
               x: this.playerPos.x,
@@ -9294,6 +10035,9 @@ export class GameEngine {
               fps: this.liveFps,
               triangles: this.renderer.info.render.triangles,
               calls: this.renderer.info.render.calls,
+              geometries: this.renderer.info.memory.geometries,
+              textures: this.renderer.info.memory.textures,
+              programs: this.renderer.info.programs?.length ?? 0,
             }
           : null,
       multiplayer: (() => {
@@ -9655,6 +10399,10 @@ export class GameEngine {
       } else {
         this.renderer.render(this.scene, this.camera);
       }
+      if (this.pendingWakeMetricLog) {
+        this.pendingWakeMetricLog = false;
+        this.logGpuMetrics('despertar', 'despertar');
+      }
       this.monitorSustainedFps(rawDt);
     }
 
@@ -9678,6 +10426,8 @@ export class GameEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.cancelPoolGpuRelease();
+    this.cancelMatch5sMetricLog();
     window.cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
 

@@ -149,6 +149,20 @@ export class HorrorPostProcess {
     this.enabled = enabled;
   }
 
+  /**
+   * Activates the EffectComposer scene render target, invokes `fn`, and always restores
+   * the previous render target synchronously in a finally block (matching compileAsync behavior).
+   */
+  public withSceneRenderTarget<T>(fn: () => T): T {
+    const prev = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.renderTarget);
+    try {
+      return fn();
+    } finally {
+      this.renderer.setRenderTarget(prev);
+    }
+  }
+
   public setQualityMode(samples: number, bloomResScale: number): void {
     const clampedSamples = Math.max(0, Math.min(4, samples));
     const clampedScale = THREE.MathUtils.clamp(bloomResScale, 0.4, 1.0);

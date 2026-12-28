@@ -1214,6 +1214,14 @@ export class Level1PoolScene {
   }
 
   /**
+   * Returns the heavy pool-area roots (casa_piscina, instanced pool trees, and intro demon)
+   * whose GPU buffers/textures can be released safely while playing inside El Otro Lado or the control room.
+   */
+  public getPoolReleaseRoots(): THREE.Object3D[] {
+    return [this.forestEnvGroup, this.demonRoot];
+  }
+
+  /**
    * Switches Level 1 pool between sunlit summer daylight (for the intro) and classic 1984 night
    * (used by the title cover and character select screen).
    */

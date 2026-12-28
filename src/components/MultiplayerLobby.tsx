@@ -160,7 +160,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   const busy = mpState.status === 'connecting';
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 bg-[#03060d]/88 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+    <div
+      className={`pointer-events-auto fixed inset-0 z-40 ${
+        room?.phase === 'loading' ? 'bg-[#03060d]' : 'bg-[#03060d]/88'
+      } flex items-center justify-center p-4 sm:p-6 overflow-y-auto`}
+    >
       <div
         role="dialog"
         aria-modal="true"

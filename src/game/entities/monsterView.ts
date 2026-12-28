@@ -124,6 +124,74 @@ export class MonsterView {
 
   public clear(): void { for (const id of [...this.actores.keys()]) this.quitar(id); }
 
+  public getTemplateRoots(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    for (const { escena } of this.modelos.values()) out.push(escena);
+    return out;
+  }
+
+  /**
+   * Shows one temporary instance of each loaded monster model (including fantasma's transparent materials)
+   * without creating network actors or playing audio. Returns an idempotent cleanup callback.
+   */
+  public showWarmupShowcase(origin: THREE.Vector3): () => void {
+    const tempRoots: THREE.Object3D[] = [];
+    const tempMixers: Array<{ mixer: THREE.AnimationMixer; root: THREE.Object3D }> = [];
+    const tempMats: THREE.Material[] = [];
+
+    MODELOS.forEach((m, idx) => {
+      const base = this.modelos.get(m);
+      if (!base) return;
+      const raiz = SkeletonUtils.clone(base.escena);
+      raiz.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        o.frustumCulled = false;
+        if (m !== 'fantasma') return;
+        const cloneMat = (mat: THREE.Material): THREE.Material => {
+          const c = mat.clone();
+          c.transparent = true;
+          c.depthWrite = true;
+          c.opacity = OPACIDAD[1];
+          c.alphaTest = c.alphaTest * OPACIDAD[1];
+          tempMats.push(c);
+          return c;
+        };
+        o.material = Array.isArray(o.material) ? o.material.map(cloneMat) : cloneMat(o.material);
+      });
+      this.ponerSombras(raiz);
+      const offsetX = (idx - 1.5) * 2.1;
+      raiz.position.set(origin.x + offsetX, origin.y, origin.z);
+      raiz.rotation.y = 0;
+      raiz.visible = true;
+      this.group.add(raiz);
+      tempRoots.push(raiz);
+
+      if (base.clips.length > 0) {
+        const mixer = new THREE.AnimationMixer(raiz);
+        const ac = mixer.clipAction(base.clips[0]);
+        ac.reset().play();
+        mixer.update(0.016);
+        tempMixers.push({ mixer, root: raiz });
+      }
+    });
+
+    let cleaned = false;
+    return () => {
+      if (cleaned) return;
+      cleaned = true;
+      for (const entry of tempMixers) {
+        entry.mixer.stopAllAction();
+        entry.mixer.uncacheRoot(entry.root);
+      }
+      for (const mat of tempMats) {
+        mat.dispose();
+      }
+      for (const root of tempRoots) {
+        this.group.remove(root);
+      }
+    };
+  }
+
   public dispose(): void {
     this.clear();
     for (const { escena } of this.modelos.values()) escena.traverse((o) => {

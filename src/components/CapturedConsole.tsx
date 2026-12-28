@@ -9,6 +9,7 @@ import {
   Pause,
   Radio,
   RotateCcw,
+  SkipForward,
   Volume2,
   VolumeX,
   Wifi,
@@ -175,6 +176,12 @@ interface CapturedConsoleProps {
   onLeaveMatch: () => void;
   inControlRoom?: boolean;
   onClose?: () => void;
+  isPrologo?: boolean;
+  prologoHint?: string | null;
+  prologoSkipVotes?: number;
+  prologoSkipEligible?: number;
+  hasVotedSkipPrologo?: boolean;
+  onSkipPrologo?: () => void;
 }
 
 export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
@@ -202,6 +209,12 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   onLeaveMatch,
   inControlRoom = false,
   onClose,
+  isPrologo = false,
+  prologoHint = null,
+  prologoSkipVotes = 0,
+  prologoSkipEligible = 0,
+  hasVotedSkipPrologo = false,
+  onSkipPrologo,
 }) => {
   const [leftTab, setLeftTab] = useState<'signal' | 'map'>('signal');
   const [mapReady, setMapReady] = useState(false);
@@ -364,31 +377,58 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
           </div>
         </div>
 
-        {/* Center: Clock & Burned Hearts */}
+        {/* Center: Clock & Burned Hearts (hidden during prologue) OR Prologue objective & skip */}
         <div className="flex items-center gap-3 sm:gap-4">
-          <div
-            className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
-              remainingSec <= 120
-                ? 'bg-red-950/60 border-red-400/70 text-red-200'
-                : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
-            }`}
-          >
-            <Clock className="w-4 h-4 shrink-0" />
-            <span>{formatClockMMSS(remainingSec)}</span>
-          </div>
+          {isPrologo ? (
+            <>
+              <span className="px-3 py-1.5 rounded border bg-[#041b0c] border-emerald-500/45 text-emerald-200 text-xs sm:text-sm font-semibold">
+                Ayuda a tus amigos por el teléfono
+              </span>
+              {onSkipPrologo && (
+                <button
+                  type="button"
+                  onClick={onSkipPrologo}
+                  disabled={hasVotedSkipPrologo}
+                  className={`px-3 py-1.5 rounded border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    hasVotedSkipPrologo
+                      ? 'bg-emerald-950/85 border-emerald-400/70 text-emerald-200 cursor-default'
+                      : 'bg-[#041b0c] hover:bg-emerald-950/80 border-emerald-400/55 text-emerald-100'
+                  }`}
+                >
+                  <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Saltar ({prologoSkipVotes} de {Math.max(1, prologoSkipEligible)})
+                  </span>
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div
+                className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
+                  remainingSec <= 120
+                    ? 'bg-red-950/60 border-red-400/70 text-red-200'
+                    : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
+                }`}
+              >
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>{formatClockMMSS(remainingSec)}</span>
+              </div>
 
-          <div
-            className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
-              burnedCount >= heartsRequired
-                ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
-                : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
-            }`}
-          >
-            <Flame className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              CORAZONES {burnedCount}/{heartsRequired}
-            </span>
-          </div>
+              <div
+                className={`px-3 py-1.5 rounded border font-mono-tabular text-xs sm:text-sm font-bold flex items-center gap-2 ${
+                  burnedCount >= heartsRequired
+                    ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
+                    : 'bg-[#041b0c] border-emerald-500/45 text-emerald-200'
+                }`}
+              >
+                <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  CORAZONES {burnedCount}/{heartsRequired}
+                </span>
+              </div>
+            </>
+          )}
 
           {connectionStatus === 'reconnecting' || connectionStatus === 'unavailable' ? (
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-950/70 border border-amber-400/60 text-amber-200 text-[11px]">
@@ -535,6 +575,22 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                 )}
               </div>
             )
+          ) : isPrologo ? (
+            <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
+              <CrtStaticCanvas reducedMotion={reducedMotion} />
+              <div className="relative z-10 max-w-md rounded border border-emerald-400/60 bg-[#020d06]/92 px-6 py-7 space-y-4 shadow-[0_0_28px_rgba(16,185,129,0.18)]">
+                <div className="flex items-center justify-center gap-2 text-emerald-400 text-xs tracking-[0.22em] uppercase">
+                  <Radio className="w-4 h-4" />
+                  <span>SEÑAL DE LA CASA</span>
+                </div>
+                <p className="text-base sm:text-lg font-bold text-emerald-200 leading-relaxed">
+                  {prologoHint ?? 'Ayuda a tus amigos por el teléfono.'}
+                </p>
+                <p className="text-xs text-emerald-400/85 pt-2 border-t border-emerald-500/25">
+                  Usa el chat de la derecha para avisarles dónde buscar.
+                </p>
+              </div>
+            </div>
           ) : !radioPowered || !capturedSecrets ? (
             <div className="relative flex-1 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
               <CrtStaticCanvas reducedMotion={reducedMotion} />

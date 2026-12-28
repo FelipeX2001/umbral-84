@@ -432,6 +432,12 @@ export default function App() {
             onPause={() => engineRef.current?.setPaused(true)}
             onReturnToLobby={() => mpClient.returnToLobby()}
             onLeaveMatch={handleLeaveMultiplayerRoom}
+            isPrologo={hud.multiplayer.isPrologo}
+            prologoHint={hud.multiplayer.prologoCapturedHint}
+            prologoSkipVotes={hud.multiplayer.prologoSkipVotes}
+            prologoSkipEligible={hud.multiplayer.prologoSkipEligible}
+            hasVotedSkipPrologo={hud.multiplayer.hasVotedSkipPrologo}
+            onSkipPrologo={() => engineRef.current?.skipIntro()}
           />
         )}
 
@@ -560,7 +566,10 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
           isMultiplayer={Boolean(
-            mpState.room && (mpState.room.phase === 'playing' || mpState.room.phase === 'intro'),
+            mpState.room &&
+              (mpState.room.phase === 'playing' ||
+                mpState.room.phase === 'intro' ||
+                mpState.room.phase === 'prologo'),
           )}
           multiplayerRoomCode={mpState.room?.code ?? null}
           savedMultiplayerCode={mpState.savedSessionCode}
@@ -575,7 +584,8 @@ export default function App() {
       {loadState.status === 'ready' &&
         (mpLobbyOpen || mpState.room?.phase === 'loading') &&
         mpState.room?.phase !== 'playing' &&
-        mpState.room?.phase !== 'intro' && (
+        mpState.room?.phase !== 'intro' &&
+        mpState.room?.phase !== 'prologo' && (
           <MultiplayerLobby
             client={mpClient}
             mpState={mpState}

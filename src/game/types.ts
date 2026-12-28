@@ -137,6 +137,11 @@ export interface MultiplayerHudInfo {
   introSkipVotes: number;
   introSkipEligible: number;
   hasVotedSkipIntro: boolean;
+  isPrologo: boolean;
+  prologoSkipVotes: number;
+  prologoSkipEligible: number;
+  hasVotedSkipPrologo: boolean;
+  prologoCapturedHint: string | null;
   capturedIntroBootSec: number | null;
   controlRoomActive: boolean;
   controlRoomConsoleOpen: boolean;

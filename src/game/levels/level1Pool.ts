@@ -10,6 +10,8 @@ import {
 } from '../assets/characterLibrary';
 import { extractTemplateParts } from '../assets/forestAssetLoader';
 import { getMonsterBuffer } from '../assets/monsters3d/monsterData';
+import { PROP_INFO } from '../assets/forest3d/forestPropInfo';
+import { JARDIN } from '../assets/prologue3d/prologoLayout';
 import {
   createSoftSporeMaterial,
   enhancePoolCausticsMaterial,
@@ -163,6 +165,15 @@ function createSoftCloudTexture(): THREE.CanvasTexture {
 }
 
 function isForestTreeSpotBlocked(x: number, z: number): boolean {
+  // Garden fence perimeter (JARDIN) + 2.5 m margin so no tree grows inside or clips the fence
+  if (
+    x > JARDIN.x0 - 2.5 &&
+    x < JARDIN.x1 + 2.5 &&
+    z > JARDIN.z0 - 2.5 &&
+    z < JARDIN.z1 + 2.5
+  ) {
+    return true;
+  }
   // Pool + concrete deck footprint
   if (Math.abs(x) < 14.5 && Math.abs(z) < 16.0) return true;
   // casa_piscina at (0, 0, -23), GLB footprint ~ 14.02 x 14.43 + generous branch margin (front yard kept open)
@@ -247,6 +258,21 @@ export class Level1PoolScene {
   private readonly abyssStainMat: THREE.MeshBasicMaterial;
   private readonly radioLedMat: THREE.MeshStandardMaterial;
   private readonly dayCloudsGroup = new THREE.Group();
+
+  private readonly shackGroup: THREE.Group;
+  private readonly shackBodyMesh: THREE.Mesh;
+  private readonly shackRoofMesh: THREE.Mesh;
+  private readonly emergFixtureMesh: THREE.Mesh;
+  private readonly savedEmergencyLight = {
+    saved: false,
+    color: new THREE.Color(0xdc2626),
+    position: new THREE.Vector3(2.1, 2.35, 0.6),
+    distance: 18,
+    intensity: 0.2,
+    decay: 1.5,
+  };
+  private readonly houseDoorBaseRotY = new Map<string, number>();
+  private waterStill = false;
 
   // Real forest trees (InstancedMesh) & pool house (casa_piscina) behind pool
   private readonly forestEnvGroup = new THREE.Group();
@@ -554,30 +580,30 @@ export class Level1PoolScene {
       this.poolBulbMats.push(bulbMat);
     });
 
-    // Lifeguard shack with red emergency lamp
-    const shackGroup = new THREE.Group();
-    shackGroup.position.set(-9.5, 0, -2.5);
+    // Lifeguard shack with red emergency lamp (keep shackGroup visible so emergencyLight never recompiles shaders)
+    this.shackGroup = new THREE.Group();
+    this.shackGroup.position.set(-9.5, 0, -2.5);
     this.shackWallMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.08 });
     this.shackRoofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.72, metalness: 0.25 });
-    const shackBody = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.8, 4.2), this.shackWallMat);
-    shackBody.position.y = 1.4;
-    shackBody.castShadow = true;
-    shackBody.receiveShadow = true;
-    const shackRoof = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.28, 4.8), this.shackRoofMat);
-    shackRoof.position.y = 2.94;
-    shackRoof.castShadow = true;
+    this.shackBodyMesh = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.8, 4.2), this.shackWallMat);
+    this.shackBodyMesh.position.y = 1.4;
+    this.shackBodyMesh.castShadow = true;
+    this.shackBodyMesh.receiveShadow = true;
+    this.shackRoofMesh = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.28, 4.8), this.shackRoofMat);
+    this.shackRoofMesh.position.y = 2.94;
+    this.shackRoofMesh.castShadow = true;
     this.emergencyBulbMat = new THREE.MeshStandardMaterial({
       color: 0x450a0a,
       emissive: 0xdc2626,
       emissiveIntensity: 0.2,
       roughness: 0.2,
     });
-    const emergFixture = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), this.emergencyBulbMat);
-    emergFixture.position.set(1.75, 2.35, 0.6);
+    this.emergFixtureMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), this.emergencyBulbMat);
+    this.emergFixtureMesh.position.set(1.75, 2.35, 0.6);
     this.emergencyLight = new THREE.PointLight(0xdc2626, 0.2, 18, 1.5);
     this.emergencyLight.position.set(2.1, 2.35, 0.6);
-    shackGroup.add(shackBody, shackRoof, emergFixture, this.emergencyLight);
-    this.titleObstructionGroup.add(shackGroup);
+    this.shackGroup.add(this.shackBodyMesh, this.shackRoofMesh, this.emergFixtureMesh, this.emergencyLight);
+    this.titleObstructionGroup.add(this.shackGroup);
 
     // Container for forest trees (InstancedMesh) + pool house behind pool (loaded async via loadIntroAssets)
     this.group.add(this.forestEnvGroup);
@@ -1707,6 +1733,91 @@ export class Level1PoolScene {
     this.waterUniforms.uEmergencyIntensity.value = intensity;
   }
 
+  /**
+   * Hides/shows ONLY the old shack meshes while keeping shackGroup visible so
+   * emergencyLight stays mounted in the scene graph (no shader recompilation).
+   */
+  public setOldShackMeshesVisible(visible: boolean): void {
+    this.shackBodyMesh.visible = visible;
+    this.shackRoofMesh.visible = visible;
+    this.emergFixtureMesh.visible = visible;
+  }
+
+  /**
+   * Reuses the existing emergencyLight as the warm interior bulb of caseta_bombas during the prologue.
+   */
+  public configureEmergencyLightForPrologue(bulbWorldPos: THREE.Vector3): void {
+    if (!this.savedEmergencyLight.saved) {
+      this.savedEmergencyLight.color.copy(this.emergencyLight.color);
+      this.savedEmergencyLight.position.copy(this.emergencyLight.position);
+      this.savedEmergencyLight.distance = this.emergencyLight.distance;
+      this.savedEmergencyLight.intensity = this.emergencyLight.intensity;
+      this.savedEmergencyLight.decay = this.emergencyLight.decay;
+      this.savedEmergencyLight.saved = true;
+    }
+    this.shackGroup.updateMatrixWorld(true);
+    const localPos = this.shackGroup.worldToLocal(bulbWorldPos.clone());
+    this.emergencyLight.position.copy(localPos);
+    this.emergencyLight.color.setHex(0xffd296);
+    this.emergencyLight.distance = 4;
+    this.emergencyLight.decay = 1.6;
+    this.emergencyLight.intensity = 1.5;
+    this.waterUniforms.uEmergencyIntensity.value = 0;
+  }
+
+  public restoreEmergencyLight(): void {
+    if (!this.savedEmergencyLight.saved) return;
+    this.emergencyLight.color.copy(this.savedEmergencyLight.color);
+    this.emergencyLight.position.copy(this.savedEmergencyLight.position);
+    this.emergencyLight.distance = this.savedEmergencyLight.distance;
+    this.emergencyLight.intensity = this.savedEmergencyLight.intensity;
+    this.emergencyLight.decay = this.savedEmergencyLight.decay;
+    this.waterUniforms.uEmergencyIntensity.value = this.emergencyLight.intensity;
+    this.savedEmergencyLight.saved = false;
+  }
+
+  /**
+   * Opens or restores casa_piscina's front and back doors to their PROP_INFO reposo angles for the prologue.
+   */
+  public setHouseDoorsOpenForPrologue(open: boolean): void {
+    if (!this.houseSceneRoot) return;
+    const doorNames = new Set(['puerta_frente_a', 'puerta_frente_b', 'puerta_atras']);
+    const reposoDegByName = new Map<string, number>();
+    for (const art of PROP_INFO.casa_piscina.articulaciones) {
+      if (doorNames.has(art.nodo)) {
+        reposoDegByName.set(art.nodo, art.reposo);
+      }
+    }
+    this.houseSceneRoot.traverse((obj) => {
+      const name =
+        typeof obj.userData?.name === 'string' && obj.userData.name.length > 0
+          ? obj.userData.name
+          : obj.name;
+      if (!doorNames.has(name)) return;
+      if (!this.houseDoorBaseRotY.has(name)) {
+        this.houseDoorBaseRotY.set(name, obj.rotation.y);
+      }
+      const baseRotY = this.houseDoorBaseRotY.get(name) ?? 0;
+      if (open) {
+        const deg = reposoDegByName.get(name) ?? 0;
+        obj.rotation.y = baseRotY + THREE.MathUtils.degToRad(deg);
+      } else {
+        obj.rotation.y = baseRotY;
+      }
+    });
+  }
+
+  public setWaterStill(still: boolean): void {
+    this.waterStill = still;
+    if (still) {
+      const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
+      (pos.array as Float32Array).set(this.waterBasePositions);
+      pos.needsUpdate = true;
+      this.waterGeo.computeVertexNormals();
+      this.waterUniforms.uChurn.value = 0;
+    }
+  }
+
   public setWaterDarkness(amount: number): void {
     const t = THREE.MathUtils.clamp(amount, 0, 1);
     this.waterDarkness = t;
@@ -1757,8 +1868,8 @@ export class Level1PoolScene {
   }
 
   public updateWater(elapsed: number, churn = 1): void {
-    this.waterUniforms.uTime.value = elapsed;
-    this.waterUniforms.uChurn.value = churn;
+    this.waterUniforms.uTime.value = this.waterStill ? 0 : elapsed;
+    this.waterUniforms.uChurn.value = this.waterStill ? 0 : churn;
     this.wallCausticUniforms.uTime.value = elapsed;
     this.floorCausticUniforms.uTime.value = elapsed;
     if (this.windUniformRef) {
@@ -1766,6 +1877,10 @@ export class Level1PoolScene {
     }
     if (this.daylightActive) {
       this.dayCloudsGroup.rotation.y = Math.sin(elapsed * 0.015) * 0.08;
+    }
+
+    if (this.waterStill) {
+      return;
     }
 
     const pos = this.waterGeo.attributes.position as THREE.BufferAttribute;
@@ -1833,6 +1948,12 @@ export class Level1PoolScene {
     this.setDaylight(false);
     this.setAbyssStain(0, 0);
     this.resetSummerProps();
+
+    // Restore prologue mutations if any remained active
+    this.setOldShackMeshesVisible(true);
+    this.restoreEmergencyLight();
+    this.setHouseDoorsOpenForPrologue(false);
+    this.setWaterStill(false);
 
     // Restore pool lights, underwater light position/intensity, and red emergency lamp
     this.setAllLamps(7.5, 2.6);

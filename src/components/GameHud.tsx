@@ -307,45 +307,64 @@ export const GameHud: React.FC<GameHudProps> = ({
     const activeStation = hud.multiplayer.controlRoomStation;
     const isPhoneOpen = activeStation === 'phone';
     const isZoomedOther = Boolean(activeStation && !isPhoneOpen);
+    const isCapturadoPrologo = hud.multiplayer.isPrologo;
+    const isCapturadoIntro = hud.multiplayer.isIntro;
+    const skipVotes = isCapturadoPrologo
+      ? hud.multiplayer.prologoSkipVotes
+      : hud.multiplayer.introSkipVotes;
+    const skipEligible = isCapturadoPrologo
+      ? hud.multiplayer.prologoSkipEligible
+      : hud.multiplayer.introSkipEligible;
+    const hasVotedSkip = isCapturadoPrologo
+      ? hud.multiplayer.hasVotedSkipPrologo
+      : hud.multiplayer.hasVotedSkipIntro;
     return (
       <div className="fixed inset-0 pointer-events-none z-20">
-        {/* Minimal Control Room Top Bar: clock, burned hearts, connection warning, mute & pause ONLY */}
+        {/* Minimal Control Room Top Bar: clock & hearts (hidden in prologue/intro), objective/skip in prologue, connection warning, mute & pause */}
         <header
           data-ui-control="true"
           className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#030a06]/88 border-b border-emerald-500/30 flex items-center justify-between gap-2 sm:gap-3"
         >
-          <div className="flex items-center gap-2 sm:gap-3 text-xs text-emerald-200">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                hud.multiplayer.remainingSec <= 120
-                  ? 'bg-red-950/75 border-red-500/60 text-red-200'
-                  : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
-              }`}
-              title="Tiempo restante de la partida"
-            >
-              <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
-            </span>
-
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                  ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
-                  : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
-              }`}
-              title="Corazones quemados"
-            >
-              <Flame
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                    ? 'text-emerald-400'
-                    : 'text-amber-400'
-                }`}
-              />
-              <span>
-                {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+          <div className="flex items-center gap-2 sm:gap-3 text-xs text-emerald-200 min-w-0">
+            {isCapturadoPrologo || isCapturadoIntro ? (
+              <span className="px-2.5 py-1 rounded-md border bg-[#04180c]/95 border-emerald-500/45 text-emerald-100 font-medium truncate">
+                {isCapturadoPrologo ? hud.objectiveText : 'Tus amigos están despertando...'}
               </span>
-            </span>
+            ) : (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                    hud.multiplayer.remainingSec <= 120
+                      ? 'bg-red-950/75 border-red-500/60 text-red-200'
+                      : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
+                  }`}
+                  title="Tiempo restante de la partida"
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                    hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                      ? 'bg-emerald-950/80 border-emerald-400/75 text-emerald-200'
+                      : 'bg-[#04180c]/95 border-emerald-500/45 text-emerald-200'
+                  }`}
+                  title="Corazones quemados"
+                >
+                  <Flame
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  />
+                  <span>
+                    {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                  </span>
+                </span>
+              </>
+            )}
 
             {(hud.multiplayer.connectionStatus === 'reconnecting' ||
               hud.multiplayer.connectionStatus === 'unavailable') && (
@@ -357,6 +376,27 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {(isCapturadoPrologo || isCapturadoIntro) && (
+              <button
+                type="button"
+                onClick={onSkipIntro}
+                aria-pressed={hasVotedSkip}
+                className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 touch-manipulation ${
+                  hasVotedSkip
+                    ? 'bg-emerald-950/90 border-emerald-400/80 text-emerald-200'
+                    : 'bg-[#04160b]/95 border-emerald-500/50 text-emerald-100 hover:bg-emerald-950/80'
+                }`}
+              >
+                <span>
+                  Saltar ({skipVotes} de {Math.max(1, skipEligible)})
+                </span>
+                {hasVotedSkip ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                ) : (
+                  <FastForward className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleTouchControls}
@@ -513,6 +553,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
   const batteryPct = Math.max(0, Math.min(100, (hud.battery / hud.maxBattery) * 100));
   const distractReady = hud.allyDistractCooldown <= 0.1;
+  const isPrologo = Boolean(hud.multiplayer?.isPrologo);
 
   return (
     <div className="fixed inset-0 pointer-events-none z-20">
@@ -544,15 +585,16 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Subtle crosshair center aim dot + active heart burn progress */}
-      <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
-        <div
-          className={`w-1.5 h-1.5 rounded-full transition-opacity duration-150 ${
-            hud.flashlightFocused
-              ? 'bg-sky-300 ring-4 ring-sky-400/30 opacity-95'
-              : 'bg-slate-200/55 opacity-65'
-          }`}
-        />
+      {/* Subtle crosshair center aim dot + active heart burn progress (hidden during prologue) */}
+      {!isPrologo && (
+        <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
+          <div
+            className={`w-1.5 h-1.5 rounded-full transition-opacity duration-150 ${
+              hud.flashlightFocused
+                ? 'bg-sky-300 ring-4 ring-sky-400/30 opacity-95'
+                : 'bg-slate-200/55 opacity-65'
+            }`}
+          />
         {hud.multiplayer && hud.multiplayer.activeHeartBurnProgress > 0.02 && (
           <div className="mt-5 w-44 px-3 py-1.5 rounded-md bg-[#09040a]/90 border border-amber-500/70 shadow-lg">
             <div className="flex items-center justify-between text-[11px] font-semibold text-amber-200 mb-1">
@@ -574,35 +616,38 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Slim Top Status Bar (<= 12% mobile height, zero clutter) */}
       <header
         data-ui-control="true"
         className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#050912]/88 border-b border-slate-800/80 flex items-center justify-between gap-2 sm:gap-3"
       >
-        {/* Left: Health, Stamina & Flashlight Battery */}
+        {/* Left: Health, Stamina & Flashlight Battery (health & battery hidden during prologue) */}
         <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
           {/* Health */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <Heart
-              className={`w-4 h-4 shrink-0 ${healthPct <= 35 ? 'text-red-500' : 'text-slate-300'}`}
-            />
-            <div className="w-16 sm:w-24">
-              <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
-                <span>Salud</span>
-                <span className="font-mono-tabular">{hud.health}%</span>
-              </div>
-              <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
-                <div
-                  className={`h-full transition-transform duration-150 origin-left ${
-                    healthPct <= 35 ? 'bg-red-600' : 'bg-emerald-500'
-                  }`}
-                  style={{ transform: `scaleX(${healthPct / 100})` }}
-                />
+          {!isPrologo && (
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <Heart
+                className={`w-4 h-4 shrink-0 ${healthPct <= 35 ? 'text-red-500' : 'text-slate-300'}`}
+              />
+              <div className="w-16 sm:w-24">
+                <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
+                  <span>Salud</span>
+                  <span className="font-mono-tabular">{hud.health}%</span>
+                </div>
+                <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
+                  <div
+                    className={`h-full transition-transform duration-150 origin-left ${
+                      healthPct <= 35 ? 'bg-red-600' : 'bg-emerald-500'
+                    }`}
+                    style={{ transform: `scaleX(${healthPct / 100})` }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Stamina / Posture */}
           <div className="flex items-center gap-1.5 sm:gap-2">
@@ -676,63 +721,69 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {/* Battery */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <BatteryCharging
-              className={`w-4 h-4 shrink-0 ${
-                batteryPct <= 22 ? 'text-amber-400' : hud.flashlightFocused ? 'text-sky-300' : 'text-sky-400'
-              }`}
-            />
-            <div className="w-16 sm:w-24">
-              <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
-                <span>{hud.flashlightFocused ? 'Intenso' : 'Batería'}</span>
-                <span className="font-mono-tabular">{hud.battery}%</span>
-              </div>
-              <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
-                <div
-                  className={`h-full transition-transform duration-150 origin-left ${
-                    batteryPct <= 22 ? 'bg-amber-500' : 'bg-sky-400'
-                  }`}
-                  style={{ transform: `scaleX(${batteryPct / 100})` }}
-                />
+          {!isPrologo && (
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <BatteryCharging
+                className={`w-4 h-4 shrink-0 ${
+                  batteryPct <= 22 ? 'text-amber-400' : hud.flashlightFocused ? 'text-sky-300' : 'text-sky-400'
+                }`}
+              />
+              <div className="w-16 sm:w-24">
+                <div className="flex items-center justify-between text-[11px] text-slate-300 mb-0.5">
+                  <span>{hud.flashlightFocused ? 'Intenso' : 'Batería'}</span>
+                  <span className="font-mono-tabular">{hud.battery}%</span>
+                </div>
+                <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
+                  <div
+                    className={`h-full transition-transform duration-150 origin-left ${
+                      batteryPct <= 22 ? 'bg-amber-500' : 'bg-sky-400'
+                    }`}
+                    style={{ transform: `scaleX(${batteryPct / 100})` }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Center metadata (Desktop/Tablet): Multiplayer clock/ping OR Single-player compass */}
         {hud.multiplayer ? (
           <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-300">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                hud.multiplayer.remainingSec <= 120
-                  ? 'bg-red-950/75 border-red-500/60 text-red-200'
-                  : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
-              }`}
-              title="Tiempo restante de la partida"
-            >
-              <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
-            </span>
+            {!isPrologo && (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                    hud.multiplayer.remainingSec <= 120
+                      ? 'bg-red-950/75 border-red-500/60 text-red-200'
+                      : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
+                  }`}
+                  title="Tiempo restante de la partida"
+                >
+                  <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
+                </span>
 
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
-                hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                  ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
-                  : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
-              }`}
-              title="Corazones quemados"
-            >
-              <Flame
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
-                    ? 'text-emerald-400'
-                    : 'text-amber-400'
-                }`}
-              />
-              <span>
-                {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
-              </span>
-            </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
+                    hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                      ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-200'
+                      : 'bg-slate-900/90 border-slate-700/80 text-slate-100'
+                  }`}
+                  title="Corazones quemados"
+                >
+                  <Flame
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      hud.multiplayer.burnedHearts >= hud.multiplayer.heartsRequired
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  />
+                  <span>
+                    {hud.multiplayer.burnedHearts}/{hud.multiplayer.heartsRequired}
+                  </span>
+                </span>
+              </>
+            )}
 
             <span className="hidden sm:inline-flex items-center gap-1 text-slate-300 whitespace-nowrap">
               <Users className="w-3.5 h-3.5 text-slate-400" />
@@ -777,6 +828,28 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Right Utility Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {isPrologo && hud.multiplayer && (
+            <button
+              type="button"
+              onClick={onSkipIntro}
+              aria-pressed={hud.multiplayer.hasVotedSkipPrologo}
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 touch-manipulation ${
+                hud.multiplayer.hasVotedSkipPrologo
+                  ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-200'
+                  : 'bg-slate-900/95 border-slate-600/85 text-slate-100 hover:bg-slate-800 active:bg-slate-700'
+              }`}
+            >
+              <span>
+                Saltar ({hud.multiplayer.prologoSkipVotes} de{' '}
+                {Math.max(1, hud.multiplayer.prologoSkipEligible)})
+              </span>
+              {hud.multiplayer.hasVotedSkipPrologo ? (
+                <Check className="w-3.5 h-3.5 text-emerald-300" />
+              ) : (
+                <FastForward className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
           {!hud.multiplayer && (
             <span className="md:hidden text-xs font-mono-tabular text-sky-300 mr-1 whitespace-nowrap">
               {hud.portalDistance}m
@@ -834,9 +907,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {(hud.multiplayer.carriedPieceLabel ||
-            hud.multiplayer.hasWalkie ||
-            hud.multiplayer.hasKey) && (
+          {!isPrologo &&
+            (hud.multiplayer.carriedPieceLabel ||
+              hud.multiplayer.hasWalkie ||
+              hud.multiplayer.hasKey) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
               {hud.multiplayer.carriedPieceLabel && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-950/90 border border-sky-400/70 text-sky-100">
@@ -1090,75 +1164,79 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <strong className={hud.postura === 'acostado' ? 'text-teal-200' : 'text-slate-100'}>X</strong>{' '}
                 Acostarse
               </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-100">V</strong>{' '}
-                {hud.cameraView === 'first_person' ? '1P' : '3P'}
-              </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-100">Clic / F</strong> Haz intenso
-              </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="whitespace-nowrap">
-                <strong className="text-slate-100">L</strong>{' '}
-                <Flashlight className="w-3.5 h-3.5 inline -mt-0.5 text-sky-400" />{' '}
-                {hud.flashlightOn ? 'Encendida' : 'Apagada'}
-              </span>
-              {hud.hasBat && hud.postura === 'de_pie' && (
+              {!isPrologo && (
                 <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
-                  <span className="whitespace-nowrap text-amber-200">
-                    <strong>Espacio / Clic der.</strong> Golpear bate
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-100">V</strong>{' '}
+                    {hud.cameraView === 'first_person' ? '1P' : '3P'}
                   </span>
-                </>
-              )}
-              {hud.levelId === 'level2_other_side' ? (
-                <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
-                  <span className="whitespace-nowrap text-sky-200">
-                    <strong>R</strong> Acción / Esconderse
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-100">Clic / F</strong> Haz intenso
                   </span>
-                  {hud.multiplayer ? (
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-slate-100">L</strong>{' '}
+                    <Flashlight className="w-3.5 h-3.5 inline -mt-0.5 text-sky-400" />{' '}
+                    {hud.flashlightOn ? 'Encendida' : 'Apagada'}
+                  </span>
+                  {hud.hasBat && hud.postura === 'de_pie' && (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-amber-200">
-                        <strong>M</strong> Maullar
+                        <strong>Espacio / Clic der.</strong> Golpear bate
                       </span>
+                    </>
+                  )}
+                  {hud.levelId === 'level2_other_side' ? (
+                    <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
-                      <span className="whitespace-nowrap text-slate-400">
-                        <strong className="text-slate-200">P</strong> Datos
+                      <span className="whitespace-nowrap text-sky-200">
+                        <strong>R</strong> Acción / Esconderse
                       </span>
+                      {hud.multiplayer ? (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className="whitespace-nowrap text-amber-200">
+                            <strong>M</strong> Maullar
+                          </span>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className="whitespace-nowrap text-slate-400">
+                            <strong className="text-slate-200">P</strong> Datos
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">·</span>
+                          <span className="whitespace-nowrap text-slate-400">
+                            <strong className="text-slate-200">1-9</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
+                          </span>
+                        </>
+                      )}
                     </>
                   ) : (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
-                      <span className="whitespace-nowrap text-slate-400">
-                        <strong className="text-slate-200">1-9</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
-                      </span>
+                      <button
+                        type="button"
+                        onClick={onAllyDistract}
+                        disabled={!distractReady}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          distractReady
+                            ? 'bg-slate-800 border-sky-500/60 text-sky-200 hover:bg-slate-700'
+                            : 'bg-slate-900 border-slate-800 text-slate-500'
+                        }`}
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>
+                          {distractReady
+                            ? `${hud.allyName}: Distraer (E)`
+                            : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
+                        </span>
+                      </button>
                     </>
                   )}
-                </>
-              ) : (
-                <>
-                  <span aria-hidden="true" className="text-slate-600">·</span>
-                  <button
-                    type="button"
-                    onClick={onAllyDistract}
-                    disabled={!distractReady}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      distractReady
-                        ? 'bg-slate-800 border-sky-500/60 text-sky-200 hover:bg-slate-700'
-                        : 'bg-slate-900 border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    <Radio className="w-3.5 h-3.5" />
-                    <span>
-                      {distractReady
-                        ? `${hud.allyName}: Distraer (E)`
-                        : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
-                    </span>
-                  </button>
                 </>
               )}
             </div>

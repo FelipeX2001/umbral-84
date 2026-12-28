@@ -191,6 +191,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const distractReady = hud.allyDistractCooldown <= 0.1;
   const sprintingVisual = (stickEdgeSprint || buttonSprintActive) && !hud.exhausted;
   const isControlRoom = Boolean(hud.multiplayer?.controlRoomActive);
+  const isPrologo = Boolean(hud.multiplayer?.isPrologo);
+  const hideForestTools = isControlRoom || isPrologo;
 
   return (
     <>
@@ -309,7 +311,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             <span>Acostarse</span>
           </button>
 
-          {!isControlRoom && (
+          {!hideForestTools && (
             <>
               {/* Camera View Toggle (1P / 3P) */}
               <button
@@ -402,7 +404,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           )}
         </div>
 
-        {!isControlRoom && (
+        {!hideForestTools && (
           <div className="flex items-center gap-2.5">
             {/* Improvised Bat Attack (visible once picked up, only while standing) */}
             {hud.hasBat && hud.postura === 'de_pie' && (

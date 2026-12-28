@@ -281,13 +281,13 @@ export class RetroSynthAudio {
     this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(), this.ctx.currentTime, 0.22);
   }
 
-  public setCicadasActive(active: boolean, abrupt = false): void {
+  public setCicadasActive(active: boolean, abrupt = false, targetGain = 0.09): void {
     this.cicadasActive = active;
     if (!this.ctx || !this.cicadaGain) return;
     const now = this.ctx.currentTime;
     this.cicadaGain.gain.cancelScheduledValues(now);
     if (active) {
-      this.cicadaGain.gain.setTargetAtTime(0.09, now, 0.22);
+      this.cicadaGain.gain.setTargetAtTime(Math.max(0.005, targetGain), now, 0.22);
     } else if (abrupt) {
       this.cicadaGain.gain.setValueAtTime(Math.max(0.0001, this.cicadaGain.gain.value), now);
       this.cicadaGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);

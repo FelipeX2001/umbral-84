@@ -168,6 +168,12 @@ export interface MultiplayerEventHandlers {
     tornMap?: PublicTornMapState;
     serverTime: number;
   }) => void;
+  onRejoinedPrologo?: (payload: {
+    room: RoomSnapshot;
+    spawn?: { x: number; y: number; z: number; yaw: number };
+    playersState: Record<string, RemotePlayerSnapshot>;
+    serverTime: number;
+  }) => void;
   onRejoinedMatch?: (payload: {
     room: RoomSnapshot;
     spawn?: { x: number; y: number; z: number; yaw: number };
@@ -640,6 +646,15 @@ export class MultiplayerClient {
               playersState: msg.playersState,
               puzzleState: msg.puzzleState,
               tornMap: msg.tornMap,
+              serverTime: msg.serverTime,
+            });
+          }
+        } else if (msg.room.phase === 'prologo') {
+          for (const ev of this.eventListeners) {
+            ev.onRejoinedPrologo?.({
+              room: msg.room,
+              spawn: msg.spawn,
+              playersState: msg.playersState,
               serverTime: msg.serverTime,
             });
           }

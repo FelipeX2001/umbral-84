@@ -64,6 +64,12 @@ import {
 } from '../shared/protocol';
 import { MonsterEvent, MonsterSnapshot, VIDA_MAXIMA } from '../shared/monsterShared';
 import { HorrorPostProcess } from './postprocessing/horrorPostProcess';
+import {
+  ADAPTIVE_RES,
+  computeEffectivePixelRatio,
+  getQualityPreset,
+  RESOLUTION_SCALE_STEPS,
+} from './quality';
 import { TitleScene } from './scenes/titleScene';
 import {
   clearCheckpointProgress,
@@ -382,9 +388,21 @@ export class GameEngine {
 
   // Loop & lifecycle
   private settings: GameSettings;
+  private activeQuality: QualityLevel;
+  private activeSceneTarget: LevelId | 'character_select' | 'title' | null = null;
+  private resScaleIndex = 0;
+  private lastScaleChangeAtSec = -999;
+  private lastResActionWasUp = false;
+  private resUpscaleBlockedUntilSec = 0;
+  private sceneSettledAtSec = 0;
+  private wasMapLoading = false;
   private fpsSampleTime = 0;
   private fpsSampleFrames = 0;
   private lowFpsSeconds = 0;
+  private highFpsSeconds = 0;
+  private tierLowFpsSeconds = 0;
+  private readonly _monsterNearestBuf: MonsterSnapshot[] = [];
+  private readonly _monsterDistBuf: number[] = [];
   private disposed = false;
   private isWarmingShaders = false;
   private frameId = 0;
@@ -433,6 +451,8 @@ export class GameEngine {
 
     const saved = loadProgress();
     this.settings = loadSettings(this.isSoftwareGl, this.isTouchDevice);
+    this.activeQuality = this.isSoftwareGl ? 'low' : this.settings.quality;
+    this.sceneSettledAtSec = performance.now() / 1000 + ADAPTIVE_RES.sceneSettleSeconds;
     this.cameraShakeEnabled = this.settings.cameraShake;
     this.selectedCatId = saved.selectedCat;
     this.appliedCatId = saved.selectedCat;
@@ -454,13 +474,21 @@ export class GameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
+    const initPreset = getQualityPreset(this.activeQuality, this.isTouchDevice);
+    const initPr = computeEffectivePixelRatio(
+      initW,
+      initH,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      initPreset,
+      RESOLUTION_SCALE_STEPS[this.resScaleIndex],
+      this.isSoftwareGl,
+    );
+    this.renderer.setPixelRatio(initPr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(
-      container.clientWidth || window.innerWidth,
-      container.clientHeight || window.innerHeight,
-    );
+    this.renderer.setSize(initW, initH, false);
 
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
@@ -505,7 +533,8 @@ export class GameEngine {
     this.moonLight = new THREE.DirectionalLight(0x8bb8e8, 0.9);
     this.moonLight.position.set(16, 26, 12);
     this.moonLight.castShadow = !this.isSoftwareGl;
-    this.moonLight.shadow.mapSize.set(2048, 2048);
+    const initMoonShadowSize = initPreset.moonShadowSize;
+    this.moonLight.shadow.mapSize.set(initMoonShadowSize, initMoonShadowSize);
     this.moonLight.shadow.camera.near = 1;
     this.moonLight.shadow.camera.far = 95;
     const d = 28;
@@ -598,10 +627,10 @@ export class GameEngine {
       this.library,
       this.textures.contactShadow,
       this.isSoftwareGl,
-      this.settings.quality,
+      this.activeQuality,
     );
     this.gameplayActorsGroup.add(this.remotePlayers.group);
-    this.monsterView = new MonsterView(this.settings.quality, this.isSoftwareGl);
+    this.monsterView = new MonsterView(this.activeQuality, this.isSoftwareGl);
 
     // 8. Shot-based 42s intro & lair rescue player
     this.introContext = {
@@ -1191,6 +1220,11 @@ export class GameEngine {
   }
 
   private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
+    if (this.activeSceneTarget !== target) {
+      this.activeSceneTarget = target;
+      this.sceneSettledAtSec = performance.now() / 1000 + ADAPTIVE_RES.sceneSettleSeconds;
+      this.resetAdaptiveFpsCounters();
+    }
     this.introDaylightActive = false;
     this.level1Scene.setDaylight(false);
     const isPlayableLevel2 = target === 'level2_forest' || target === 'level2_other_side';
@@ -2360,6 +2394,7 @@ export class GameEngine {
       this.level2OtherSide.setRendererCapabilities(
         this.renderer.capabilities.getMaxAnisotropy(),
         !this.isSoftwareGl,
+        this.isTouchDevice,
       );
       this.level2OtherSide.group.add(this.monsterView.group);
       this.scene.add(this.level2OtherSide.group);
@@ -2694,8 +2729,8 @@ export class GameEngine {
           }
         } else if (this.level2OtherSide?.isLoaded) {
           this.audio.setMode('forest');
-          this.level2OtherSide.setQuality(this.settings.quality);
-          this.remotePlayers.applyQuality(this.settings.quality);
+          this.level2OtherSide.setQuality(this.activeQuality);
+          this.remotePlayers.applyQuality(this.activeQuality);
           this.resetOtherSideState();
           this.playerPos.set(
             this.mpIntroLocalSpawn.x,
@@ -3042,9 +3077,9 @@ export class GameEngine {
     this.mpFlashlightLockTimer = 0;
     this.mpRespawnFadeTimer = 0;
     this.mpBlackoutCreakDelays.length = 0;
-    this.level2OtherSide.setQuality(this.settings.quality);
-    this.remotePlayers.applyQuality(this.settings.quality);
-    this.monsterView.applyQuality(this.settings.quality);
+    this.level2OtherSide.setQuality(this.activeQuality);
+    this.remotePlayers.applyQuality(this.activeQuality);
+    this.monsterView.applyQuality(this.activeQuality);
     this.monsterView.clear();
     this.resetOtherSideState();
     this.playerRig.root.visible = true;
@@ -3155,7 +3190,7 @@ export class GameEngine {
     this.soloLoadingActive = false;
     if (!loaded || !this.level2OtherSide) return;
 
-    this.level2OtherSide.setQuality(this.settings.quality);
+    this.level2OtherSide.setQuality(this.activeQuality);
     this.level2OtherSide.setExplorationMode();
     this.resetOtherSideState();
     this.setActiveSceneVisibility('level2_other_side');
@@ -3652,14 +3687,21 @@ export class GameEngine {
       }
     }
 
-    const prevQuality = this.settings.quality;
     const prevPostEnabled = Boolean(this.postProcess?.isEnabled());
     this.settings = saveSettings(nextPatch, this.settings);
 
-    if (nextPatch.quality !== undefined && this.settings.quality !== prevQuality) {
-      this.applyQualityTier(this.settings.quality);
-      if (!prevPostEnabled && this.postProcess?.isEnabled()) {
-        this.postProcess.warmUp();
+    if (nextPatch.quality !== undefined) {
+      const nextActive: QualityLevel = this.isSoftwareGl ? 'low' : this.settings.quality;
+      const scaleWasLowered = this.resScaleIndex !== 0;
+      if (nextActive !== this.activeQuality || scaleWasLowered) {
+        this.resScaleIndex = 0;
+        this.lastResActionWasUp = false;
+        this.resUpscaleBlockedUntilSec = 0;
+        this.lastScaleChangeAtSec = performance.now() / 1000;
+        this.applyQualityTier(nextActive);
+        if (!prevPostEnabled && this.postProcess?.isEnabled()) {
+          this.postProcess.warmUp();
+        }
       }
     }
     if (nextPatch.musicVolume !== undefined) {
@@ -3675,46 +3717,47 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private applyQualityTier(quality: QualityLevel): void {
-    const tier: QualityLevel = this.isSoftwareGl ? 'low' : quality;
-    const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  private resetAdaptiveFpsCounters(): void {
+    this.fpsSampleTime = 0;
+    this.fpsSampleFrames = 0;
+    this.lowFpsSeconds = 0;
+    this.highFpsSeconds = 0;
+    this.tierLowFpsSeconds = 0;
+  }
 
-    let pixelRatio = 1;
-    let particleScale = 0.35;
-    let enablePost = false;
-    let msaaSamples = 2;
-    let bloomScale = 0.55;
-    let moonShadow = false;
-    let moonShadowSize = 1024;
-    let flashShadow = false;
-    let selectShadow = false;
-
-    if (tier === 'high') {
-      pixelRatio = Math.min(deviceDpr, 2);
-      particleScale = 1.0;
-      enablePost = !this.isSoftwareGl;
-      msaaSamples = 4;
-      bloomScale = 1.0;
-      moonShadow = !this.isSoftwareGl;
-      moonShadowSize = 2048;
-      flashShadow = !this.isSoftwareGl;
-      selectShadow = !this.isSoftwareGl;
-    } else if (tier === 'medium') {
-      pixelRatio = Math.min(deviceDpr, 1.35);
-      particleScale = 0.68;
-      enablePost = !this.isSoftwareGl;
-      msaaSamples = 2;
-      bloomScale = 0.55;
-      moonShadow = !this.isSoftwareGl;
-      moonShadowSize = 1024;
-      flashShadow = !this.isSoftwareGl && !this.isTouchDevice;
-      selectShadow = !this.isSoftwareGl;
-    }
-
+  /** Resizes ONLY renderer, post-processing, and particles for the current quality + adaptive scale. */
+  private applyResolutionSize(): void {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const preset = getQualityPreset(this.activeQuality, this.isTouchDevice);
+    const pixelRatio = computeEffectivePixelRatio(
+      w,
+      h,
+      deviceDpr,
+      preset,
+      RESOLUTION_SCALE_STEPS[this.resScaleIndex],
+      this.isSoftwareGl,
+    );
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(w, h, false);
+    if (this.postProcess?.isEnabled()) {
+      this.postProcess.setSize(w, h, pixelRatio);
+    }
+    this.level1Scene.setParticlePixelRatio(pixelRatio);
+    this.level2Scene.setParticlePixelRatio(pixelRatio);
+  }
+
+  private applyQualityTier(quality: QualityLevel): void {
+    const tier: QualityLevel = this.isSoftwareGl ? 'low' : quality;
+    this.activeQuality = tier;
+    const preset = getQualityPreset(tier, this.isTouchDevice);
+
+    const enablePost = preset.enablePost && !this.isSoftwareGl;
+    const moonShadow = preset.moonShadow && !this.isSoftwareGl;
+    const moonShadowSize = preset.moonShadowSize;
+    const flashShadow = preset.flashShadow && !this.isSoftwareGl;
+    const selectShadow = preset.selectShadow && !this.isSoftwareGl;
 
     this.moonLight.castShadow = moonShadow;
     if (
@@ -3735,22 +3778,18 @@ export class GameEngine {
     if (this.postProcess) {
       this.postProcess.setEnabled(enablePost);
       if (enablePost) {
-        this.postProcess.setQualityMode(msaaSamples, bloomScale);
-        this.postProcess.setSize(w, h, pixelRatio);
+        this.postProcess.setQualityMode(preset.msaaSamples, preset.bloomScale);
       }
     }
 
-    this.level1Scene.setParticleQualityScale(particleScale);
-    this.level2Scene.setParticleQualityScale(particleScale);
-    this.level1Scene.setParticlePixelRatio(pixelRatio);
-    this.level2Scene.setParticlePixelRatio(pixelRatio);
-    this.level2OtherSide?.setQuality(quality);
-    this.remotePlayers?.applyQuality(quality);
-    this.monsterView?.applyQuality(quality);
+    this.applyResolutionSize();
+    this.level1Scene.setParticleQualityScale(preset.particleScale);
+    this.level2Scene.setParticleQualityScale(preset.particleScale);
+    this.level2OtherSide?.setQuality(tier);
+    this.remotePlayers?.applyQuality(tier);
+    this.monsterView?.applyQuality(tier);
 
-    this.fpsSampleTime = 0;
-    this.fpsSampleFrames = 0;
-    this.lowFpsSeconds = 0;
+    this.resetAdaptiveFpsCounters();
   }
 
   // Mobile / Virtual Controls hooks
@@ -3865,11 +3904,7 @@ export class GameEngine {
       this.camera.clearViewOffset();
     }
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    const dpr = this.renderer.getPixelRatio();
-    this.postProcess?.setSize(w, h, dpr);
-    this.level1Scene.setParticlePixelRatio(dpr);
-    this.level2Scene.setParticlePixelRatio(dpr);
+    this.applyResolutionSize();
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
@@ -4020,6 +4055,8 @@ export class GameEngine {
     }
     // Returning from background tab: reset frame clock & remote interpolation smoothly so nobody speeds up or teleports
     this.lastTimestamp = performance.now();
+    this.sceneSettledAtSec = this.lastTimestamp / 1000 + ADAPTIVE_RES.sceneSettleSeconds;
+    this.resetAdaptiveFpsCounters();
     this.mpSendAccum = 0;
     if (this.isMultiplayer && this.mpClient) {
       this.remotePlayers.resetInterpolationAfterTabResume(
@@ -6274,16 +6311,41 @@ export class GameEngine {
   }
 
   private syncMonstersFromSnapshot(monsters: MonsterSnapshot[], serverTime: number): void {
-    if (this.isTouchDevice && monsters.length > 6) {
+    const maxMonsters = getQualityPreset(this.activeQuality, this.isTouchDevice).maxMonsters;
+    if (monsters.length > maxMonsters) {
       const px = this.playerPos.x;
       const pz = this.playerPos.z;
-      const nearest = [...monsters]
-        .sort((a, b) => {
-          const da = (a.x - px) * (a.x - px) + (a.z - pz) * (a.z - pz);
-          const db = (b.x - px) * (b.x - px) + (b.z - pz) * (b.z - pz);
-          return da - db;
-        })
-        .slice(0, 6);
+      const nearest = this._monsterNearestBuf;
+      const dists = this._monsterDistBuf;
+      nearest.length = 0;
+      dists.length = 0;
+      for (let i = 0; i < monsters.length; i++) {
+        const m = monsters[i];
+        const dx = m.x - px;
+        const dz = m.z - pz;
+        const d2 = dx * dx + dz * dz;
+        if (nearest.length < maxMonsters) {
+          let idx = nearest.length;
+          nearest.push(m);
+          dists.push(d2);
+          while (idx > 0 && d2 < dists[idx - 1]) {
+            dists[idx] = dists[idx - 1];
+            nearest[idx] = nearest[idx - 1];
+            idx--;
+          }
+          dists[idx] = d2;
+          nearest[idx] = m;
+        } else if (d2 < dists[maxMonsters - 1]) {
+          let idx = maxMonsters - 1;
+          while (idx > 0 && d2 < dists[idx - 1]) {
+            dists[idx] = dists[idx - 1];
+            nearest[idx] = nearest[idx - 1];
+            idx--;
+          }
+          dists[idx] = d2;
+          nearest[idx] = m;
+        }
+      }
       this.monsterView.syncFromSnapshot(nearest, serverTime);
       return;
     }
@@ -6565,11 +6627,25 @@ export class GameEngine {
   }
 
   private monitorSustainedFps(rawDt: number): void {
+    const nowSec = performance.now() / 1000;
+    const isLoading = this.mapLoadingProgress !== null || this.isWarmingShaders;
+    if (isLoading) {
+      this.wasMapLoading = true;
+      this.resetAdaptiveFpsCounters();
+      return;
+    }
+    if (this.wasMapLoading) {
+      this.wasMapLoading = false;
+      this.sceneSettledAtSec = nowSec + ADAPTIVE_RES.sceneSettleSeconds;
+      this.resetAdaptiveFpsCounters();
+      return;
+    }
+
     if (
       this.isSoftwareGl ||
-      this.isWarmingShaders ||
       !this.settings.qualityAuto ||
-      this.settings.quality === 'low' ||
+      (typeof document !== 'undefined' && document.hidden) ||
+      nowSec < this.sceneSettledAtSec ||
       rawDt > 0.5 ||
       (this.screen !== 'title' &&
         this.screen !== 'character_select' &&
@@ -6584,23 +6660,80 @@ export class GameEngine {
     if (this.fpsSampleTime < 1.0) return;
 
     const fps = this.fpsSampleFrames / this.fpsSampleTime;
-    const threshold = this.settings.quality === 'high' ? 26 : 24;
+    const sampleSec = this.fpsSampleTime;
     this.fpsSampleTime = 0;
     this.fpsSampleFrames = 0;
 
-    if (fps < threshold) {
-      this.lowFpsSeconds += 1;
-      if (this.lowFpsSeconds >= 4) {
-        const nextQuality: QualityLevel = this.settings.quality === 'high' ? 'medium' : 'low';
-        this.settings = saveSettings(
-          { quality: nextQuality, qualityAuto: true },
-          this.settings,
-        );
+    const lastScaleIdx = RESOLUTION_SCALE_STEPS.length - 1;
+    const canChangeScale = nowSec - this.lastScaleChangeAtSec >= ADAPTIVE_RES.changeCooldownSeconds;
+
+    if (this.resScaleIndex < lastScaleIdx) {
+      this.tierLowFpsSeconds = 0;
+      if (fps < ADAPTIVE_RES.downFpsThreshold) {
+        this.lowFpsSeconds += sampleSec;
+        this.highFpsSeconds = 0;
+        if (canChangeScale && this.lowFpsSeconds >= ADAPTIVE_RES.downHoldSeconds) {
+          this.resScaleIndex += 1;
+          if (this.lastResActionWasUp) {
+            this.resUpscaleBlockedUntilSec = nowSec + ADAPTIVE_RES.upscaleBlockAfterDropSeconds;
+          }
+          this.lastResActionWasUp = false;
+          this.lastScaleChangeAtSec = nowSec;
+          this.lowFpsSeconds = 0;
+          this.applyResolutionSize();
+        }
+      } else if (fps > ADAPTIVE_RES.upFpsThreshold) {
+        this.lowFpsSeconds = 0;
+        this.highFpsSeconds += sampleSec;
+        if (
+          canChangeScale &&
+          this.resScaleIndex > 0 &&
+          nowSec >= this.resUpscaleBlockedUntilSec &&
+          this.highFpsSeconds >= ADAPTIVE_RES.upHoldSeconds
+        ) {
+          this.resScaleIndex -= 1;
+          this.lastResActionWasUp = true;
+          this.lastScaleChangeAtSec = nowSec;
+          this.highFpsSeconds = 0;
+          this.applyResolutionSize();
+        }
+      } else {
+        this.lowFpsSeconds = 0;
+        this.highFpsSeconds = 0;
+      }
+      return;
+    }
+
+    // Already at lowest extra scale (0.76): can upscale if FPS > 50, or drop quality tier for session if < 25 for 4 s
+    if (fps > ADAPTIVE_RES.upFpsThreshold) {
+      this.lowFpsSeconds = 0;
+      this.tierLowFpsSeconds = 0;
+      this.highFpsSeconds += sampleSec;
+      if (
+        canChangeScale &&
+        nowSec >= this.resUpscaleBlockedUntilSec &&
+        this.highFpsSeconds >= ADAPTIVE_RES.upHoldSeconds
+      ) {
+        this.resScaleIndex -= 1;
+        this.lastResActionWasUp = true;
+        this.lastScaleChangeAtSec = nowSec;
+        this.highFpsSeconds = 0;
+        this.applyResolutionSize();
+      }
+    } else if (fps < ADAPTIVE_RES.tierDownFpsThreshold && this.activeQuality !== 'low') {
+      this.highFpsSeconds = 0;
+      this.tierLowFpsSeconds += sampleSec;
+      if (canChangeScale && this.tierLowFpsSeconds >= ADAPTIVE_RES.tierDownHoldSeconds) {
+        const nextQuality: QualityLevel = this.activeQuality === 'high' ? 'medium' : 'low';
+        // Session-only fallback: do NOT persist to player preferences (localStorage)
+        this.resScaleIndex = 0;
+        this.lastResActionWasUp = false;
+        this.lastScaleChangeAtSec = nowSec;
         this.applyQualityTier(nextQuality);
-        this.emitHud();
       }
     } else {
-      this.lowFpsSeconds = 0;
+      this.highFpsSeconds = 0;
+      this.tierLowFpsSeconds = 0;
     }
   }
 

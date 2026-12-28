@@ -49,6 +49,7 @@ import { PROP_INFO } from '../assets/forest3d/forestPropInfo';
 import { CON_VERSION_LEJOS, VIENTO } from '../assets/forest3d/naturaleza';
 import { WorldCollision } from '../assets/forest3d/worldCollision';
 import { RetroSynthAudio } from '../audio/synthAudio';
+import { getQualityPreset } from '../quality';
 import { EnemySpawnConfig, Postura, QualityLevel } from '../types';
 import {
   ActiveCheckpoint,
@@ -191,8 +192,6 @@ interface TerrainChunkEntry {
 }
 
 const CHUNK_SIZE = 32;
-const LOD_SWITCH_DIST = 28;
-const SHADOW_CAST_DIST = 28;
 const MAX_POOLED_LIGHTS = 4;
 
 const NATURAL_SET = new Set<string>(NATURALES);
@@ -342,6 +341,7 @@ export class Level2OtherSideScene {
   private quality: QualityLevel = 'medium';
   private maxHardwareAnisotropy = 8;
   private shadowsAllowed = true;
+  private isTouchDevice = false;
   private multiplayerPuzzleMode = false;
 
   private terrainChunks: TerrainChunkEntry[] = [];
@@ -466,9 +466,14 @@ export class Level2OtherSideScene {
     this.group.visible = false;
   }
 
-  public setRendererCapabilities(maxAnisotropy: number, shadowsAllowed: boolean): void {
+  public setRendererCapabilities(
+    maxAnisotropy: number,
+    shadowsAllowed: boolean,
+    isTouchDevice = false,
+  ): void {
     this.maxHardwareAnisotropy = Math.max(1, maxAnisotropy);
     this.shadowsAllowed = shadowsAllowed;
+    this.isTouchDevice = isTouchDevice;
     this.assets?.setAnisotropy(this.quality, this.maxHardwareAnisotropy);
   }
 
@@ -2257,12 +2262,6 @@ export class Level2OtherSideScene {
     this.assets?.setAnisotropy(quality, this.maxHardwareAnisotropy);
   }
 
-  private getMaxDrawDistance(): number {
-    if (this.quality === 'high') return 65;
-    if (this.quality === 'medium') return 50;
-    return 38;
-  }
-
   public isPointIndoors(pos: THREE.Vector3): boolean {
     for (let i = 0; i < this.indoorZones.length; i++) {
       if (this.indoorZones[i].containsPoint(pos)) return true;
@@ -2485,7 +2484,10 @@ export class Level2OtherSideScene {
     this.updatePuzzleAnimations(dt, elapsed, reducedMotion);
 
     // 4. Distance culling & LOD swaps across 32 m blocks and terrain chunks
-    const maxDist = this.getMaxDrawDistance();
+    const preset = getQualityPreset(this.quality, this.isTouchDevice);
+    const maxDist = preset.drawDistance;
+    const lodSwitchDist = preset.lodSwitchDist;
+    const shadowCastDist = preset.shadowCastDist;
     const plantDist = maxDist * 0.5;
     const terrainMaxDist = maxDist + 28;
     const px = playerPos.x;
@@ -2521,14 +2523,14 @@ export class Level2OtherSideScene {
       }
 
       const showSolid = d <= maxDist;
-      const castNearShadow = this.shadowsAllowed && d <= SHADOW_CAST_DIST;
+      const castNearShadow = this.shadowsAllowed && d <= shadowCastDist;
       for (let j = 0; j < block.solidProps.length; j++) {
         const m = block.solidProps[j];
         m.visible = showSolid;
         m.castShadow = castNearShadow;
       }
 
-      const useFarLod = d > LOD_SWITCH_DIST;
+      const useFarLod = d > lodSwitchDist;
       for (let j = 0; j < block.nearLodTrees.length; j++) {
         const m = block.nearLodTrees[j];
         m.visible = showSolid && !useFarLod;

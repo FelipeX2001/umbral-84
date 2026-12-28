@@ -4,6 +4,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { MIN_PIXEL_RATIO } from '../quality';
 
 const HorrorFinishShader = {
   uniforms: {
@@ -102,7 +103,7 @@ export class HorrorPostProcess {
     this.camera = camera;
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
-    this.pixelRatio = Math.max(1, pixelRatio);
+    this.pixelRatio = Math.max(MIN_PIXEL_RATIO, pixelRatio);
     this.samples = samples;
 
     this.renderTarget = this.createRenderTarget(this.width, this.height, this.pixelRatio, this.samples);
@@ -175,7 +176,7 @@ export class HorrorPostProcess {
   public setSize(width: number, height: number, pixelRatio: number): void {
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
-    this.pixelRatio = Math.max(1, pixelRatio);
+    this.pixelRatio = Math.max(MIN_PIXEL_RATIO, pixelRatio);
     this.composer.setPixelRatio(this.pixelRatio);
     this.composer.setSize(this.width, this.height);
     this.applyBloomResolution();

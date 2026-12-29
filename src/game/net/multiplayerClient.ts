@@ -1,3 +1,4 @@
+import type { SonidoPista } from '../../server/guiaPistas';
 import { anotarIntento, type CierrePartida } from '../../shared/cierre';
 import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';
@@ -261,6 +262,7 @@ export interface MultiplayerEventHandlers {
   }) => void;
   onMonsterEvent?: (event: MonsterEvent) => void;
   onPlayerRespawn?: (payload: { x: number; y: number; z: number; yaw: number }) => void;
+  onPista?: (p: { nivel: 1 | 2; texto: string; sonido?: SonidoPista; x?: number; y?: number; z?: number }) => void;
   onPlayerRespawnNotice?: (payload: { playerId: string; playerName: string }) => void;
   onPuzzleState?: (puzzleState: PublicPuzzleState, actorId?: string, event?: string) => void;
   onTornMapState?: (tornMap: PublicTornMapState, event?: TornMapEvent) => void;
@@ -1068,6 +1070,11 @@ export class MultiplayerClient {
             serverTime: msg.serverTime,
           });
         }
+        return;
+      }
+
+      case 'pista': {
+        for (const ev of this.eventListeners) ev.onPista?.(msg);
         return;
       }
 

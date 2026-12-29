@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { NotaObjetivo } from './NotaObjetivo';
+import { NotaObjetivo, NotaPista } from './NotaObjetivo';
 import { ArmaHud, AvisoAcecho } from './ArmaHud';
 import {
   BatteryCharging,
@@ -497,6 +497,8 @@ export const GameHud: React.FC<GameHudProps> = ({
     const isZoomedOther = Boolean(activeStation && !isPhoneOpen);
     const isCapturadoPrologo = hud.multiplayer.isPrologo;
     const isCapturadoIntro = hud.multiplayer.isIntro;
+    // Sus notas: que tiene el y a quien contarselo
+    const notaCapturado = !matchVictory && !isCapturadoPrologo && !isCapturadoIntro && !activeStation;
     const skipVotes = isCapturadoPrologo
       ? hud.multiplayer.prologoSkipVotes
       : hud.multiplayer.introSkipVotes;
@@ -662,8 +664,10 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
 
         {/* Active speakers / voice error strip inside Control Room */}
-        {(speakingNames.length > 0 || voiceFailedNames.length > 0) && (
-          <div className="fixed top-14 left-3 z-20 flex flex-col items-start gap-1 pointer-events-none">
+        {(notaCapturado || speakingNames.length > 0 || voiceFailedNames.length > 0) && (
+          <div className="fixed top-14 left-3 z-20 flex flex-col items-start gap-1 pointer-events-none max-w-[min(330px,62vw)]">
+            {notaCapturado && <NotaObjetivo texto={hud.objectiveText} />}
+            {notaCapturado && hud.pista && <NotaPista texto={hud.pista} />}
             {speakingNames.map((name) => (
               <span
                 key={name}
@@ -765,7 +769,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                           Objetivo actual
                         </div>
                         <p className="mt-1 text-xs sm:text-sm font-bold text-emerald-100 leading-snug">
-                          {hud.townHud?.objetivo || hud.objectiveText}
+                          {hud.objectiveText}
                         </p>
                       </div>
 
@@ -892,8 +896,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Subtitle / Chat alert / Door locked message */}
         {hud.subtitle && (
           <div
-            className={`fixed left-1/2 -translate-x-1/2 z-20 w-[min(520px,92vw)] px-4 py-2.5 rounded-lg bg-[#030b06]/92 border border-emerald-500/45 text-center ${
-              showTouchControls || isPhoneOpen ? 'top-16' : isZoomedOther ? 'bottom-20 sm:bottom-24' : 'bottom-6'
+            className={`fixed left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-lg bg-[#030b06]/92 border border-emerald-500/45 text-center ${
+              showTouchControls && !isPhoneOpen && !isZoomedOther ? 'w-[min(420px,calc(100vw-330px))] max-sm:w-[92vw] max-sm:top-44 sm:bottom-3' : `w-[min(520px,92vw)] ${isPhoneOpen || showTouchControls ? 'top-16' : isZoomedOther ? 'bottom-20 sm:bottom-24' : 'bottom-6'}`
             }`}
           >
             <p className="text-[11px] font-semibold tracking-wide mb-0.5 text-emerald-400">
@@ -1407,6 +1411,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           }`}
         >
           <NotaObjetivo texto={hud.objectiveText} />
+          {hud.pista && <NotaPista texto={hud.pista} />}
 
           {hud.multiplayer.capturadoSignalLost && (
             <div

@@ -212,6 +212,8 @@ export interface GameHudState {
   levelId: LevelId;
   levelTitle: string;
   objectiveText: string;
+  /** nota de ayuda cuando el grupo se traba */
+  pista: string | null;
   playerCatId: CatModelId;
   playerName: string;
   allyCatId: CatModelId;

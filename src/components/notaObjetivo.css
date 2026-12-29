@@ -6,3 +6,9 @@
 @keyframes nota-llega { from { opacity: 0; transform: translateY(-26px) rotate(-9deg); } }
 @media (max-height: 480px), (max-width: 480px) { .nota .nota-papel p { font-size: 15.5px; padding: 10px 13px 12px; } }
 @media (prefers-reduced-motion: reduce) { .nota-papel { animation: none; } }
+
+/* Pista: papel de cuaderno mas claro, torcido al otro lado y firmado con una huella amarilla */
+.nota-pista .nota-papel { transform: rotate(1.4deg); }
+.nota-pista .nota-papel::before { width: 40px; margin-left: 24px; transform: rotate(5deg); }
+.nota.nota-pista .nota-papel p { padding-right: 46px; background: radial-gradient(circle at 12% 80%, rgba(122, 74, 30, .12), transparent 30%), linear-gradient(100deg, #fbf6e6, #efe5c8); }
+.nota-pista svg { position: absolute; right: 12px; bottom: 11px; width: 24px; height: 24px; fill: #c98a00; transform: rotate(18deg); }

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AccionLab } from '../../game/assets/lab3d/labMision';
 import type { LabHudState, VoiceMode } from '../../game/types';
 import type { ChatMessage } from '../../shared/protocol';
-import { NotaObjetivo } from '../NotaObjetivo';
+import { NotaObjetivo, NotaPista } from '../NotaObjetivo';
+import { capturadoLab } from '../../shared/guia';
 import { RadioChat } from '../RadioChat';
 import type { ZonaCabina } from '../../game/levels/labCabina';
 import { FinalLab, HudLab, PanelMontacargasLab } from './PantallasLab';
@@ -18,6 +19,8 @@ export interface LabPantallasProps {
   esperando: boolean;
   esAnfitrion: boolean;
   nombres: string[];
+  /** nota de ayuda si el grupo se traba */
+  pista: string | null;
   mensajes: ChatMessage[];
   miId: string | null;
   reducedMotion: boolean;
@@ -144,7 +147,11 @@ const Capturado: React.FC<LabPantallasProps> = (p) => {
           <button type="button" className="lab-boton" onClick={p.onPausa}>Pausa</button>
         </div>
       </header>
-      {!zona && <NotaObjetivo className="cabina-objetivo" texto={p.lab.estado.objetivo} />}
+      {!zona && (
+        <div className="cabina-objetivo">
+          {p.pista ? <NotaPista texto={p.pista} /> : <NotaObjetivo texto={capturadoLab(p.lab.estado)} />}
+        </div>
+      )}
       {!pausado && (zona ? (
         <button type="button" className="cabina-volver" onClick={() => onCabina({ zona: null })}>Alejarse</button>
       ) : (

@@ -1,3 +1,5 @@
+import { RelojDePistas, avanceBosque, pistaBosque } from './guiaPistas';
+import { ubicarHilos } from '../shared/guia';
 import { avanceTotal, type CierrePartida } from '../shared/cierre';
 import { ArmasSala } from './armasSala';
 import { ARMAS_LAB, ARMAS_POZO, LAVAMANOS, PARLANTES, REAPARECE_POZO } from '../game/assets/lab3d/labLayout';
@@ -299,6 +301,8 @@ interface Room {
   labCamara: string | null;
   /** Armas de juguete de la zona actual */
   armas: ArmasSala | null;
+  /** cuenta cuanto llevan trabados en el mapa actual */
+  pistas: { zona: ZonaPartida; reloj: RelojDePistas } | null;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
@@ -737,6 +741,7 @@ export class RoomManager {
     this.ladderLinks = extractLadderLinksFromLayout();
     this.phonePosts = extractPhonePosts();
     this.heartCenters = extractHeartCenters();
+    ubicarHilos(OBJETOS);
     const doorTemplate = buildDoorRecordsFromLayout(this.glbNodePosCache);
     this.hidingSpots = extractHidingSpotsFromLayout(doorTemplate);
     this.ready = this.preloadFurnitureDoorGeometry();
@@ -1858,6 +1863,7 @@ export class RoomManager {
         labCapturadoLibre: false,
         labCamara: null,
       armas: null,
+      pistas: null,
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
@@ -2683,7 +2689,28 @@ export class RoomManager {
     this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
   }
 
+  /** Si el grupo lleva rato sin avanzar: primero suena algo en el lugar, luego llega una nota a cada lado. */
+  private tickPistas(room: Room, dtSec: number): void {
+    const enBosque = room.zona === 'bosque';
+    if (room.phase !== 'playing' || room.zona === 'pueblo' || room.puzzle?.matchVictory) return;
+    if (enBosque ? !room.partida || !room.puzzle : !room.lab || !room.zonaActiva) return;
+    if (room.pistas?.zona !== room.zona) room.pistas = { zona: room.zona, reloj: enBosque ? new RelojDePistas(120, 70, room.difficulty) : new RelojDePistas(90, 60, room.difficulty) };
+    const nivel = room.pistas.reloj.tick(dtSec, enBosque ? avanceBosque(room.puzzle!, room.partida!) : room.lab!.avance());
+    if (!nivel) return;
+    const quienes = Array.from(room.players.values()).filter((p) => p.connected && p.loaded && p.sink);
+    const gente = quienes.filter((p) => p.role === 'rescatador').map((p) => ({ x: p.state.x, z: p.state.z }));
+    const sitio = (id: string): { x: number; y: number; z: number } => { const o = OBJETOS.find((q) => q.id === id); return o ? { x: o.x, y: o.y, z: o.z } : PORTAL; };
+    const g = enBosque ? pistaBosque(room.puzzle!, room.partida!, gente, sitio, LLAVE, PORTAL) : room.lab!.pista();
+    if (!g) return;
+    for (const p of quienes) {
+      if (p.role === 'capturado') { if (nivel === 2 && g.capturado) p.sink!.send({ type: 'pista', nivel, texto: g.capturado }); }
+      else if (nivel === 1) p.sink!.send({ type: 'pista', nivel, texto: g.suena.texto, sonido: g.suena.sonido, x: g.suena.en.x, y: g.suena.en.y, z: g.suena.en.z });
+      else p.sink!.send({ type: 'pista', nivel, texto: g.nota });
+    }
+  }
+
   private resetRoomToLobby(room: Room): void {
+    room.pistas = null;
     room.phase = 'lobby';
     room.zona = 'bosque';
     room.matchStartedAt = null;
@@ -5234,6 +5261,7 @@ export class RoomManager {
               room.remainingSec = Math.max(0, room.remainingSec - dtSec);
             }
             this.tickArmas(room, dtSec);
+            this.tickPistas(room, dtSec);
 
             if (room.zona === 'laboratorio') {
               if (!this.tickLab(room, dtSec, now) && now - room.labLastStateBroadcastMs >= 250) {
@@ -5300,6 +5328,7 @@ export class RoomManager {
           if ((room.zona as ZonaPartida) !== 'bosque') {
             continue;
           }
+          this.tickPistas(room, dtSec);
 
           if (!room.puzzle?.matchVictory && room.monsterDirector) {
             const jugadores: JugadorVisto[] = [];

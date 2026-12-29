@@ -1,11 +1,12 @@
 // Umbral 84: mision del laboratorio. Corre en el servidor, una por sala. Sin three.js. Probada aparte con Node.
 // Los rescatadores tienen las manos y el capturado tiene la informacion. Todo lo puede resolver un solo rescatador.
+import type { PistaDeGrupo } from '../../../server/guiaPistas';
 import type { WorldCollision } from '../forest3d/worldCollision';
 import { Guardian, type EventoGuardian, type GuardianSnapshot, type JugadorGuardian } from './guardian';
 import { GUSTO_BASE, type GustosSirena } from '../../../shared/armas';
 import {
   ANILLO, BOCINAS, CAMPANA, LECTORES, LUGARES_CARNE, LUGARES_FRASCO, MONTACARGAS, PALANCAS, PARLANTES, PORTALES_POZO, PUERTAS, RAICES, SUBESTACION, TELEFONOS, TURBINAS,
-  cerrarPuertaLab, enPozo, pisoDe, salaEn, type Punto3,
+  cerrarPuertaLab, enPozo, pisoDe, salaEn, type Punto3, NIDO,
 } from './labLayout';
 
 export type DificultadLab = 'normal' | 'hard' | 'nightmare';
@@ -295,6 +296,34 @@ export class Laboratorio {
       else { if (!this.quimico) e.capturado.formula = [...this.formula]; if (!this.sonido) e.capturado.tonos = this.tonos.map((q) => ({ ...q })); }
     }
     return e;
+  }
+  // ---------- ayuda si se traban ----------
+  avance(): number {
+    const n = (b: boolean, v = 1): number => (b ? v : 0);
+    return ['subestacion', 'carne', 'sellos', 'pozo', 'pelea', 'reunion', 'palancas', 'ultimo', 'fin'].indexOf(this.etapa) * 30 + (this.etapa === 'carne' ? n(this.carneDe.size > 0) : 0)
+      + n(this.energia, 5) + (this.energia ? 0 : this.turb.filter((q) => q.lista).length) + n(this.quimico, 6) + (this.quimico ? 0 : this.vertidos.length) + n(this.sonido, 6) + (this.etapa === 'pelea' ? Math.floor((1 - this.guardian.vidaRestante()) * 8) + this.guardian.enFase() : 0);
+  }
+  /** Que suena y que dice la nota segun lo que tengan pendiente. null: no hace falta ayuda. */
+  pista(): PistaDeGrupo | null {
+    const j = this.js[0]; if (!j) return null;
+    switch (this.etapa) {
+      case 'subestacion': return { suena: { texto: 'Algo echa chispas al oeste del edificio.', sonido: 'chispa', en: SUBESTACION }, nota: 'Cada cuchilla vale distinto. El capturado sabe cuánto suma cada una', capturado: 'Sumen los números de tu corcho hasta llegar a lo que pide el tablero' };
+      case 'carne': {
+        const l = LUGARES_CARNE.find((q) => q.id === this.carnes[this.bueno]?.lugar) ?? LUGARES_CARNE[0];
+        return { suena: { texto: 'Se cayó un cajón adentro.', sonido: 'cajon', en: l }, nota: 'Cada carné tiene un gato distinto. Pregúntenle al capturado cómo es el que buscan', capturado: 'Diles el pelaje, los ojos y la seña del gato de tu ficha' };
+      }
+      case 'sellos': {
+        if (!this.energia) return { suena: { texto: 'Una turbina zumba en el sótano.', sonido: 'turbina', en: TURBINAS[Math.max(0, this.turb.findIndex((q) => !q.lista))] }, nota: 'Uno sostiene la turbina y la suelta cuando el capturado diga «ya»', capturado: 'Di «ya» cuando la aguja entre en lo verde' };
+        const d = (p: Punto3): number => Math.min(...this.js.map((q) => Math.hypot(q.x - p.x, q.z - p.z) + Math.abs(q.y - p.y) * 4));
+        if (!this.quimico && (this.sonido || d(CAMPANA) <= d(BOCINAS[0]))) return { suena: { texto: 'Algo burbujea en Biología.', sonido: 'burbuja', en: CAMPANA }, nota: 'Son tres frascos y el orden importa. El capturado tiene la fórmula', capturado: 'Dicta los tres colores, del primero al último' };
+        return { suena: { texto: 'Una bocina maúlla sola en el piso 2.', sonido: 'maullido', en: BOCINAS[0] }, nota: 'Son cuatro maullidos: unos cortos y otros largos. El capturado tiene la cinta', capturado: 'Repite la cinta y diles cuáles son largos' };
+      }
+      case 'pozo': return { suena: { texto: 'Algo respira en el sótano.', sonido: 'respiro', en: NIDO }, nota: 'Tienen que bajar todos al Pozo, en el sótano', capturado: 'Pregunta quién falta por bajar al Pozo' };
+      case 'pelea': return this.guardian.enFase() === 2
+        ? { suena: { texto: 'Los portales siguen abiertos.', sonido: 'latido', en: PORTALES_POZO[Math.max(0, this.portales.findIndex((p) => p.abierto))] }, nota: 'Lo que sale de los portales se deshace con luz o con agua', capturado: 'Usa los reflectores cuando los tengan encima' }
+        : { suena: { texto: 'Los núcleos brillan al mismo tiempo.', sonido: 'latido', en: ANILLO }, nota: 'Repártanse los núcleos y alúmbrenlos a la vez', capturado: 'Ciégalo para que puedan apuntar. En el piso, enciende el anillo' };
+      default: return null;
+    }
   }
   /** Hasta donde llegaron, para la hoja del final. parte: 0 a 1 del laboratorio. */
   resumen(): { parte: number; falto: string } {

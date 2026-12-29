@@ -1,3 +1,5 @@
+import { capturadoBosque, capturadoLab, capturadoPrologo, capturadoPueblo, notaBosque, ubicarHilos } from '../shared/guia';
+import type { SonidoPista } from '../server/guiaPistas';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
@@ -182,6 +184,8 @@ interface ShowcaseCatEntry {
   baseYaw: number;
   selectWeight: number;
 }
+
+ubicarHilos(OBJETOS);
 
 export class GameEngine {
   private readonly container: HTMLElement;
@@ -3167,6 +3171,10 @@ export class GameEngine {
       onPuebloEvento: ({ evento }) => {
         if (!this.isMultiplayer || !this.townActive) return;
         this.handlePuebloEvento(evento);
+      },
+
+      onPista: (p) => {
+        if (this.isMultiplayer) this.recibirPista(p);
       },
 
       onPuebloAviso: ({ texto }) => {
@@ -7272,8 +7280,8 @@ export class GameEngine {
     this.scheduleMatch5sMetricLog();
     this.showSubtitle(
       {
-        speaker: `Sala ${room.code} · Rescatador`,
-        text: 'Busca la llave en la casa, enciende la torre de radio y destruye los corazones con el haz concentrado (F).',
+        speaker: 'El Otro Lado',
+        text: 'Es la misma casa, pero no es la misma.',
         tone: 'system',
       },
       5.2,
@@ -7981,6 +7989,7 @@ export class GameEngine {
     this.mapLoadingLabel = '';
     this.mapLoadingError = null;
     this.isMultiplayer = false;
+    this.pista = null;
     this.mpNearPhonePost = false;
     this.mpFlashlightLockTimer = 0;
     this.mpRespawnFadeTimer = 0;
@@ -12046,30 +12055,32 @@ export class GameEngine {
     if (this.acecho && this.elapsed > this.acecho.hasta) { this.acecho = null; this.emitHud(); }
   }
 
-  private computeMultiplayerObjectiveText(pState: PublicPuzzleState | null): string {
-    if (!pState) return 'Explora el bosque y ayuda a tu grupo';
-    if (pState.matchVictory) return '¡Escaparon de El Otro Lado!';
-    if (pState.mainBarrierDown) {
-      const dist = Math.round(Math.hypot(this.playerPos.x - PORTAL.x, this.playerPos.z - PORTAL.z));
-      return dist < 10
-        ? 'Esperando a los rescatadores en el portal'
-        : 'La barrera cayó: reúnanse en el portal';
+  /** Lo que dice la nota. Cada rol lee lo suyo: el capturado tiene las respuestas y los demas, las manos. */
+  private textoObjetivo(st: ReturnType<MultiplayerClient['getState']> | null): string {
+    const cap = st?.myRole === 'capturado', p = st?.puzzleState ?? null;
+    if (this.prologoActive) return cap ? capturadoPrologo(st?.prologoState) : (st?.prologoState?.objetivo ?? 'Se oye una voz en la casa. Busca la tele');
+    if (this.labActive) return !this.labEstado ? 'Entren al laboratorio' : cap ? capturadoLab(this.labEstado) : this.labEstado.objetivo;
+    if (this.townActive || st?.puebloState) { const e = this.townEstado ?? st?.puebloState; return cap ? capturadoPueblo(e) : (e?.objetivo ?? 'Explora Valdeluna'); }
+    return cap ? capturadoBosque(p) : notaBosque(p, this.playerPos.x, this.playerPos.z, Math.hypot(this.playerPos.x - PORTAL.x, this.playerPos.z - PORTAL.z));
+  }
+
+  /** Grupo trabado: suena algo del lado correcto, o llega la nota del gato que paso antes. */
+  private pista: { texto: string; con: string; hasta: number } | null = null;
+  private recibirPista(p: { nivel: 1 | 2; texto: string; sonido?: SonidoPista; x?: number; y?: number; z?: number }): void {
+    if (p.nivel === 2) {
+      this.pista = { texto: p.texto, con: this.textoObjetivo(this.mpClient?.getState() ?? null), hasta: this.elapsed + 75 };
+      this.audio.playPickup();
+      this.emitHud();
+      return;
     }
-    if (!pState.keyCollected && pState.backDoorLocked) {
-      return 'Busca la llave dentro de la casa';
+    this.showSubtitle({ speaker: 'Se oye algo', text: p.texto, tone: 'system' }, 6);
+    if (p.sonido && p.x !== undefined && p.z !== undefined) {
+      // Se acerca el sonido al jugador sin cambiar de donde viene: de lejos no se alcanzaria a oir
+      const dx = p.x - this.playerPos.x, dz = p.z - this.playerPos.z, d = Math.hypot(dx, dz), k = d > 9 ? 9 / d : 1;
+      const pos = { x: this.playerPos.x + dx * k, y: d > 9 ? this.playerPos.y + 1 : (p.y ?? this.playerPos.y), z: this.playerPos.z + dz * k };
+      this.audio.playPista(p.sonido, pos);
     }
-    if (pState.backDoorLocked) {
-      return 'Destraba la puerta trasera de la casa';
-    }
-    if (!pState.radioPowered) {
-      const placedCount = (['plato', 'varilla', 'bobina'] as const).filter(
-        (id) => pState.pieces[id].placed,
-      ).length;
-      return placedCount < 3
-        ? `Reúne las piezas de antena (${placedCount}/3) en la torre de radio`
-        : 'Baja la palanca de la torre de radio';
-    }
-    return `Quema ${pState.heartsRequired} ${pState.heartsRequired === 1 ? 'corazón' : 'corazones'} con el haz concentrado (F)`;
+    this.emitHud();
   }
 
   private emitHud(): void {
@@ -12085,33 +12096,30 @@ export class GameEngine {
     );
 
     const mpState = this.isMultiplayer && this.mpClient ? this.mpClient.getState() : null;
-    const mpPuzzle = mpState?.puzzleState ?? null;
-
-    const objectiveText = this.prologoActive
-      ? mpState?.myRole === 'capturado'
-        ? 'Ayuda a tus amigos por el teléfono'
-        : (mpState?.prologoState?.objetivo ?? 'Se oye una voz en la casa. Busca la tele')
+    const objectiveText = mpState
+      ? this.textoObjetivo(mpState)
       : isLab
         ? (this.labEstado?.objetivo ?? 'Entren al laboratorio')
         : isTown
-        ? (this.townEstado?.objetivo ?? mpState?.puebloState?.objetivo ?? 'Explora Valdeluna')
-        : this.levelId === 'level1_pool'
-          ? 'Intro cinematográfica: La Piscina'
-          : isOtherSide
-            ? this.isMultiplayer
-              ? this.computeMultiplayerObjectiveText(mpPuzzle)
-              : portalDistance < 12
+          ? (this.townEstado?.objetivo ?? 'Explora Valdeluna')
+          : this.levelId === 'level1_pool'
+            ? 'Intro cinematográfica: La Piscina'
+            : isOtherSide
+              ? portalDistance < 12
                 ? 'Llegaste a las ruinas del portal en El Otro Lado'
                 : 'Explora la piscina, la casa y el bosque hacia el portal'
-            : portalDistance < 20
-              ? 'Cruza la grieta azul para escapar del bosque'
-              : 'Alcanza el portal azul al final del Bosque Invertido';
+              : portalDistance < 20
+                ? 'Cruza la grieta azul para escapar del bosque'
+                : 'Alcanza el portal azul al final del Bosque Invertido';
+    // La pista se guarda sola cuando avanzan o pasa el tiempo
+    if (this.pista && (this.elapsed > this.pista.hasta || !mpState || (this.pista.con !== objectiveText && this.elapsed > this.pista.hasta - 55))) this.pista = null;
 
     this.onHudUpdate({
       screen: this.screen,
       levelId: this.levelId,
       levelTitle: isLab ? 'Laboratorio Meridiano' : isTown ? 'Valdeluna' : bp.title,
       objectiveText,
+      pista: this.pista?.texto ?? null,
       playerCatId: this.selectedCatId,
       playerName: this.playerName,
       allyCatId: this.allyCatId,

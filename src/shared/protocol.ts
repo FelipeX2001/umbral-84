@@ -1,3 +1,4 @@
+import type { SonidoPista } from '../server/guiaPistas';
 import type { CierrePartida } from './cierre';
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
@@ -541,6 +542,16 @@ export type ServerMessage =
   | {
       type: 'pueblo_aviso';
       texto: string;
+    }
+  | {
+      /** Ayuda para un grupo trabado. 1: algo suena en un lugar. 2: llega una nota */
+      type: 'pista';
+      nivel: 1 | 2;
+      texto: string;
+      sonido?: SonidoPista;
+      x?: number;
+      y?: number;
+      z?: number;
     }
   | {
       type: 'world_snapshot';

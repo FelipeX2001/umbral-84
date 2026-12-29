@@ -1,3 +1,4 @@
+import type { SonidoPista } from '../../server/guiaPistas';
 import * as THREE from 'three';
 import { CatModelId } from '../characters';
 import { EnemyArchetype } from '../types';
@@ -2355,6 +2356,37 @@ export class RetroSynthAudio {
     gain.connect(dest);
     osc.start(now);
     osc.stop(now + 0.05);
+  }
+
+  /** Ruido corto para orientar a un grupo trabado. Suena tres veces. */
+  public playPista(tipo: SonidoPista, pos: AudioPos): void {
+    const una = (): void => {
+      if (!this.ctx || this.muted) return;
+      switch (tipo) {
+        case 'reloj': this.playClockTick(pos); return;
+        case 'cristal': this.playCrystalRotate(pos); return;
+        case 'cajon': this.playDoorSound(true, true, pos); return;
+        case 'maullido': this.playMaullidoNota(0, true, pos, 0.8); return;
+        case 'respiro': this.playPhantomWhisper(pos, 0.7); return;
+      }
+      const dest = this.getSfxDestination(pos);
+      if (!dest) return;
+      // [onda, tono inicial, tono final, segundos, volumen, golpes, separacion]
+      const F: Record<string, [OscillatorType, number, number, number, number, number, number]> = {
+        metal: ['triangle', 2100, 1900, 0.5, 0.16, 2, 0.13], gota: ['sine', 900, 1700, 0.09, 0.26, 2, 0.42], latido: ['sine', 74, 42, 0.2, 0.6, 2, 0.26],
+        chispa: ['sawtooth', 2600, 700, 0.05, 0.1, 6, 0.07], turbina: ['sawtooth', 58, 88, 1.1, 0.16, 1, 0], burbuja: ['sine', 260, 620, 0.08, 0.24, 5, 0.12],
+      };
+      const [onda, a, b, seg, vol, golpes, cada] = F[tipo] ?? F.metal, t0 = this.ctx.currentTime;
+      for (let i = 0; i < golpes; i++) {
+        const t = t0 + i * cada, o = this.ctx.createOscillator(), g = this.ctx.createGain(), k = tipo === 'burbuja' || tipo === 'chispa' ? 0.75 + Math.random() * 0.6 : 1;
+        o.type = onda; o.frequency.setValueAtTime(a * k, t); o.frequency.exponentialRampToValueAtTime(b * k, t + seg);
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.02, seg * 0.2)); g.gain.exponentialRampToValueAtTime(0.0001, t + seg);
+        o.connect(g); g.connect(dest); o.start(t); o.stop(t + seg + 0.02);
+      }
+    };
+    una();
+    window.setTimeout(una, 1700);
+    window.setTimeout(una, 3400);
   }
 
   public playClockChimes(pos?: AudioPos): void {

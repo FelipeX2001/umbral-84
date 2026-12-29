@@ -54,6 +54,7 @@ const INITIAL_HUD: GameHudState = {
   levelId: 'level1_pool',
   levelTitle: 'Capítulo 1 · La Piscina',
   objectiveText: 'Intro cinematográfica: La Piscina',
+  pista: null,
   playerCatId: DEFAULT_PLAYER_CAT,
   playerName: getCatProfile(DEFAULT_PLAYER_CAT).name,
   allyCatId: DEFAULT_ALLY_CAT,
@@ -604,6 +605,7 @@ export default function App() {
             esperando={hud.townTransitionTitle !== null || hud.townLoadingError !== null}
             esAnfitrion={isMultiplayerHost}
             nombres={(mpState.room?.players ?? []).map((q) => q.name)}
+            pista={hud.pista}
             mensajes={mpState.chatMessages}
             miId={mpState.playerId}
             reducedMotion={hud.reducedMotion}

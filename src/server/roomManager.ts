@@ -1720,6 +1720,23 @@ export class RoomManager {
       return;
     }
 
+    if (msg.type === 'relevar_conexion') {
+      const sala = this.rooms.get(msg.code);
+      const jugador = sala
+        ? Array.from(sala.players.values()).find((p) => p.reconnectToken === msg.reconnectToken)
+        : undefined;
+      if (!sala || !jugador || !jugador.connected) {
+        this.sendError(sink, 'RECONNECT_EXPIRED', 'No se pudo relevar la conexión.');
+        return;
+      }
+      // Primero la respuesta: el cliente cambia al recibirla y no pierde nada de lo que sigue.
+      // La conexion vieja conserva su sala un momento, para lo que ya venia en camino.
+      sink.send({ type: 'conexion_relevada' });
+      this.connectionToMembership.set(sink.id, { roomCode: sala.code, playerId: jugador.id });
+      jugador.sink = sink;
+      return;
+    }
+
     if (msg.type === 'create_room') {
       if (msg.version !== PROTOCOL_VERSION) {
         this.sendError(
@@ -4748,6 +4765,8 @@ export class RoomManager {
     if (!room) return;
     const player = room.players.get(membership.playerId);
     if (!player) return;
+    // Se cerro una conexion que ya habia sido relevada: el jugador sigue en la otra
+    if (player.sink && player.sink.id !== sink.id) return;
 
     const now = Date.now();
     this.releasePlayerHidingSpot(room, player, true);

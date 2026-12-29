@@ -216,7 +216,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-sky-400 uppercase">
               <Users className="w-3.5 h-3.5" />
-              <span>Multijugador · El Otro Lado</span>
+              <span>Multijugador</span>
             </div>
             <h2
               id="mp-lobby-title"
@@ -365,7 +365,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              De 2 a 5 jugadores en el bosque abierto de El Otro Lado. Si alguien se desconecta, su
+              De 2 a 5 jugadores. A uno se lo llevan y los demás van a rescatarlo. Si alguien se desconecta, su
               cupo se conserva durante 60 segundos para volver.
             </p>
           </div>
@@ -453,7 +453,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span className="font-semibold text-sky-200">
                     {mapLoadingProgress !== null
-                      ? mapLoadingLabel || 'Cargando El Otro Lado...'
+                      ? mapLoadingLabel || 'Cargando el bosque...'
                       : 'Mapa cargado · Esperando al resto del grupo'}
                   </span>
                   <span className="font-mono-tabular text-slate-300">

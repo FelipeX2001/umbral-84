@@ -1497,7 +1497,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           {!isPrologo &&
             (isPueblo
-              ? hud.multiplayer.hasWalkie
+              ? hud.multiplayer.hasWalkie && !(showTouchControls && canUseChat)
               : hud.multiplayer.carriedPieceLabel ||
                 hud.multiplayer.hasWalkie ||
                 hud.multiplayer.hasKey) && (
@@ -1530,7 +1530,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         <div
           data-ui-control="true"
           className={`pointer-events-auto fixed left-3 sm:left-5 z-20 ${
-            showTouchControls ? 'top-32 w-[min(300px,84vw)]' : 'bottom-24 w-[min(330px,88vw)]'
+            showTouchControls ? 'bottom-40 w-[min(300px,84vw)]' : 'bottom-24 w-[min(330px,88vw)]'
           }`}
         >
           {!chatExpanded ? (
@@ -1928,7 +1928,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="text-xs font-semibold tracking-[0.22em] uppercase text-emerald-400">
               {isPueblo
                 ? 'Portón norte abierto · Valdeluna'
-                : 'Rescate completado · El Otro Lado'}
+                : 'Rescate completado'}
             </div>
             <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-50">
               {isPueblo ? 'Escaparon de Valdeluna' : '¡CRUZARON EL PORTAL!'}

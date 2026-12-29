@@ -23,6 +23,7 @@ import {
 import { getFuenteBuffer } from '../assets/world3d/fuente_leones';
 import { getQualityPreset } from '../quality';
 import type { QualityLevel } from '../types';
+import { conVelas, DetallePueblo, MatasPueblo } from './townDetalle';
 import { CollisionWorldAdapter, type WorldAdapter } from './worldAdapter';
 
 function getTownAnisotropy(quality: QualityLevel, maxHardwareAnisotropy: number): number {
@@ -45,6 +46,7 @@ const ARTICULATED_NODES_BY_OBJ_ID: Record<string, ReadonlySet<string>> = {
   iglesia: new Set(['campana']),
 };
 
+const NEONES = new Set(['luz_neon', 'luz_nombre', 'luz_motel', 'luz_video']);
 const MAX_TOWN_POINT_LIGHTS = 4;
 const LIGHT_ZONE_COUNT = 9; // 3 seconds / 9 steps = 3 changes/sec
 const LIGHT_RAMP_DURATION_SEC = 3.0;
@@ -354,6 +356,8 @@ export class TownStage {
   public readonly collision: WorldCollision;
   public readonly world: WorldAdapter;
   public isLoaded = false;
+  private detalle: DetallePueblo | null = null;
+  private matas: MatasPueblo | null = null;
 
   private quality: QualityLevel = 'medium';
   private maxHardwareAnisotropy = 4;
@@ -475,6 +479,10 @@ export class TownStage {
 
     // 1. Always create the 4 constant non-shadow PointLights first
     this.initPooledLights();
+    this.detalle = new DetallePueblo(
+      getTownAnisotropy(this.quality, this.maxHardwareAnisotropy),
+      this.quality !== 'low',
+    );
 
     // 2. Night sky dome + dark grass ground plane (260 x 280 centered at (0, -63), y = -0.03)
     onProgress?.({ progress: 0.04, label: 'Preparando cielo y suelo de Valdeluna...' });
@@ -503,10 +511,13 @@ export class TownStage {
 
     const groundMat = new THREE.MeshStandardMaterial({
       map: grassTex,
-      color: 0x3b4a3a,
       roughness: 0.96,
       metalness: 0.0,
+      // La textura es muy oscura: sin esto el pasto se ve negro, sobre todo en la sombra de los edificios
+      emissiveMap: grassTex,
     });
+    groundMat.color.setRGB(1.25, 1.75, 1.35);
+    groundMat.emissive.setRGB(0.11, 0.15, 0.13);
     this.ownedMaterials.add(groundMat);
 
     const groundMesh = new THREE.Mesh(groundGeo, groundMat);
@@ -578,6 +589,11 @@ export class TownStage {
     this.ponerLuz(false, true);
     this.ponerFusiblesPuestos(0);
     this.ponerSalidaVisible(false);
+
+    if (this.quality !== 'low') {
+      this.matas = new MatasPueblo(this.quality === 'high' ? 1500 : 800);
+      this.group.add(this.matas.grupo);
+    }
 
     this.applyTextureAnisotropy();
     this.isLoaded = true;
@@ -1001,6 +1017,8 @@ export class TownStage {
         continue;
       }
 
+      if (mat.name === 'pueblo') this.detalle?.aplicar(mat, piece);
+      else if (mat.name === 'vidrio' && conVelas(piece)) this.detalle?.aplicarVentanas(mat, mergedGeo);
       this.registerLuzMaterial(mat, defaultZone);
       this.addInstancedMesh(mergedGeo, mat, placements, castShadow, true, `${piece}_${mat.name || 'mat'}`);
     }
@@ -1546,6 +1564,15 @@ export class TownStage {
       VIENTO.tiempo.value += dt;
     }
 
+    if (this.matas) {
+      this.matas.grupo.visible = this.quality !== 'low';
+      if (this.matas.grupo.visible) this.matas.actualizar(playerPos.x, playerPos.z);
+    }
+    if (this.detalle) {
+      this.detalle.uniformes.uLuz.value = (this.litZonesUpTo + 1) / LIGHT_ZONE_COUNT;
+      if (!reducedMotion) this.detalle.uniformes.uTiempo.value = elapsed;
+    }
+
     // 2. Progressive lighting ramp (3 s total, 9 zones = 3 changes/sec)
     if (this.lightsLit && this.lightRampElapsed >= 0) {
       this.lightRampElapsed += dt;
@@ -1605,6 +1632,16 @@ export class TownStage {
         const f = this.fireEmissives[i];
         const flicker = 0.88 + 0.12 * Math.sin(elapsed * 8.5 + f.phase) * Math.cos(elapsed * 5.1 + f.phase);
         f.mat.emissiveIntensity = f.baseIntensity * flicker;
+      }
+    }
+
+    // 4a. Neones viejos: cada uno baja un momento cada varios segundos (muy por debajo de 3 destellos por segundo)
+    if (!reducedMotion && this.litZonesUpTo >= 0) {
+      for (let i = 0; i < this.emissiveEntries.length; i++) {
+        const e = this.emissiveEntries[i];
+        if (e.zone > this.litZonesUpTo || !NEONES.has(e.mat.name)) continue;
+        const ciclo = (elapsed + e.phase * 2.3) % (4.5 + e.phase);
+        e.mat.emissiveIntensity = e.baseIntensity * (ciclo < 0.35 ? 0.3 : 1);
       }
     }
 
@@ -1708,6 +1745,10 @@ export class TownStage {
   public dispose(): void {
     this.disposed = true;
     this.isLoaded = false;
+    this.detalle?.dispose();
+    this.detalle = null;
+    this.matas?.dispose();
+    this.matas = null;
 
     for (const geo of this.ownedGeometries) geo.dispose();
     this.ownedGeometries.clear();

@@ -367,6 +367,8 @@ export type ClientMessage =
       preferredRole?: PlayerRole;
     }
   | { type: 'reconnect_room'; version: number; code: string; reconnectToken: string }
+  /** Cambio de conexion sin salir de la partida: el alojamiento corta cada conexion a los 5 minutos */
+  | { type: 'relevar_conexion'; code: string; reconnectToken: string }
   | { type: 'leave_room' }
   | { type: 'select_cat'; catId: CatModelId }
   | { type: 'set_name'; name: string }
@@ -662,6 +664,7 @@ export type ServerMessage =
       serverTime: number;
     }
   | { type: 'pong'; t: number; serverTime: number }
+  | { type: 'conexion_relevada' }
   | { type: 'error'; code: ServerErrorCode; message: string };
 
 const VALID_DIFFICULTIES = new Set<string>(['normal', 'hard', 'nightmare']);
@@ -1051,6 +1054,14 @@ export function parseClientMessage(
           reconnectToken: obj.reconnectToken,
         },
       };
+    }
+
+    case 'relevar_conexion': {
+      const code = normalizeRoomCode(obj.code);
+      if (!code || typeof obj.reconnectToken !== 'string' || obj.reconnectToken.length < 16 || obj.reconnectToken.length > 128) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Relevo inválido.' };
+      }
+      return { ok: true, msg: { type: 'relevar_conexion', code, reconnectToken: obj.reconnectToken } };
     }
 
     case 'leave_room':

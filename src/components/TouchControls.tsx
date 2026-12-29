@@ -375,7 +375,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             aria-label="Correr"
           >
             <Footprints className="w-4 h-4" />
-            <span>Correr</span>
+            <span className="[@media(max-height:480px)]:hidden">Correr</span>
           </button>
 
           {/* Direct Tap: Agacharse */}
@@ -393,7 +393,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             aria-label="Agacharse"
           >
             <TouchPostureIcon postura="agachado" />
-            <span>Agachar</span>
+            <span className="[@media(max-height:480px)]:hidden">Agachar</span>
           </button>
 
           {/* Direct Tap: Acostarse */}
@@ -411,7 +411,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             aria-label="Acostarse"
           >
             <TouchPostureIcon postura="acostado" />
-            <span>Acostarse</span>
+            <span className="[@media(max-height:480px)]:hidden">Acostarse</span>
           </button>
 
           {!hideForestTools && (
@@ -446,7 +446,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                   aria-label="Maullar"
                 >
                   <Radio className="w-4 h-4" />
-                  <span>Maullar</span>
+                  <span className="[@media(max-height:480px)]:hidden">Maullar</span>
                 </button>
               ) : (
                 <button
@@ -487,7 +487,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
                     }
                   >
                     <MapIcon className="w-4 h-4" />
-                    <span>Mapa</span>
+                    <span className="[@media(max-height:480px)]:hidden">Mapa</span>
                   </button>
                 )}
 

@@ -432,7 +432,7 @@ export const TownMap: React.FC<TownMapProps> = ({
       {/* Compact Zoom Controls (accessible on both mobile & desktop) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-2 right-2 z-10 flex items-center gap-1 rounded-md bg-[#1c1610]/85 border border-amber-200/30 p-1 shadow-lg"
+        className="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-md bg-[#1c1610]/85 border border-amber-200/30 p-1 shadow-lg"
       >
         <button
           type="button"

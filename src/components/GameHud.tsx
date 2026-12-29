@@ -1766,11 +1766,11 @@ export const GameHud: React.FC<GameHudProps> = ({
         </button>
       )}
 
-      {/* Subtitle / Ally Radio Hint Banner */}
-      {hud.subtitle && (
+      {/* Subtitle / Ally Radio Hint Banner (Touch controls or while waiting in prologue) */}
+      {hud.subtitle && (showTouchControls || prologoWaitingOthers) && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-20 w-[min(560px,92vw)] px-4 py-2.5 rounded-lg bg-[#060b16]/90 border border-slate-700/70 text-center transition-opacity duration-200 ${
-            showTouchControls ? 'top-16' : 'bottom-20'
+            showTouchControls ? 'top-16' : 'bottom-6'
           }`}
         >
           <p
@@ -1792,12 +1792,28 @@ export const GameHud: React.FC<GameHudProps> = ({
       {!showTouchControls && !prologoWaitingOthers && (
         <div
           data-ui-control="true"
-          className="pointer-events-auto fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(860px,94vw)]"
+          className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(860px,94vw)]"
         >
+          {hud.subtitle && (
+            <div className="mb-2 w-[min(560px,92vw)] px-4 py-2.5 rounded-lg bg-[#060b16]/90 border border-slate-700/70 text-center transition-opacity duration-200">
+              <p
+                className={`text-[11px] font-semibold tracking-wide mb-0.5 ${
+                  hud.subtitle.tone === 'ally'
+                    ? 'text-sky-300'
+                    : hud.subtitle.tone === 'warning'
+                      ? 'text-red-400'
+                      : 'text-slate-400'
+                }`}
+              >
+                {hud.subtitle.speaker}
+              </p>
+              <p className="text-xs sm:text-sm text-slate-100 leading-snug">{hud.subtitle.text}</p>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setControlsCollapsed((v) => !v)}
-            className="px-3 py-1 rounded-t-md bg-[#060b16]/92 border border-b-0 border-slate-700/70 text-[11px] text-slate-300 hover:text-white flex items-center gap-1 whitespace-nowrap"
+            className="pointer-events-auto px-3 py-1 rounded-t-md bg-[#060b16]/92 border border-b-0 border-slate-700/70 text-[11px] text-slate-300 hover:text-white flex items-center gap-1 whitespace-nowrap"
           >
             {controlsCollapsed ? (
               <>
@@ -1813,7 +1829,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
 
           {!controlsCollapsed && (
-            <div className="px-4 py-2 rounded-lg bg-[#060b16]/92 border border-slate-700/75 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-slate-300">
+            <div className="pointer-events-auto px-4 py-2 rounded-lg bg-[#060b16]/92 border border-slate-700/75 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-slate-300">
               <span className="whitespace-nowrap">
                 <strong className="text-slate-100">WASD</strong> Mover
               </span>

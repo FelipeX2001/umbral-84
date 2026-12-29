@@ -22,9 +22,11 @@ import type { MedidaVoz, ResultadoCalibracion } from '../game/net/voiceChat';
 import {
   DIFFICULTY_PRESETS,
   DifficultyId,
+  LAB_TRAS_PUEBLO,
   MIN_MATCH_PLAYERS,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
+  ZonaInicial,
 } from '../shared/protocol';
 import { CalibrarVoz } from './CalibrarVoz';
 
@@ -77,9 +79,17 @@ interface MultiplayerLobbyProps {
   onCalibrarVoz: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
   onProbarVoz: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
   onCancelarPruebaVoz: () => void;
+  zonaInicial?: ZonaInicial;
 }
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
+const ZONA_OPTIONS: { id: ZonaInicial; title: string; subtitle: string }[] = [
+  { id: 'bosque', title: 'La historia completa', subtitle: 'Prólogo, bosque y pueblo' },
+  { id: 'pueblo', title: 'Valdeluna', subtitle: 'Directo al pueblo' },
+  ...(LAB_TRAS_PUEBLO
+    ? [{ id: 'laboratorio' as const, title: 'Laboratorio', subtitle: 'Directo al final' }]
+    : []),
+];
 
 export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   client,
@@ -110,6 +120,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onCalibrarVoz,
   onProbarVoz,
   onCancelarPruebaVoz,
+  zonaInicial,
 }) => {
   const [view, setView] = useState<'menu' | 'join'>(initialMode);
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
@@ -171,7 +182,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   const handleCreateRoom = () => {
     const trimmed = playerName.trim() || 'Jugador';
     savePlayerName(trimmed);
-    client.createRoom(trimmed, defaultCatId, 'normal');
+    client.createRoom(trimmed, defaultCatId, 'normal', zonaInicial);
   };
 
   const handleJoinSubmit = (e: React.FormEvent) => {
@@ -612,6 +623,43 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   )}
                   <span>{copiedKind === 'link' ? 'Enlace copiado' : 'Copiar enlace'}</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Starting zone selector (host editable, guest read-only) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-300">Dónde empiezan</span>
+                <span className="text-slate-400 text-right">
+                  {isHost ? 'Solo el anfitrión elige' : 'Elegido por el anfitrión'}
+                </span>
+              </div>
+              <div
+                className={`grid grid-cols-1 gap-2 ${
+                  ZONA_OPTIONS.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                }`}
+              >
+                {ZONA_OPTIONS.map((opt) => {
+                  const active = room.zonaInicial === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => client.setZonaInicial(opt.id)}
+                      className={`py-2 px-3 rounded-lg border text-left sm:text-center transition-colors ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-400/80 text-sky-100'
+                          : 'bg-slate-900/75 border-slate-800 text-slate-400'
+                      } ${isHost && !active ? 'hover:border-slate-600 hover:text-slate-200' : ''} ${
+                        !isHost ? 'cursor-default' : ''
+                      }`}
+                    >
+                      <div className="text-xs font-semibold leading-snug">{opt.title}</div>
+                      <div className="text-[11px] opacity-80 leading-snug">{opt.subtitle}</div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

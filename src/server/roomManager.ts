@@ -1338,6 +1338,7 @@ export class RoomManager {
       code: room.code,
       phase: room.phase,
       zona: room.zona,
+      zonaInicial: room.zonaInicial,
       difficulty: room.difficulty,
       vozAtraeMonstruos: room.vozAtraeMonstruos,
       maxPlayers: MAX_ROOM_PLAYERS,
@@ -1806,7 +1807,10 @@ export class RoomManager {
         code,
         phase: 'lobby',
         zona: 'bosque',
-        zonaInicial: msg.zonaInicial ?? 'bosque',
+        zonaInicial:
+          msg.zonaInicial === 'laboratorio' && !LAB_TRAS_PUEBLO
+            ? 'bosque'
+            : (msg.zonaInicial ?? 'bosque'),
         difficulty,
         vozAtraeMonstruos: true,
         hostId: playerId,
@@ -2229,6 +2233,24 @@ export class RoomManager {
         }
         room.difficulty = msg.difficulty;
         room.remainingSec = DIFFICULTY_PRESETS[msg.difficulty].durationSec;
+        this.broadcastRoomState(room);
+        return;
+      }
+
+      case 'set_zona_inicial': {
+        if (room.hostId !== player.id) {
+          this.sendError(sink, 'NOT_HOST', 'Solo el anfitrión puede cambiar dónde empiezan.');
+          return;
+        }
+        if (room.phase !== 'lobby') {
+          this.sendError(sink, 'MATCH_IN_PROGRESS', 'No se puede cambiar dónde empiezan en partida.');
+          return;
+        }
+        if (msg.zona === 'laboratorio' && !LAB_TRAS_PUEBLO) {
+          this.sendError(sink, 'INVALID_MESSAGE', 'El laboratorio todavía no está disponible.');
+          return;
+        }
+        room.zonaInicial = msg.zona;
         this.broadcastRoomState(room);
         return;
       }

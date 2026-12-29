@@ -63,11 +63,11 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
   level3_town: {
     id: 'level3_town',
     order: 3,
-    title: 'Capítulo 3 · Pueblo Abandonado',
-    subtitle: 'Próximamente',
-    implemented: false,
+    title: 'Capítulo 3 · Valdeluna',
+    subtitle: 'De 2 a 5 jugadores',
+    implemented: true,
     description:
-      'Calles desiertas, semáforos rotos y bicicletas tiradas bajo una lluvia de ceniza. Introduce rastreadores rápidos y emboscadas coordinadas.',
+      'Un pueblo abandonado sin energía. Busquen los fusibles, enciendan la planta y salgan por el portón del norte sin que los oigan.',
     plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom'],
     environmentMood: {
       fogColor: 0x080c15,

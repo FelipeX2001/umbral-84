@@ -31,6 +31,7 @@ import {
   TornMapEvent,
   VoiceSignalData,
   Zona,
+  ZonaInicial,
   ZonaPartida,
 } from '../../shared/protocol';
 import { MonsterEvent, MonsterSnapshot } from '../../shared/monsterShared';
@@ -1325,7 +1326,12 @@ export class MultiplayerClient {
     }
   }
 
-  public createRoom(name: string, catId?: CatModelId, difficulty: DifficultyId = 'normal'): void {
+  public createRoom(
+    name: string,
+    catId?: CatModelId,
+    difficulty: DifficultyId = 'normal',
+    zonaInicialArg?: ZonaInicial,
+  ): void {
     this.clearError();
     this.room = null;
     this.playerId = null;
@@ -1339,7 +1345,7 @@ export class MultiplayerClient {
     this.victory = null;
     this.pendingOpenMessages.length = 0;
     const preferredRole = getDevPreferredRoleFromUrl();
-    const zonaInicial = getDevInitialZonaFromUrl();
+    const zonaInicial = zonaInicialArg ?? getDevInitialZonaFromUrl();
     this.sendOrQueue({
       type: 'create_room',
       version: PROTOCOL_VERSION,
@@ -1442,6 +1448,10 @@ export class MultiplayerClient {
 
   public setDifficulty(difficulty: DifficultyId): void {
     this.sendRaw({ type: 'set_difficulty', difficulty });
+  }
+
+  public setZonaInicial(zona: ZonaInicial): void {
+    this.sendRaw({ type: 'set_zona_inicial', zona });
   }
 
   public setVozMonstruos(activa: boolean): void {

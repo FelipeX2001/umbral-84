@@ -15,7 +15,7 @@ import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import { ORDERED_LEVELS } from '../game/levels/registry';
 import { loadProgress } from '../game/storage';
 import { CameraViewMode, GameHudState, GameSettings, QualityLevel, VoiceMode } from '../game/types';
-import { RoomPlayerInfo } from '../shared/protocol';
+import { RoomPlayerInfo, ZonaInicial } from '../shared/protocol';
 import type { MedidaVoz, ResultadoCalibracion } from '../game/net/voiceChat';
 import { CalibrarVoz } from './CalibrarVoz';
 import LogoNoMaulles from './LogoNoMaulles';
@@ -29,7 +29,7 @@ interface GameModalsProps {
   onConfirmCharacterSelect: () => void;
   onStartForestDirect: (fromCheckpoint: boolean) => void;
   onStartOtherSideTest: () => void;
-  onOpenMultiplayer: () => void;
+  onOpenMultiplayer: (zona?: ZonaInicial) => void;
   onResume: () => void;
   onRetryCheckpoint: () => void;
   onReturnToTitle: () => void;
@@ -785,6 +785,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                               handleStartStoryClick();
                             } else if (isForest) {
                               onStartForestDirect(false);
+                            } else if (lvl.id === 'level3_town') {
+                              onOpenMultiplayer('pueblo');
+                            } else if (lvl.id === 'level4_lab') {
+                              onOpenMultiplayer('laboratorio');
                             }
                           }}
                           className="px-3.5 py-2 rounded-lg bg-slate-800/90 hover:bg-red-600 text-slate-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
@@ -1432,14 +1436,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 {hud.hasBat ? 'Sí' : 'No'}
               </p>
             </div>
-          </div>
-
-          <div className="space-y-2 text-xs text-slate-300">
-            <p className="font-semibold text-slate-200">Próximos capítulos en el registro modular:</p>
-            <p className="text-slate-400">
-              Capítulo 3 · Pueblo Abandonado (enemigos rápidos, fantasmas y lentos) · Capítulo 4 · El
-              Laboratorio (portal de regreso y jefe final).
-            </p>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2.5">

@@ -322,6 +322,7 @@ export interface RoomSnapshot {
   code: string;
   phase: RoomPhase;
   zona: ZonaPartida;
+  zonaInicial: ZonaInicial;
   difficulty: DifficultyId;
   vozAtraeMonstruos: boolean;
   maxPlayers: number;
@@ -374,6 +375,7 @@ export type ClientMessage =
   | { type: 'set_name'; name: string }
   | { type: 'set_ready'; ready: boolean }
   | { type: 'set_difficulty'; difficulty: DifficultyId }
+  | { type: 'set_zona_inicial'; zona: ZonaInicial }
   | { type: 'set_voz_monstruos'; activa: boolean }
   | { type: 'start_match' }
   | { type: 'return_to_lobby' }
@@ -1087,6 +1089,12 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Dificultad inválida.' };
       }
       return { ok: true, msg: { type: 'set_difficulty', difficulty: obj.difficulty } };
+
+    case 'set_zona_inicial':
+      if (!isZonaPartida(obj.zona)) {
+        return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona inicial inválida.' };
+      }
+      return { ok: true, msg: { type: 'set_zona_inicial', zona: obj.zona } };
 
     case 'set_voz_monstruos':
       if (typeof obj.activa !== 'boolean') {

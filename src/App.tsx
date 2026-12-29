@@ -16,7 +16,7 @@ import { TouchControls } from './components/TouchControls';
 import LogoNoMaulles from './components/LogoNoMaulles';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
 import { VoiceUiSnapshot } from './game/net/voiceChat';
-import { normalizeRoomCode } from './shared/protocol';
+import { normalizeRoomCode, ZonaInicial } from './shared/protocol';
 import {
   CharacterLibrary,
   preloadCharacterModels,
@@ -136,6 +136,7 @@ export default function App() {
   const [mpLobbyOpen, setMpLobbyOpen] = useState<boolean>(false);
   const [mpInitialMode, setMpInitialMode] = useState<'menu' | 'join'>('menu');
   const [mpInitialCode, setMpInitialCode] = useState<string>('');
+  const [mpInitialZona, setMpInitialZona] = useState<ZonaInicial | undefined>(undefined);
   const [voiceUi, setVoiceUi] = useState<VoiceUiSnapshot>(INITIAL_VOICE_UI);
   const [titleStep, setTitleStep] = useState<'poster' | 'menu'>(() => {
     try {
@@ -720,10 +721,11 @@ export default function App() {
           onConfirmCharacterSelect={() => engineRef.current?.confirmCharacterAndStartStory()}
           onStartForestDirect={(fromCp) => engineRef.current?.startLevel2Direct(fromCp)}
           onStartOtherSideTest={() => void engineRef.current?.startOtherSideExploration()}
-          onOpenMultiplayer={() => {
+          onOpenMultiplayer={(zona) => {
             mpClient.clearError();
             setMpInitialMode('menu');
             setMpInitialCode('');
+            setMpInitialZona(zona);
             setMpLobbyOpen(true);
           }}
           onResume={() => engineRef.current?.setPaused(false)}
@@ -732,6 +734,7 @@ export default function App() {
           onLeaveMultiplayerRoom={() => {
             engineRef.current?.cancelMultiplayerLoading();
             mpClient.leaveRoom();
+            setMpInitialZona(undefined);
             setMpLobbyOpen(false);
             engineRef.current?.returnToTitle();
           }}
@@ -746,6 +749,7 @@ export default function App() {
           multiplayerRoomCode={mpState.room?.code ?? null}
           savedMultiplayerCode={mpState.savedSessionCode}
           onResumeMultiplayerSession={() => {
+            setMpInitialZona(undefined);
             setMpLobbyOpen(true);
             mpClient.resumeSavedSession();
           }}
@@ -787,6 +791,7 @@ export default function App() {
             defaultCatId={hud.playerCatId}
             initialMode={mpInitialMode}
             initialJoinCode={mpInitialCode}
+            zonaInicial={mpInitialZona}
             mapLoadingProgress={hud.mapLoadingProgress}
             mapLoadingLabel={hud.mapLoadingLabel}
             mapLoadingError={hud.mapLoadingError}
@@ -794,9 +799,13 @@ export default function App() {
             onLeaveRoom={() => {
               engineRef.current?.cancelMultiplayerLoading();
               mpClient.leaveRoom();
+              setMpInitialZona(undefined);
               engineRef.current?.returnToTitle();
             }}
-            onClose={() => setMpLobbyOpen(false)}
+            onClose={() => {
+              setMpInitialZona(undefined);
+              setMpLobbyOpen(false);
+            }}
             voiceMicActive={voiceUi.micActive}
             voiceTransmitting={voiceUi.transmitting}
             voiceSpeakingLocal={voiceUi.speakingLocal}

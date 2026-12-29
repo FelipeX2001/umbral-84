@@ -84,7 +84,7 @@ interface MultiplayerLobbyProps {
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
 const ZONA_OPTIONS: { id: ZonaInicial; title: string; subtitle: string }[] = [
-  { id: 'bosque', title: 'La historia completa', subtitle: 'Prólogo, bosque y pueblo' },
+  { id: 'bosque', title: 'La historia completa', subtitle: 'Prólogo, bosque, pueblo y laboratorio' },
   { id: 'pueblo', title: 'Valdeluna', subtitle: 'Directo al pueblo' },
   ...(LAB_TRAS_PUEBLO
     ? [{ id: 'laboratorio' as const, title: 'Laboratorio', subtitle: 'Directo al final' }]

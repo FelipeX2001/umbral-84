@@ -1557,7 +1557,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   : hud.multiplayer.hasWalkie
                     ? 'Chat (Walkie)'
                     : isPueblo
-                      ? 'Chat (Cabina)'
+                      ? hud.multiplayer.isLab
+                        ? 'Chat (Teléfono)'
+                        : 'Chat (Cabina)'
                       : 'Chat (Teléfono)'}
               </span>
               {chatMessages.length > 0 && (
@@ -1583,7 +1585,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                       : hud.multiplayer.hasWalkie
                         ? 'Canal Walkie'
                         : isPueblo
-                          ? 'Cabina telefónica'
+                          ? hud.multiplayer.isLab
+                            ? 'Teléfono de pared'
+                            : 'Cabina telefónica'
                           : 'Teléfono del bosque'}
                   </span>
                 </div>
@@ -1872,11 +1876,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </span>
                     </>
                   )}
-                  {hud.levelId === 'level2_other_side' || hud.levelId === 'level3_town' ? (
+                  {hud.levelId === 'level2_other_side' || hud.levelId === 'level3_town' || hud.levelId === 'level4_lab' ? (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-sky-200">
-                        <strong>R</strong> {hud.levelId === 'level3_town' ? 'Acción' : 'Acción / Esconderse'}
+                        <strong>R</strong> {hud.levelId === 'level2_other_side' ? 'Acción / Esconderse' : 'Acción'}
                       </span>
                       {hud.levelId === 'level3_town' && (
                         <>
@@ -1935,7 +1939,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
       {/* Multiplayer Match Victory Overlay */}
-      {hud.multiplayer && matchVictory && (
+      {hud.multiplayer && matchVictory && !hud.multiplayer.isLab && (
         <div
           data-ui-control="true"
           className="pointer-events-auto fixed inset-0 z-40 bg-[#030711]/88 flex items-center justify-center p-4"

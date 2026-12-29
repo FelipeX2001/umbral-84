@@ -30,6 +30,8 @@ export const PanelCapturadoLab: React.FC<PanelCapturadoLabProps> = ({ estado: e,
   // Al cambiar de etapa se muestra el piso donde esta pasando
   const destino = e.etapa === 'subestacion' || e.etapa === 'carne' ? 1 : e.etapa === 'sellos' ? (e.energia ? 2 : 0) : 0;
   useEffect(() => setPiso(destino), [destino]);
+  // En celular solo se ve una pestana: al empezar la pelea, la de los botones
+  useEffect(() => { if (e.etapa === 'pelea') setVista('datos'); }, [e.etapa]);
   if (!c) return null;
 
   const elegirCamara = (id: string): void => {

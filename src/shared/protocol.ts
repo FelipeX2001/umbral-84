@@ -69,7 +69,7 @@ export type ZonaInicial = ZonaPartida;
  * false: al salir del pueblo la partida termina en victoria, como hasta ahora.
  * true: sigue al laboratorio. Cambiar SOLO cuando el cliente ya sepa cargar 'laboratorio_inicio'.
  */
-export const LAB_TRAS_PUEBLO: boolean = false;
+export const LAB_TRAS_PUEBLO: boolean = true;
 export type PlayerRole = 'capturado' | 'rescatador';
 export type HeartId = 'corazon_lago' | 'corazon_cabana' | 'corazon_mina';
 export type ValveId = 'valvula_1' | 'valvula_2' | 'valvula_3';

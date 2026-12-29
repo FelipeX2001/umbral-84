@@ -77,6 +77,9 @@ export class LabStage {
     this.sombras = sombras && calidad !== 'low';
   }
 
+  /** Con el juego andando: cambia las distancias de dibujo. */
+  setCalidad(c: QualityLevel): void { this.calidad = c; }
+
   setVisible(v: boolean): void { this.group.visible = v; }
 
   /** Si se llama dispose() durante la carga, lanza un error con el mensaje 'cancelado'. */
@@ -136,7 +139,7 @@ export class LabStage {
   }
 
   private armarProps(escena: THREE.Object3D): void {
-    const modelos = new Map(escena.children.map((c) => [nombre(c), c]));
+    const modelos = new Map<string, THREE.Object3D>(escena.children.map((c: THREE.Object3D): [string, THREE.Object3D] => [nombre(c), c]));
     const listos = new Set<THREE.Material>();
     const material = (m: THREE.Material): THREE.Material => {
       if (!listos.has(m)) { listos.add(m); prepararMaterialLab(m as THREE.MeshStandardMaterial, 'instancia'); if (m.name === 'luz_blanca') this.lamparas.push(m as THREE.MeshStandardMaterial); }
@@ -192,7 +195,7 @@ export class LabStage {
   }
 
   private armarBosque(escena: THREE.Object3D): void {
-    const modelos = new Map(escena.children.map((c) => [nombre(c), c]));
+    const modelos = new Map<string, THREE.Object3D>(escena.children.map((c: THREE.Object3D): [string, THREE.Object3D] => [nombre(c), c]));
     const hechos = new Set<THREE.Material>();
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), e = new THREE.Vector3();
     const hacer = (prop: string, lista: { x: number; y: number; z: number; yaw: number; s: number }[]): THREE.InstancedMesh[] => {
@@ -208,6 +211,7 @@ export class LabStage {
         const im = new THREE.InstancedMesh(p.geo, p.mat, lista.length);
         lista.forEach((a, i) => im.setMatrixAt(i, m.compose(v.set(a.x, a.y, a.z), q.setFromAxisAngle(Y, a.yaw), e.setScalar(a.s)).multiply(p.m)));
         im.computeBoundingSphere();
+        im.castShadow = this.sombras && !prop.endsWith('_lejos') && !/helecho|pasto/.test(prop);
         this.afuera.add(im);
         return im;
       });
@@ -322,7 +326,8 @@ export class LabStage {
   vistaCamara(id: string): { pos: THREE.Vector3; mira: THREE.Vector3 } | null {
     const c = CAMARAS_LAB.find((q) => q.id === id);
     if (!c) return null;
-    const pos = new THREE.Vector3(c.x + Math.sin(c.yaw) * 0.45, c.y - 0.12, c.z + Math.cos(c.yaw) * 0.45);
+    // Adelante del lente, para que el aparato no tape la imagen
+    const pos = new THREE.Vector3(c.x + Math.sin(c.yaw) * 0.95, c.y - 0.3, c.z + Math.cos(c.yaw) * 0.95);
     return { pos, mira: new THREE.Vector3(pos.x + Math.sin(c.yaw) * 5, pos.y - 2.6, pos.z + Math.cos(c.yaw) * 5) };
   }
 
@@ -359,7 +364,9 @@ export class LabStage {
     const sala = salaEn(p.x, p.y + 0.5, p.z), dentro = sala !== 'exterior', piso = pisoDe(p.y + 0.5);
     const vertical = /^(pozo|esc|mont)_|terraza/.test(sala);
     const alPozo = /^pozo|_cor_|p3_control/.test(sala);
-    const ver = [0, 1, 2, 3].map((n) => todo || (dentro ? n === piso || (vertical && Math.abs(n - piso) === 1) : n > 0));
+    // Desde lejos, de noche, por las ventanas no se ve nada
+    const cercaEdificio = Math.abs(p.x) < 72 && p.z > -62 && p.z < 66;
+    const ver = [0, 1, 2, 3].map((n) => todo || (dentro ? n === piso || (vertical && Math.abs(n - piso) === 1) : n > 0 && cercaEdificio));
     for (const s of this.salas) s.nodo.visible = (ver[s.piso] || (dentro && s.pozo) || (alPozo && s.pasillo)) && !(sinTechos && s.techo);
     this.porPiso.forEach((g, n) => { g.visible = ver[n] && (todo || dentro || (n === 1 && Math.abs(p.x) < 60 && p.z > -50 && p.z < 45)); });
     if (this.cubierta) this.cubierta.visible = !sinTechos && (todo || !dentro || piso === 3);
@@ -374,7 +381,7 @@ export class LabStage {
       g.visible = g.userData.visible !== false && (ver[pisoDe(g.position.y + 0.5)] || (dentro && alPozo));
     }
     for (const b of this.bosque) {
-      const d = Math.hypot(b.x - p.x, b.z - p.z), cerca = d < (this.calidad === 'low' ? 30 : 62), visible = d < (this.calidad === 'low' ? 110 : 190) && !(dentro && piso === 0 && !todo);
+      const d = Math.hypot(b.x - p.x, b.z - p.z), cerca = d < (this.calidad === 'low' ? 30 : this.calidad === 'medium' ? 44 : 62), visible = d < (this.calidad === 'low' ? 110 : 150) && !(dentro && piso === 0 && !todo);
       for (const m of b.cerca) m.visible = visible && cerca;
       for (const m of b.lejos) m.visible = visible && !cerca;
     }

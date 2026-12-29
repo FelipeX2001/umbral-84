@@ -82,8 +82,8 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     id: 'level4_lab',
     order: 4,
     title: 'Capítulo 4 · El Laboratorio',
-    subtitle: 'Próximamente',
-    implemented: false,
+    subtitle: 'De 2 a 5 jugadores',
+    implemented: true,
     description:
       'Pasillos con sirenas rojas de emergencia y el generador abierto hacia el mundo real, custodiado por el Guardián del Umbral.',
     plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom', 'boss_portal'],

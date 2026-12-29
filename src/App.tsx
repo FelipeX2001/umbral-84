@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { CapturedConsole, CrtStaticCanvas } from './components/CapturedConsole';
 import { RadioChat } from './components/RadioChat';
@@ -29,6 +29,8 @@ import {
 import { GameEngine } from './game/GameEngine';
 import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
+
+const LabPantallas = lazy(() => import('./components/lab/LabPantallas'));
 
 const DEFAULT_ALLY_CAT = getAllyCatId(DEFAULT_PLAYER_CAT);
 
@@ -101,6 +103,7 @@ const INITIAL_HUD: GameHudState = {
   multiplayer: null,
   tornMapPanel: null,
   tornMapView: null,
+  labHud: null,
   townHud: null,
   townMapView: null,
 };
@@ -265,6 +268,12 @@ export default function App() {
       engineRef.current = null;
     };
   }, [library]);
+
+  // Estables: el panel del capturado los usa como efectos
+  const ponerMarcoLab = useCallback((el: HTMLElement | null) => engineRef.current?.ponerMarcoLab(el), []);
+  const escribiendoLab = useCallback((si: boolean) => engineRef.current?.notifyChatFocus(si), []);
+  const hablarLab = useCallback((si: boolean) => engineRef.current?.setVoiceTouchHold(si), []);
+  const cerrarPanelLab = useCallback(() => engineRef.current?.cerrarPanelLab(), []);
 
   const showTouchControls = touchOverride ?? hud.isTouchDevice;
   const isCapturedRole = hud.multiplayer?.role === 'capturado';
@@ -581,8 +590,42 @@ export default function App() {
           />
         )}
 
+      {/* Laboratorio: panel del capturado, ayudas del rescatador y pantalla final */}
+      {loadState.status === 'ready' && hud.labHud && (hud.screen === 'playing' || hud.screen === 'paused') && (
+        <Suspense fallback={null}>
+          <LabPantallas
+            lab={hud.labHud}
+            remainingSec={hud.multiplayer?.remainingSec ?? 0}
+            pausado={hud.screen === 'paused'}
+            tactil={showTouchControls}
+            esperando={hud.townTransitionTitle !== null || hud.townLoadingError !== null}
+            esAnfitrion={isMultiplayerHost}
+            mensajes={mpState.chatMessages}
+            miId={mpState.playerId}
+            reducedMotion={hud.reducedMotion}
+            microfono={voiceUi.micActive}
+            modoVoz={hud.settings.voiceMode}
+            hablando={voiceUi.transmitting}
+            onAccion={(a) => engineRef.current?.accionLab(a)}
+            onCamara={(id) => engineRef.current?.elegirCamaraLab(id)}
+            onMarco={ponerMarcoLab}
+            onCerrarPanel={cerrarPanelLab}
+            onChat={(texto) => mpClient.sendChat(texto)}
+            onEscribiendo={escribiendoLab}
+            onMicrofono={() => {
+              if (voiceUi.micActive) engineRef.current?.disableVoiceMic();
+              else void engineRef.current?.enableVoiceMic();
+            }}
+            onHablar={hablarLab}
+            onPausa={() => engineRef.current?.setPaused(true)}
+            onVolver={() => mpClient.returnToLobby()}
+            onSalir={handleLeaveMultiplayerRoom}
+          />
+        </Suspense>
+      )}
+
       {/* Gameplay & Cinematic HUD */}
-      {loadState.status === 'ready' && (
+      {loadState.status === 'ready' && !(hud.labHud && isCapturedRole) && (
         <GameHud
           hud={hud}
           showTouchControls={showTouchControls}
@@ -611,6 +654,8 @@ export default function App() {
         hud.screen === 'playing' &&
         showTouchControls &&
         !hud.tornMapPanel &&
+        !hud.labHud?.panel &&
+        !hud.labHud?.fin &&
         !hud.multiplayer?.prologoWaitingOthers &&
         !hud.multiplayer?.townWaitingOthers &&
         hud.townTransitionTitle === null &&

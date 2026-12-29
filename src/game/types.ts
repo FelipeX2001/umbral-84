@@ -1,3 +1,4 @@
+import type { EstadoLab } from './assets/lab3d/labMision';
 import { CatModelId } from './characters';
 import { DifficultyId, PublicCajaMapa, PublicTornMapState, Zona } from '../shared/protocol';
 
@@ -155,6 +156,7 @@ export interface MultiplayerHudInfo {
   prologoWaitingOthers: boolean;
   prologoClosingSec: number | null;
   isPueblo: boolean;
+  isLab: boolean;
   townWaitingOthers: boolean;
   capturedIntroBootSec: number | null;
   controlRoomActive: boolean;
@@ -177,6 +179,18 @@ export interface MultiplayerHudInfo {
   nivelVoz: 0 | 1 | 2 | 3;
   vozCalibrada: boolean;
   vozAtraeMonstruos: boolean;
+}
+
+export interface LabHudState {
+  estado: EstadoLab;
+  rol: 'capturado' | 'rescatador';
+  camara: string | null;
+  panel: 'subestacion' | 'montacargas' | null;
+  /** donde esta el jugador: 0 sotano, 1 a 3 */
+  piso: number;
+  aviso: string | null;
+  cruzo: boolean;
+  fin: { atrapado: string | null; elapsedSec: number } | null;
 }
 
 export interface GameHudState {
@@ -234,6 +248,7 @@ export interface GameHudState {
   multiplayer: MultiplayerHudInfo | null;
   tornMapPanel: TornMapPanelState | null;
   tornMapView: TornMapViewState | null;
+  labHud: LabHudState | null;
   townHud: TownHudState | null;
   townMapView: TownMapViewState | null;
 }

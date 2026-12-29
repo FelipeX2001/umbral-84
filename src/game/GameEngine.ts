@@ -35,6 +35,10 @@ import {
   WALKIE_SIGNAL_DURATION_SEC,
 } from './assets/walkieModel';
 import { abrirPorton, INICIOS_PUEBLO, PUNTO_CAMPANA, PUNTO_PLANTA } from './assets/town3d/townLayout';
+import { LARGA_MS, objetivoLab, type ObjetivoLab } from './assets/lab3d/labInteraccion';
+import { BOCINAS, INICIOS_LAB, TELEFONOS, TURBINAS, pisoDe } from './assets/lab3d/labLayout';
+import type { AccionLab, EstadoLab } from './assets/lab3d/labMision';
+import { encuadrarCamaraLab, soltarCamaraLab } from '../components/lab/encuadreCamaraLab';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -73,9 +77,10 @@ import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest'
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
 import { PrologueStage } from './levels/prologueStage';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
+import { LabStage } from './levels/labStage';
 import { prefetchTownBuffers, TownStage } from './levels/townStage';
 import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
-import { MultiplayerClient } from './net/multiplayerClient';
+import { MultiplayerClient, type LabInicioPayload } from './net/multiplayerClient';
 import {
   MedidaVoz,
   ResultadoCalibracion,
@@ -90,6 +95,7 @@ import {
   EstadoPrologo,
   EstadoPueblo,
   EventoPrologo,
+  EventoLabCliente,
   EventoPuebloCliente,
   IntroSyncState,
   MAP_MARK_COOLDOWN_MS,
@@ -418,6 +424,29 @@ export class GameEngine {
     remainingSec: number;
     serverTime: number;
   } | null = null;
+
+  // Laboratorio Meridiano. Usa los mismos campos de transicion del pueblo (town...): nunca estan activos los dos
+  private labStage: LabStage | null = null;
+  private labActive = false;
+  private labEstado: EstadoLab | null = null;
+  private labUltimoInicio: LabInicioPayload | null = null;
+  private labCamara: string | null = null;
+  private labMarco: HTMLElement | null = null;
+  private labMarcoClave = '';
+  private labPanel: 'subestacion' | 'montacargas' | null = null;
+  private labObjetivo: ObjetivoLab | null = null;
+  private labSostiene: { modo: 'mantener' | 'bocina'; id: string; nota: number; desde: number } | null = null;
+  private labToqueSostenido = false;
+  /** Hora exacta en que se oprimio y se solto, sin depender de los cuadros por segundo */
+  private labOprimioEn = 0;
+  private labSoltoEn = 0;
+  private labAviso: string | null = null;
+  private labAvisoHasta = 0;
+  /** 0 afuera, 1 adentro */
+  private labDentro = 0;
+  private readonly labFog = new THREE.Fog(0x0a1426, 25, 120);
+  private readonly labColorFuera = new THREE.Color(0x0a1426);
+  private readonly labColorDentro = new THREE.Color(0x04060b);
 
   // Runtime state
   private screen: GameScreen = 'title';
@@ -1104,6 +1133,7 @@ export class GameEngine {
     // Everything used by El Otro Lado, Valdeluna, MonsterView, and the 3D control room
     this.collectObjectGpuRefs(this.level2OtherSide?.group, excluidos);
     this.collectObjectGpuRefs(this.townStage?.group, excluidos);
+    this.collectObjectGpuRefs(this.labStage?.group, excluidos);
     this.collectObjectGpuRefs(this.controlRoom?.group, excluidos);
     this.collectObjectGpuRefs(this.monsterView.group, excluidos);
     for (const templateRoot of this.monsterView.getTemplateRoots()) {
@@ -1146,6 +1176,7 @@ export class GameEngine {
       this.collectObjectGpuRefs(catRoot, excluidos);
     }
     this.collectObjectGpuRefs(this.townStage?.group, excluidos);
+    this.collectObjectGpuRefs(this.labStage?.group, excluidos);
     this.collectObjectGpuRefs(this.controlRoom?.group, excluidos);
     this.collectObjectGpuRefs(this.monsterView.group, excluidos);
     for (const templateRoot of this.monsterView.getTemplateRoots()) {
@@ -2102,12 +2133,24 @@ export class GameEngine {
     );
   }
 
+  private isInLab(): boolean {
+    return this.labActive && this.levelId === 'level4_lab' && this.labStage !== null && this.labStage.isLoaded;
+  }
+
+  /** Ya no es el bosque: pueblo o laboratorio. */
+  private zonaNueva(): boolean {
+    return this.townActive || this.labActive;
+  }
+
   private getActiveWorld(): WorldAdapter {
     if (this.prologoActive && this.prologoPlayerWorld) {
       return this.prologoPlayerWorld;
     }
     if (this.isInTown()) {
       return this.townStage!.world;
+    }
+    if (this.isInLab()) {
+      return this.labStage!.world;
     }
     return this.isInOtherSide() ? this.level2OtherSide!.world : this.level2Scene.world;
   }
@@ -2235,7 +2278,7 @@ export class GameEngine {
     this.introDaylightActive = false;
     this.level1Scene.setDaylight(false);
     const isPlayableLevel2 =
-      target === 'level2_forest' || target === 'level2_other_side' || target === 'level3_town';
+      target === 'level2_forest' || target === 'level2_other_side' || target === 'level3_town' || target === 'level4_lab';
     if (!isPlayableLevel2) {
       this.fpHandRig.root.visible = false;
       this.setPlayerFirstPersonVisibility(false);
@@ -2249,6 +2292,7 @@ export class GameEngine {
       this.level2Scene.group.visible = false;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
       if (this.townStage) this.townStage.setVisible(false);
+      this.labStage?.setVisible(false);
       if (this.controlRoom) this.controlRoom.group.visible = false;
       this.scene.fog = this.sceneFog;
       this.remotePlayers.group.visible = true;
@@ -2302,6 +2346,7 @@ export class GameEngine {
       this.level2Scene.group.visible = false;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
       if (this.townStage) this.townStage.setVisible(false);
+      this.labStage?.setVisible(false);
       this.scene.fog = this.sceneFog;
       this.gameplayActorsGroup.visible = false;
       if (!this.titleToSelectActive) {
@@ -2342,6 +2387,7 @@ export class GameEngine {
     if (this.townStage) {
       this.townStage.setVisible(target === 'level3_town' && !this.controlRoomActive);
     }
+    this.labStage?.setVisible(target === 'level4_lab' && !this.controlRoomActive);
     if (this.controlRoom) {
       this.controlRoom.group.visible = this.controlRoomActive;
     }
@@ -2360,6 +2406,16 @@ export class GameEngine {
       this.moonLight.intensity = 0.86;
       this.moonLight.shadow.autoUpdate = true;
       this.flashlight.shadow.autoUpdate = true;
+      return;
+    }
+
+    if (target === 'level4_lab' && !this.controlRoomActive) {
+      this.scene.fog = this.labFog;
+      this.hemiLight.color.setHex(0x1f365c);
+      this.hemiLight.groundColor.setHex(0x090f1a);
+      this.moonLight.color.setHex(0x9bc4f2);
+      this.flashlight.shadow.autoUpdate = true;
+      this.aplicarLuzLab(10, this.labDentro > 0.5);
       return;
     }
 
@@ -2415,7 +2471,7 @@ export class GameEngine {
     );
     const minGroundY =
       this.getActiveWorld().floorHeightAt(outPos.x, outPos.z, playerPos.y) +
-      (this.isInOtherSide() || this.isInTown() ? 0.34 : 0.55);
+      (this.isInOtherSide() || this.isInTown() || this.isInLab() ? 0.34 : 0.55);
     if (outPos.y < minGroundY) outPos.y = minGroundY;
 
     outLook.set(
@@ -2452,7 +2508,7 @@ export class GameEngine {
       weightSum;
 
     // Prevent 1P camera from clipping into ceilings, tables, or bed frames in enclosed spaces
-    if (this.isInOtherSide() || this.isInTown()) {
+    if (this.isInOtherSide() || this.isInTown() || this.isInLab()) {
       const world = this.getActiveWorld();
       const maxCheck = eyeHeight + 0.14;
       const ceilClear = world.raycastDistance(
@@ -3094,10 +3150,78 @@ export class GameEngine {
         this.emitHud();
       },
 
-      onWorldSnapshot: ({ serverTime, remainingSec, players, heartBurnProgress, monsters, vida }) => {
+      onLabInicio: (payload) => {
+        const curState = client.getState();
+        if (!curState.room || curState.room.code !== payload.room.code) return;
+        void this.entrarLaboratorio(payload);
+      },
+
+      onLabEstado: (estado) => {
+        if (!this.isMultiplayer || !this.labActive) return;
+        this.labEstado = estado;
+        this.labStage?.isLoaded && this.labStage.aplicarEstado(estado);
+        if (this.labPanel === 'subestacion' && estado.etapa !== 'subestacion') this.labPanel = null;
+        if (this.townWaitingOthers && this.townReadySent) {
+          this.townWaitingOthers = false;
+          this.townTransitioning = false;
+          if (this.reducedMotion) {
+            this.townFadeInTimer = 0;
+            this.cinematicFade = 0;
+            this.townTransitionTitle = null;
+          } else {
+            this.townFadeInTimer = 0.6;
+          }
+        }
+        this.emitHud();
+      },
+
+      onLabEvento: (evento) => {
+        if (!this.isMultiplayer || !this.labActive) return;
+        this.manejarLabEvento(evento);
+      },
+
+      onLabAviso: (texto) => {
+        if (!this.isMultiplayer || !this.labActive) return;
+        this.labAviso = texto;
+        this.labAvisoHasta = this.elapsed + 3.2;
+        if (client.getState().myRole !== 'capturado') {
+          this.showSubtitle({ speaker: 'Laboratorio', text: texto, tone: 'system' }, 3.2);
+        }
+        this.emitHud();
+      },
+
+      onLabTraslado: (t) => {
+        if (!this.isMultiplayer || !this.labActive) return;
+        if (t.motivo === 'control') {
+          this.soltarCapturadoLab();
+          this.showSubtitle(
+            { speaker: 'Laboratorio', text: 'Se abrió la sala de control. Ahora caminas con tu equipo.', tone: 'ally' },
+            5,
+          );
+        } else {
+          this.audio.playDoorSound(true, false);
+        }
+        this.ubicarJugador(t);
+        this.mpRespawnFadeTimer = 1.5;
+        this.cinematicFade = 1;
+        this.emitHud();
+      },
+
+      onWorldSnapshot: ({ serverTime, remainingSec, players, heartBurnProgress, monsters, vida, guardian }) => {
         if (!this.isMultiplayer) return;
         this.mpRemainingSec = remainingSec;
         const st = client.getState();
+        if (this.labActive) {
+          if (guardian && this.labStage?.isLoaded) this.labStage.ponerGuardian(guardian);
+          if (st.myRole === 'capturado') {
+            // Por las camaras de seguridad si ve a los demas
+            if (this.labCamara !== null) {
+              this.remotePlayers.syncFromSnapshot(players, st.playerId, serverTime);
+              this.syncMonstersFromSnapshot(monsters ?? [], serverTime);
+            }
+            return;
+          }
+        }
         if (st.myRole !== 'capturado') {
           if (this.prologoActive) {
             this.syncPrologueRemotePlayers(players, st.playerId, serverTime);
@@ -3108,15 +3232,15 @@ export class GameEngine {
           if (this.townActive && this.townStage?.isLoaded && this.townEstado) {
             this.syncTownCarriedFuseVisuals(this.townEstado);
           }
-          if (!this.townActive && pState && this.level2OtherSide?.isLoaded) {
+          if (!this.zonaNueva() && pState && this.level2OtherSide?.isLoaded) {
             this.remotePlayers.syncCarriedPieces(pState, (pid) =>
               this.level2OtherSide!.getPieceTemplate(pid),
             );
           }
-          if (!this.townActive && this.level2OtherSide?.isLoaded) {
+          if (!this.zonaNueva() && this.level2OtherSide?.isLoaded) {
             this.syncHoldingMapVisuals();
           }
-          if (!this.townActive && heartBurnProgress && this.level2OtherSide?.isLoaded) {
+          if (!this.zonaNueva() && heartBurnProgress && this.level2OtherSide?.isLoaded) {
             this.level2OtherSide.updateHeartBurnProgress(heartBurnProgress);
           }
           if (typeof vida === 'number') {
@@ -3131,7 +3255,7 @@ export class GameEngine {
       onMonsterEvent: (event: MonsterEvent) => {
         if (!this.isMultiplayer) return;
         const st = client.getState();
-        if (st.myRole === 'capturado') return;
+        if (st.myRole === 'capturado' && !(this.labActive && this.labCamara !== null)) return;
         this.monsterView.evento(event, this.audio);
 
         if ('jugadorId' in event && event.jugadorId === st.playerId) {
@@ -3221,7 +3345,13 @@ export class GameEngine {
         this.mpRespawnFadeTimer = 1.5;
         this.cinematicFade = 1;
         this.showSubtitle(
-          this.townActive
+          this.labActive
+            ? {
+                speaker: 'Laboratorio',
+                text: this.playerPos.z > 60 ? 'Volviste al camino del bosque.' : 'Volviste a la recepción.',
+                tone: 'warning',
+              }
+            : this.townActive
             ? { speaker: 'Valdeluna', text: 'Volviste a la entrada del pueblo.', tone: 'warning' }
             : { speaker: 'El Otro Lado', text: 'El bosque te devolvió al agua.', tone: 'warning' },
           4.2,
@@ -3234,7 +3364,7 @@ export class GameEngine {
         if (playerId === client.getState().playerId) return;
         this.showSubtitle(
           {
-            speaker: this.townActive ? 'Valdeluna' : 'El Otro Lado',
+            speaker: this.labActive ? 'Laboratorio' : this.townActive ? 'Valdeluna' : 'El Otro Lado',
             text: `${playerName} volvió al inicio.`,
             tone: 'system',
           },
@@ -3250,11 +3380,11 @@ export class GameEngine {
         if (puzzleState.mainBarrierDown) {
           this.triggerTownPrefetchIfNeeded();
         }
-        if (!this.townActive && !isCaptured && this.level2OtherSide?.isLoaded) {
+        if (!this.zonaNueva() && !isCaptured && this.level2OtherSide?.isLoaded) {
           this.level2OtherSide.applyPuzzleState(puzzleState, false);
           this.syncCarriedPiecesVisuals(puzzleState);
         }
-        if (!this.townActive) {
+        if (!this.zonaNueva()) {
           this.handlePuzzleFeedback(event, actorId === st.playerId, isCaptured);
         }
         this.emitHud();
@@ -3436,7 +3566,7 @@ export class GameEngine {
       },
 
       onPlayerSound: ({ catId, kind, x, y, z, mood, on }) => {
-        if (!this.isMultiplayer || (!this.isInOtherSide() && !this.isInTown())) return;
+        if (!this.isMultiplayer || (!this.isInOtherSide() && !this.isInTown() && !this.isInLab())) return;
         if (client.getState().myRole === 'capturado') return;
         const pos = { x, y, z };
         if (kind === 'meow') {
@@ -3457,6 +3587,7 @@ export class GameEngine {
         }
         if (st.myRole !== 'capturado') return;
         if (message.senderId === st.playerId) return;
+        if (this.labActive) this.audio.playWalkieCue();
         if (this.controlRoomActive && this.controlRoomStation !== 'phone') {
           this.audio.playWalkieCue();
           this.controlRoom?.triggerPhoneIncoming();
@@ -3709,6 +3840,14 @@ export class GameEngine {
     if (this.prologoActive) return;
     const st = this.mpClient.getState();
     if (st.myRole === 'capturado') return;
+    if (this.labActive) {
+      this.showSubtitle(
+        { speaker: 'Plano', text: 'El plano lo tiene quien está en la sala de control. Pregúntale.', tone: 'system' },
+        3,
+      );
+      this.emitHud();
+      return;
+    }
     if (this.townActive) {
       if (this.townWaitingOthers || this.townTransitioning) return;
       this.townMapOpen = !this.townMapOpen;
@@ -3880,10 +4019,542 @@ export class GameEngine {
   }
 
   public retryTownLoad(): void {
+    if (this.labUltimoInicio) {
+      this.townLoadingError = null;
+      this.emitHud();
+      void this.entrarLaboratorio(this.labUltimoInicio);
+      return;
+    }
     if (!this.townLastZonaInicio) return;
     this.townLoadingError = null;
     this.emitHud();
     void this.enterTownFromZonaInicio(this.townLastZonaInicio);
+  }
+
+  // ---------- Laboratorio Meridiano ----------
+
+  private cerrarLaboratorio(): void {
+    this.labActive = false;
+    this.labEstado = null;
+    this.labUltimoInicio = null;
+    this.labPanel = null;
+    this.labObjetivo = null;
+    this.labSostiene = null;
+    this.labToqueSostenido = false;
+    this.labAviso = null;
+    this.labDentro = 0;
+    this.dejarCamaraLab();
+    if (this.labStage) {
+      if (this.monsterView.group.parent === this.labStage.group) this.labStage.group.remove(this.monsterView.group);
+      this.labStage.dispose();
+      this.labStage = null;
+    }
+    if (this.scene.fog === this.labFog) this.scene.fog = this.sceneFog;
+  }
+
+  /** Deja de mirar por una camara de seguridad y devuelve la camara del juego a la normalidad. */
+  private dejarCamaraLab(): void {
+    this.labCamara = null;
+    if (this.labMarcoClave === '') return;
+    this.labMarcoClave = '';
+    soltarCamaraLab(this.camera);
+    this.applyResolutionSize();
+    this.camera.updateProjectionMatrix();
+  }
+
+  private yaCruceLab(): boolean {
+    const id = this.mpClient?.getState().playerId;
+    return this.labActive && Boolean(id && this.labEstado?.cruzaron.includes(id));
+  }
+
+  private ubicarJugador(p: { x: number; y: number; z: number; yaw: number }): void {
+    this.clearInputs();
+    this.playerPos.set(p.x, p.y, p.z);
+    this.playerVelY = 0;
+    this.postura = 'de_pie';
+    this.crouchWeight = 0;
+    this.proneWeight = 0;
+    this.lowCeilingSquish = 0;
+    this.visualWallPullback = 0;
+    this.cameraObstacleFactor = 1.0;
+    this.playerYaw = p.yaw;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.set(0, p.yaw, 0);
+    this.cameraYaw = normalizeAngle(p.yaw - Math.PI);
+    this.cameraPitch = 0.22;
+    this.computeChaseCamera(
+      this.playerPos,
+      this.cameraYaw,
+      this.cameraPitch,
+      this.playerRig.height,
+      0,
+      0,
+      false,
+      this.cameraCurrentPos,
+      this.cameraLookAtCurrent,
+    );
+    this.camera.position.copy(this.cameraCurrentPos);
+    this.camera.lookAt(this.cameraLookAtCurrent);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  private async entrarLaboratorio(payload: LabInicioPayload): Promise<void> {
+    const seq = ++this.mpLoadSeq;
+    const cancelado = (): boolean => seq !== this.mpLoadSeq || this.disposed;
+    const targetCode = payload.room.code;
+
+    this.cancelPoolGpuRelease();
+    this.cancelMatch5sMetricLog();
+    this.pendingWakeMetricLog = false;
+    this.exitPrologue();
+    this.resetMultiplayerIntroState();
+    this.closeTornMapPanel();
+    this.resetHidingState();
+    this.clearInputs();
+
+    this.isMultiplayer = true;
+    this.mpLoadingActive = false;
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
+    this.mpRemainingSec = payload.remainingSec;
+    this.mpFlashlightLockTimer = 0;
+    this.mpRespawnFadeTimer = 0;
+    this.mpBlackoutCreakDelays.length = 0;
+    this.mpNearPhonePost = false;
+
+    const st = this.mpClient?.getState();
+    const myId = st?.playerId ?? null;
+    const myInfo = payload.room.players.find((p) => p.id === myId);
+    if (myInfo) this.applySelectedCharacters(myInfo.catId);
+
+    this.townReadySent = false;
+    this.townWaitingOthers = false;
+    this.townTransitioning = true;
+    this.townFadeInTimer = 0;
+    this.townLoadingError = null;
+    this.townTransitionTitle = 'Laboratorio Meridiano';
+    this.townTransitionLabel = 'Siguiendo el camino...';
+    this.townTransitionProgress = 0;
+    this.audio.unlock();
+    this.audio.setUnderwaterFilter(false);
+    this.audio.stopTownMissionAudio();
+
+    // Fundido a negro antes de soltar el mapa anterior
+    const animar = this.screen === 'playing' && !this.reducedMotion && this.cinematicFade < 0.99;
+    this.screen = 'playing';
+    if (animar) {
+      const desde = this.cinematicFade;
+      const t0 = performance.now();
+      for (;;) {
+        const u = Math.min(1, (performance.now() - t0) / 600);
+        this.cinematicFade = THREE.MathUtils.lerp(desde, 1, u);
+        this.emitHud();
+        if (u >= 1) break;
+        await this.esperarCuadro();
+        if (cancelado()) return;
+      }
+    } else {
+      this.cinematicFade = 1;
+      this.emitHud();
+    }
+
+    // El pueblo, el bosque y la sala de control 3D salen de la memoria antes de cargar
+    const titulo = this.townTransitionTitle;
+    if (this.controlRoomActive || this.controlRoomFallback || this.controlRoom) this.disposeControlRoom();
+    this.disposeTownStage();
+    this.labUltimoInicio = payload;
+    this.labActive = true;
+    this.labEstado = this.mpClient?.getState().labState ?? payload.estado;
+    this.levelId = 'level4_lab';
+    this.townTransitioning = true;
+    this.townTransitionTitle = titulo;
+    this.townTransitionProgress = 0.02;
+    this.releaseForestGpuForTown();
+    if (this.localCarriedPieceNode) {
+      this.localCarriedPieceNode.parent?.remove(this.localCarriedPieceNode);
+      this.localCarriedPieceNode = null;
+    }
+    this.localCarriedPieceId = null;
+    this.holdingMap = false;
+    if (this.localHoldingMapNode) this.localHoldingMapNode.visible = false;
+    this.remotePlayers.clear();
+    this.monsterView.clear();
+    this.emitHud();
+
+    const inicio = performance.now();
+    let etapa: LabStage | null = null;
+    try {
+      await Promise.all([loadWalkieTemplate().catch(() => null), this.monsterView.cargar()]);
+      if (cancelado()) return;
+      etapa = new LabStage();
+      etapa.configurar(this.activeQuality, this.renderer.capabilities.getMaxAnisotropy(), !this.isSoftwareGl);
+      await etapa.load((p, texto) => {
+        if (cancelado()) return;
+        this.townTransitionProgress = 0.08 + p * 0.82;
+        this.townTransitionLabel = texto;
+        this.emitHud();
+      });
+      if (cancelado()) {
+        etapa.dispose();
+        return;
+      }
+    } catch (err) {
+      etapa?.dispose();
+      if (cancelado()) return;
+      this.townTransitionProgress = null;
+      this.townTransitionLabel = '';
+      this.townLoadingError =
+        err instanceof Error && err.message
+          ? `No se pudo cargar el laboratorio: ${err.message}`
+          : 'No se pudo cargar el laboratorio. Intenta de nuevo.';
+      this.cinematicFade = 1;
+      this.emitHud();
+      return;
+    }
+
+    const sala = this.mpClient?.getState().room;
+    if (!sala || sala.code !== targetCode || sala.phase !== 'playing') {
+      etapa.dispose();
+      return;
+    }
+
+    this.labStage = etapa;
+    this.scene.add(etapa.group);
+    etapa.group.add(this.monsterView.group);
+    this.monsterView.group.visible = true;
+    this.labEstado = this.mpClient?.getState().labState ?? payload.estado;
+    etapa.aplicarEstado(this.labEstado, true);
+    etapa.ponerGuardian(this.labEstado.guardian);
+
+    this.health = VIDA_MAXIMA;
+    this.stamina = this.maxStamina;
+    this.exhausted = false;
+    this.battery = this.maxBattery;
+    this.flashlightOn = true;
+    this.flashlightFocused = false;
+    this.damageFlash = 0;
+    this.damageShakeTimer = 0;
+    this.oculto = false;
+    this.mpSendAccum = 0;
+    this.ally.rig.root.visible = false;
+    this.fpHandRig.root.visible = false;
+    if (this.playerRig.flashlightPivot) this.playerRig.flashlightPivot.visible = true;
+    this.remotePlayers.applyQuality(this.activeQuality);
+    this.monsterView.applyQuality(this.activeQuality);
+    this.ubicarJugador((myId && payload.spawns[myId]) || { ...INICIOS_LAB[0], y: 0 });
+    const capturado = this.mpClient?.getState().myRole === 'capturado';
+    this.remotePlayers.syncFromSnapshot(payload.playersState, myId, payload.serverTime);
+    this.setActiveSceneVisibility('level4_lab');
+    this.mostrarJugadorLab(!capturado);
+
+    this.townTransitionLabel = 'Preparando el laboratorio...';
+    this.townTransitionProgress = 0.94;
+    this.emitHud();
+    await this.esperarCuadro();
+    if (cancelado()) return;
+    const datos = await this.warmUpTownForMatch(seq);
+    if (cancelado()) return;
+    console.info(
+      `[Umbral84][Laboratorio] listo en ${((performance.now() - inicio) / 1000).toFixed(2)} s · draw calls=${datos.calls} · triángulos=${datos.triangles}`,
+    );
+
+    this.audio.setMode('forest');
+    this.townTransitionProgress = null;
+    this.townTransitionLabel = '';
+    this.townReadySent = true;
+    this.townWaitingOthers = true;
+    if (capturado) this.exitPointerLockSafely();
+    this.emitHud();
+    this.mpClient?.sendZonaLista('laboratorio');
+  }
+
+  private mostrarJugadorLab(si: boolean): void {
+    this.gameplayActorsGroup.visible = si;
+    this.playerRig.root.visible = si;
+    if (!si) {
+      this.flashlight.intensity = 0;
+      this.flashlightBeamCone.visible = false;
+    }
+  }
+
+  /** Un rescatador pasa al panel porque el capturado se fue. */
+  private pasarACapturadoLab(): void {
+    this.clearInputs();
+    this.labPanel = null;
+    this.labSostiene = null;
+    this.labObjetivo = null;
+    this.activeInteractPrompt = null;
+    this.exitPointerLockSafely();
+    this.mostrarJugadorLab(false);
+    this.remotePlayers.clear();
+    this.monsterView.clear();
+    this.audio.playCrtBootStatic();
+    if (this.labStage?.isLoaded) this.mpClient?.sendZonaLista('laboratorio');
+    this.emitHud();
+  }
+
+  /** Cayo el Guardian: el capturado deja el panel y camina. */
+  private soltarCapturadoLab(): void {
+    this.dejarCamaraLab();
+    this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
+    this.remotePlayers.clear();
+    this.monsterView.clear();
+    this.health = VIDA_MAXIMA;
+    this.stamina = this.maxStamina;
+    this.battery = this.maxBattery;
+    this.flashlightOn = true;
+    this.mostrarJugadorLab(true);
+    this.setActiveSceneVisibility('level4_lab');
+    this.audio.playPrologueDoorOpen();
+  }
+
+  public elegirCamaraLab(id: string | null): void {
+    if (!this.labActive || !this.labStage?.isLoaded || this.mpClient?.getState().myRole !== 'capturado') return;
+    this.mpClient.sendLabCamara(id);
+    this.remotePlayers.clear();
+    this.monsterView.clear();
+    if (id === null) {
+      this.dejarCamaraLab();
+    } else {
+      const vista = this.labStage.vistaCamara(id);
+      if (!vista) return;
+      this.labCamara = id;
+      this.setCameraProjection(72, 0.1);
+      this.camera.position.copy(vista.pos);
+      this.camera.lookAt(vista.mira);
+      this.camera.updateMatrixWorld(true);
+      this.audio.playSelectTick();
+    }
+    this.emitHud();
+  }
+
+  public ponerMarcoLab(marco: HTMLElement | null): void {
+    this.labMarco = marco;
+  }
+
+  public accionLab(accion: AccionLab): void {
+    if (!this.labActive) return;
+    this.mpClient?.sendLabAccion(accion);
+    this.audio.playSelectTick();
+  }
+
+  public cerrarPanelLab(): void {
+    if (!this.labPanel) return;
+    this.labPanel = null;
+    this.clearInputs();
+    this.emitHud();
+  }
+
+  /** Luz de afuera a adentro en 0,4 s. El edificio trae su propia luz calculada. */
+  private aplicarLuzLab(dt: number, dentro: boolean): void {
+    const paso = dt / 0.4;
+    this.labDentro = THREE.MathUtils.clamp(this.labDentro + (dentro ? paso : -paso), 0, 1);
+    const k = this.labDentro;
+    this.sceneBgColor.copy(this.labColorFuera).lerp(this.labColorDentro, k);
+    this.labFog.color.copy(this.sceneBgColor);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.56, 0.3, k);
+    this.moonLight.intensity = THREE.MathUtils.lerp(0.86, 0, k);
+    this.moonLight.shadow.autoUpdate = k < 0.99;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.24, 0.1, k);
+  }
+
+  private actualizarLab(dt: number): void {
+    if (!this.labStage?.isLoaded) return;
+    this.aplicarLuzLab(dt, this.labStage.update(dt, this.elapsed, this.playerPos, this.reducedMotion));
+  }
+
+  private actualizarLabCapturado(dt: number): void {
+    if (this.labCamara === null || !this.labStage?.isLoaded || !this.mpClient) return;
+    const marco = this.labMarco?.getBoundingClientRect();
+    const lienzo = this.renderer.domElement.getBoundingClientRect();
+    if (marco) {
+      const clave = [marco.left, marco.top, marco.width, marco.height, lienzo.width, lienzo.height].map(Math.round).join();
+      if (clave !== this.labMarcoClave && encuadrarCamaraLab(this.camera, marco, lienzo)) this.labMarcoClave = clave;
+    }
+    const ahora = this.mpClient.getEstimatedServerTime();
+    this.remotePlayers.update(dt, this.elapsed, ahora, this.camera.position, this.labStage.world, this.audio);
+    this.monsterView.update(dt, ahora, this.camera.position, this.audio);
+    // La camara cuelga del techo: el piso que hay que dibujar es el de abajo
+    this._camForwardDir.copy(this.camera.position).y -= 2.6;
+    this.aplicarLuzLab(10, this.labStage.update(dt, this.elapsed, this._camForwardDir, this.reducedMotion));
+    // La camara de seguridad no lleva linterna: ve un poco mejor en lo oscuro
+    this.hemiLight.intensity = 1.1;
+    this.scene.environmentIntensity = 0.3;
+  }
+
+  /** Lo que el rescatador puede usar desde donde esta. El servidor revisa todo de nuevo. */
+  private interactuarLab(oprimio: boolean): void {
+    this.mpNearPhonePost = TELEFONOS.some(
+      (t) => Math.hypot(t.x - this.playerPos.x, t.z - this.playerPos.z) < 3 && Math.abs(t.y - this.playerPos.y) < 2.2,
+    );
+    const yo = this.mpClient?.getState().playerId ?? null;
+    const estado = this.labEstado;
+    const objetivo = estado && yo ? objetivoLab(estado, this.playerPos, yo) : null;
+    const antes = this.activeInteractPrompt;
+    this.labObjetivo = objetivo;
+    this.activeInteractTarget = null;
+    this.activeInteractPrompt = this.labPanel ? null : (objetivo?.texto ?? null);
+    if (antes !== this.activeInteractPrompt) this.emitHud();
+
+    if (this.labPanel && objetivo?.panel !== this.labPanel) this.cerrarPanelLab();
+
+    // Soltar la tecla. Si se alejo no se avisa: el servidor suelta la turbina sin contarlo como error
+    const s = this.labSostiene;
+    if (s) {
+      const sigue = this.keys.has('KeyR') || this.labToqueSostenido;
+      if (objetivo?.id !== s.id) this.labSostiene = null;
+      else if (!sigue) this.soltarAccionLab();
+      return;
+    }
+    if (!oprimio || !objetivo || this.labPanel) return;
+    switch (objetivo.modo) {
+      case 'pulsar':
+        if (objetivo.accion) this.accionLab(objetivo.accion);
+        break;
+      case 'mantener':
+        if (!this.keys.has('KeyR') && !this.labToqueSostenido) break; // ya solto: fue solo un toque
+        if (objetivo.accion) this.accionLab(objetivo.accion);
+        this.labSostiene = { modo: 'mantener', id: objetivo.id, nota: 0, desde: performance.now() };
+        break;
+      case 'bocina':
+        this.labSostiene = { modo: 'bocina', id: objetivo.id, nota: objetivo.nota ?? 0, desde: this.labOprimioEn };
+        if (!this.keys.has('KeyR') && !this.labToqueSostenido) this.soltarAccionLab();
+        break;
+      case 'panel':
+        this.labPanel = objetivo.panel ?? null;
+        this.clearInputs();
+        this.exitPointerLockSafely();
+        this.audio.playSelectTick();
+        this.emitHud();
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Se llama al soltar la tecla o el dedo, sin esperar al siguiente cuadro: en la turbina cada decima cuenta. */
+  private soltarAccionLab(): void {
+    const s = this.labSostiene;
+    this.labSostiene = null;
+    if (!s || !this.isInLab() || this.labObjetivo?.id !== s.id) return;
+    if (s.modo === 'mantener') {
+      this.mpClient?.sendLabAccion({ accion: 'soltar_turbina' });
+      return;
+    }
+    this.audio.playCatMeow(this.selectedCatId, 'relief');
+    this.mpClient?.sendLabAccion({
+      accion: 'maullar_bocina',
+      nota: s.nota,
+      larga: this.labSoltoEn - s.desde >= LARGA_MS,
+    });
+  }
+
+  private manejarLabEvento(ev: EventoLabCliente): void {
+    const decir = (text: string, tone: SubtitleCue['tone'] = 'ally', seg = 4.5): void => {
+      this.showSubtitle({ speaker: 'Laboratorio', text, tone }, seg);
+      this.emitHud();
+    };
+    const nombre = (id: string): string =>
+      this.mpClient?.getState().room?.players.find((p) => p.id === id)?.name ?? 'Alguien';
+    const yo = this.mpClient?.getState().playerId;
+    switch (ev.tipo) {
+      case 'l_chispa':
+        this.audio.playPowerCutClick();
+        break;
+      case 'l_entrada':
+        this.audio.playRadioPowerUp();
+        decir('La entrada tiene luz. Ya pueden pasar.');
+        break;
+      case 'l_alarma':
+        this.audio.playMapBoxError();
+        decir('Sonó la alarma. Algo la oyó.', 'warning');
+        break;
+      case 'l_escaleras':
+        this.audio.playPrologueDoorOpen();
+        decir('Se abrieron las escaleras. Bajen al sótano.');
+        break;
+      case 'l_turbina': {
+        const t = TURBINAS[ev.n];
+        if (ev.bien) this.audio.playValveTurn(t);
+        else this.audio.playValveErrorSlam(t);
+        break;
+      }
+      case 'l_energia':
+        this.audio.playRadioPowerUp();
+        decir('Volvió la energía al laboratorio.');
+        break;
+      case 'l_sello':
+        this.audio.playCheckpoint();
+        if (ev.sello !== 'energia') decir(ev.sello === 'quimico' ? 'Se abrió el sello químico.' : 'Se abrió el sello de sonido.');
+        break;
+      case 'l_humo':
+        this.audio.playValveErrorSlam();
+        decir('Mezcla equivocada. ¡Salgan de Biología!', 'warning');
+        break;
+      case 'l_vertido':
+        this.audio.playItemPickup();
+        break;
+      case 'l_nota':
+        this.audio.playMapChime(ev.nota, BOCINAS[ev.nota]);
+        break;
+      case 'l_eco':
+        this.audio.playMonsterGrowl(BOCINAS[ev.nota]);
+        break;
+      case 'l_pozo_abierto':
+        this.audio.playBarrierLower();
+        decir('El Pozo está abierto. Bajen todos al sótano.', 'warning');
+        break;
+      case 'l_pelea':
+        this.audio.playDemonRevealThump();
+        decir('El Guardián está aquí. Alumbren todos sus núcleos a la vez.', 'warning', 5.5);
+        break;
+      case 'l_control_abierto':
+        this.audio.playPrologueDoorOpen();
+        decir('El Guardián cayó. Suban a la sala de control, en el piso 3.', 'ally', 5.5);
+        break;
+      case 'l_palancas':
+        decir('Suban las tres palancas para abrir el portal.');
+        break;
+      case 'l_palanca':
+        this.audio.playPowerCutClick();
+        break;
+      case 'l_portal_inestable':
+        this.audio.playRadioPowerUp();
+        decir('El portal está abierto, pero no aguanta mucho.', 'warning');
+        break;
+      case 'l_cruzo':
+        this.audio.playProloguePortalCross();
+        if (ev.jugadorId !== yo) decir(`${nombre(ev.jugadorId)} cruzó el portal.`);
+        break;
+      case 'l_ultimo':
+        decir(ev.jugadorId === yo ? '¡Solo faltas tú! Suelta todo y corre al portal.' : `Solo falta ${nombre(ev.jugadorId)}.`, 'warning');
+        break;
+      case 'l_telefono':
+        this.audio.playClockChimes({ x: ev.x, y: ev.y, z: ev.z });
+        break;
+      case 'g_despierta':
+        decir('Algo grande se despertó en el sótano.', 'warning');
+        break;
+      case 'g_aullido':
+        this.audio.playDistantGrowl({ x: ev.x, y: ev.y, z: ev.z });
+        break;
+      case 'g_anuncia':
+        this.audio.playMonsterGrowl(this.labEstado?.guardian);
+        break;
+      case 'g_aturdido':
+        this.audio.playMonsterStun(this.labEstado?.guardian);
+        decir('¡Está en el piso! Que enciendan el anillo.', 'warning');
+        break;
+      case 'g_se_levanta':
+        decir('Se levantó. Alúmbrenlo otra vez.', 'warning');
+        break;
+      case 'g_arrastrado':
+        this.audio.playHeartBurnBurst();
+        break;
+      default:
+        break;
+    }
   }
 
   private handlePuebloEvento(evento: EventoPuebloCliente): void {
@@ -3958,12 +4629,14 @@ export class GameEngine {
       this.townStage = null;
     }
     this.scene.fog = this.sceneFog;
+    this.cerrarLaboratorio();
   }
 
   private async warmUpTownForMatch(seq: number): Promise<{ calls: number; triangles: number }> {
     let calls = 0;
     let triangles = 0;
-    if (this.disposed || this.isSoftwareGl || !this.townStage?.isLoaded || this.isWarmingShaders) {
+    const etapa = this.labActive ? this.labStage : this.townStage;
+    if (this.disposed || this.isSoftwareGl || !etapa?.isLoaded || this.isWarmingShaders) {
       return { calls, triangles };
     }
     const deadline = performance.now() + 6000;
@@ -3982,7 +4655,7 @@ export class GameEngine {
           this.playerPos.z + forwardZ * 9,
         ),
       );
-      this.townStage.update(0.016, this.elapsed, this.playerPos, this.reducedMotion);
+      etapa.update(0.016, this.elapsed, this.playerPos, this.reducedMotion);
       this.camera.updateMatrixWorld(true);
       await this.awaitWithDeadline(this.compilarEscena(), deadline);
       if (isAborted()) return { calls, triangles };
@@ -4016,6 +4689,7 @@ export class GameEngine {
     remainingSec: number;
     serverTime: number;
   }): Promise<void> {
+    this.cerrarLaboratorio();
     this.townLastZonaInicio = payload;
     const seq = ++this.mpLoadSeq;
     const targetCode = payload.room.code;
@@ -6640,6 +7314,10 @@ export class GameEngine {
   }
 
   private async transitionToCapturedRoleMidMatch(room: RoomSnapshot): Promise<void> {
+    if (room.zona === 'laboratorio') {
+      this.pasarACapturadoLab();
+      return;
+    }
     if (this.controlRoomRoleSwitching) return;
     this.controlRoomRoleSwitching = true;
     const seq = ++this.mpLoadSeq;
@@ -7580,6 +8258,7 @@ export class GameEngine {
     this.pendingProneToggle = false;
     this.pendingViewToggle = false;
     this.pendingInteract = false;
+    this.labToqueSostenido = false;
     this.releasePrologueValveHold();
   }
 
@@ -7802,6 +8481,7 @@ export class GameEngine {
     this.level2Scene.setParticleQualityScale(preset.particleScale);
     this.level2OtherSide?.setQuality(tier);
     this.townStage?.setQuality(tier);
+    this.labStage?.setCalidad(tier);
     this.remotePlayers?.applyQuality(tier);
     this.monsterView?.applyQuality(tier);
 
@@ -7904,6 +8584,17 @@ export class GameEngine {
 
   public setPrologueInteractHold(held: boolean): void {
     this.audio.unlock();
+    if (this.labActive) {
+      if (held && !this.labToqueSostenido) {
+        this.pendingInteract = true;
+        this.labOprimioEn = performance.now();
+      } else if (!held) {
+        this.labSoltoEn = performance.now();
+      }
+      this.labToqueSostenido = held;
+      if (!held && this.labSostiene && !this.keys.has('KeyR')) this.soltarAccionLab();
+      return;
+    }
     if (!this.prologoActive) return;
     if (held) {
       if (this.prologoInteractHoldTouch) return;
@@ -8105,6 +8796,11 @@ export class GameEngine {
     }
     if (this.screen !== 'playing') return;
 
+    if (this.labPanel) {
+      if (e.code === 'KeyR' && !e.repeat) this.cerrarPanelLab();
+      return;
+    }
+
     if (this.tornMapOpenZona) {
       if (e.code === 'KeyR' && !e.repeat) {
         this.closeTornMapPanel();
@@ -8151,6 +8847,7 @@ export class GameEngine {
     }
     if (e.code === 'KeyR' && !e.repeat) {
       this.pendingInteract = true;
+      this.labOprimioEn = performance.now();
     }
     if (e.code === 'KeyM' && !e.repeat) {
       this.pendingMeow = true;
@@ -8160,7 +8857,7 @@ export class GameEngine {
     }
 
     // Exploration test tools (P debug stats in Other Side / Valdeluna; Digit1..9 ONLY in solo El Otro Lado)
-    if ((this.isInOtherSide() || this.isInTown()) && !e.repeat) {
+    if ((this.isInOtherSide() || this.isInTown() || this.isInLab()) && !e.repeat) {
       if (e.code === 'KeyP') {
         this.showDebugStats = !this.showDebugStats;
         this.emitHud();
@@ -8178,6 +8875,8 @@ export class GameEngine {
     if (e.code === 'KeyG') {
       this.voicePttKeyHeld = false;
     }
+    if (e.code === 'KeyR') this.labSoltoEn = performance.now();
+    if (e.code === 'KeyR' && this.labSostiene && !this.labToqueSostenido) this.soltarAccionLab();
     if (e.code === 'KeyR' && this.prologoActive) {
       this.prologoInteractHoldKey = false;
       if (!this.prologoInteractHoldTouch) {
@@ -8280,7 +8979,7 @@ export class GameEngine {
     // Allow touching/clicking the 3D table map sheet when zoomed into `table`
     if (
       this.controlRoomActive &&
-      !this.townActive &&
+      !this.zonaNueva() &&
       this.controlRoomStation === 'table' &&
       this.controlRoom?.isLoaded &&
       this.mpClient
@@ -8925,12 +9624,14 @@ export class GameEngine {
       this.screen === 'paused' &&
       this.isMultiplayer &&
       this.mpClient?.getState().myRole !== 'capturado' &&
-      (this.level2OtherSide?.isLoaded || this.townStage?.isLoaded)
+      (this.level2OtherSide?.isLoaded || this.townStage?.isLoaded || this.labStage?.isLoaded)
     ) {
       this.updateMultiplayerLive(dt, 0, false);
       if (this.isInTown()) {
         this.townStage!.update(dt, this.elapsed, this.playerPos, this.reducedMotion);
         this.audio.stopTownMissionAudio();
+      } else if (this.isInLab()) {
+        this.actualizarLab(dt);
       } else if (this.level2OtherSide?.isLoaded) {
         this.level2OtherSide.updateAtmosphere(
           dt,
@@ -8955,6 +9656,11 @@ export class GameEngine {
       return;
     }
 
+    if (this.screen === 'paused' && this.labActive && this.mpClient?.getState().myRole === 'capturado') {
+      this.actualizarLabCapturado(dt);
+      return;
+    }
+
     if (this.screen !== 'playing') {
       return;
     }
@@ -8971,7 +9677,9 @@ export class GameEngine {
 
     // Captured player operates the 3D control room (or fallback flat CRT console if GLB failed)
     if (this.isMultiplayer && this.mpClient?.getState().myRole === 'capturado') {
-      if (this.controlRoomActive && this.controlRoom?.isLoaded) {
+      if (this.labActive) {
+        this.actualizarLabCapturado(dt);
+      } else if (this.controlRoomActive && this.controlRoom?.isLoaded) {
         this.updateControlRoomFrame(dt, false);
       }
       this.audio.updateAmbience(dt, 0, false);
@@ -8989,8 +9697,9 @@ export class GameEngine {
     }
 
     // Hold controls and state transmission during Valdeluna transition or while waiting for other players
-    if (this.isMultiplayer && this.townActive && (this.townTransitioning || this.townWaitingOthers)) {
+    if (this.isMultiplayer && this.zonaNueva() && (this.townTransitioning || this.townWaitingOthers)) {
       this.townStage?.update(dt, this.elapsed, this.playerPos, this.reducedMotion);
+      if (this.isInLab()) this.actualizarLab(dt);
       this.audio.updateAmbience(dt, 0, false);
       if (this.subtitleTimer > 0) {
         this.subtitleTimer -= dt;
@@ -9107,7 +9816,7 @@ export class GameEngine {
     this.flashlightFocused = wantFocus;
 
     // En el pueblo no hay pilas para recoger: dura mas y se recarga completa apagada
-    const sinPilas = this.isMultiplayer && this.townActive;
+    const sinPilas = this.isMultiplayer && this.zonaNueva();
     if (this.flashlightOn) {
       const drainRate = sinPilas
         ? wantFocus
@@ -9142,7 +9851,7 @@ export class GameEngine {
       .addScaledVector(this._right, input.moveX);
 
     const rawMoveMag = Math.min(1, this._moveVec.length());
-    const lockMovementForPanel = Boolean(this.tornMapOpenZona);
+    const lockMovementForPanel = Boolean(this.tornMapOpenZona) || this.labPanel !== null || this.yaCruceLab();
     let moveMag = isHiding || lockMovementForPanel ? 0 : rawMoveMag;
     let isMoving = !isHiding && !lockMovementForPanel && rawMoveMag > 0.04;
 
@@ -9230,7 +9939,9 @@ export class GameEngine {
 
     const activeWorld = this.getActiveWorld();
     const isOtherSide = this.isInOtherSide();
-    const isTown = this.isInTown();
+    const isLab = this.isInLab();
+    // El laboratorio usa la misma fisica y las mismas reglas del pueblo
+    const isTown = this.isInTown() || isLab;
     const postureHeight =
       this.postura === 'acostado'
         ? PLAYER_BALANCE.postureMaxHeight.acostado
@@ -9799,6 +10510,8 @@ export class GameEngine {
           }
         }
       }
+      } else if (isLab) {
+        this.interactuarLab(input.interactPressed);
       } else {
         this.mpNearPhonePost = this.isMultiplayer && this.townStage!.isNearCabina(this.playerPos, 3.0);
 
@@ -10770,7 +11483,9 @@ export class GameEngine {
     }
 
     // 15. Atmosphere (Valdeluna night lighting/LOD OR Level 2 forest atmosphere), Danger Audio & Subtitle Decay
-    if (isTown) {
+    if (isLab) {
+      this.actualizarLab(dt);
+    } else if (isTown) {
       this.townStage!.update(dt, this.elapsed, this.playerPos, this.reducedMotion);
       this.sceneBgColor.setHex(0x0a1426);
       this.townFog.color.setHex(0x0a1426);
@@ -10928,7 +11643,7 @@ export class GameEngine {
   }
 
   private updateMultiplayerLive(dt: number, moveMag: number, isSprinting: boolean): void {
-    if (!this.mpClient || (!this.level2OtherSide?.isLoaded && !this.townStage?.isLoaded)) return;
+    if (!this.mpClient || (!this.level2OtherSide?.isLoaded && !this.townStage?.isLoaded && !this.labStage?.isLoaded)) return;
 
     const estServerTime = this.mpClient.getEstimatedServerTime();
     this.remotePlayers.update(
@@ -10953,7 +11668,7 @@ export class GameEngine {
     }
 
     // Scheduled floorboard creaks inside the darkened house after key pickup (forest only)
-    if (!this.townActive && this.level2OtherSide?.isLoaded && this.mpBlackoutCreakDelays.length > 0) {
+    if (!this.zonaNueva() && this.level2OtherSide?.isLoaded && this.mpBlackoutCreakDelays.length > 0) {
       for (let i = this.mpBlackoutCreakDelays.length - 1; i >= 0; i--) {
         this.mpBlackoutCreakDelays[i] -= dt;
         if (this.mpBlackoutCreakDelays[i] <= 0) {
@@ -10973,7 +11688,7 @@ export class GameEngine {
 
     // Send local state at 15 Hz (never burst while tab is hidden or before zona_lista in town)
     const canSendTownState =
-      !this.townActive || (this.townReadySent && !this.townTransitioning && !this.townWaitingOthers);
+      !this.zonaNueva() || (this.townReadySent && !this.townTransitioning && !this.townWaitingOthers);
     if (!document.hidden && canSendTownState) {
       this.mpSendAccum += dt;
       const sendInterval = 1 / SNAPSHOT_HZ;
@@ -10994,7 +11709,7 @@ export class GameEngine {
           isSprinting,
           aplastado: this.lowCeilingSquish,
           oculto: this.oculto,
-          holdingMap: this.townActive ? false : this.holdingMap,
+          holdingMap: this.zonaNueva() ? false : this.holdingMap,
           beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
           beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
         });
@@ -11031,8 +11746,9 @@ export class GameEngine {
   private emitHud(): void {
     const bp = LEVEL_BLUEPRINTS[this.levelId];
     const isOtherSide = this.isInOtherSide();
+    const isLab = this.labActive;
     const isTown = this.townActive;
-    const totalBatteries = isOtherSide || isTown
+    const totalBatteries = isOtherSide || isTown || isLab
       ? 0
       : this.level2Scene.pickups.filter((p) => p.data.kind === 'battery').length;
     const portalDistance = Math.round(
@@ -11046,7 +11762,9 @@ export class GameEngine {
       ? mpState?.myRole === 'capturado'
         ? 'Ayuda a tus amigos por el teléfono'
         : (mpState?.prologoState?.objetivo ?? 'Se oye una voz en la casa. Busca la tele')
-      : isTown
+      : isLab
+        ? (this.labEstado?.objetivo ?? 'Entren al laboratorio')
+        : isTown
         ? (this.townEstado?.objetivo ?? mpState?.puebloState?.objetivo ?? 'Explora Valdeluna')
         : this.levelId === 'level1_pool'
           ? 'Intro cinematográfica: La Piscina'
@@ -11063,7 +11781,7 @@ export class GameEngine {
     this.onHudUpdate({
       screen: this.screen,
       levelId: this.levelId,
-      levelTitle: isTown ? 'Valdeluna' : bp.title,
+      levelTitle: isLab ? 'Laboratorio Meridiano' : isTown ? 'Valdeluna' : bp.title,
       objectiveText,
       playerCatId: this.selectedCatId,
       playerName: this.playerName,
@@ -11114,14 +11832,14 @@ export class GameEngine {
           : this.controlRoomInteractPrompt
         : this.prologoActive
           ? this.prologoInteractTarget?.label ?? null
-          : isOtherSide || isTown
+          : isOtherSide || isTown || isLab
             ? this.activeInteractPrompt
             : null,
       hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
       debugStats:
         this.showDebugStats &&
-        (isOtherSide || isTown || (this.isMultiplayer && (this.prologoActive || this.controlRoomActive)))
+        (isOtherSide || isTown || isLab || (this.isMultiplayer && (this.prologoActive || this.controlRoomActive)))
           ? {
               visible: true,
               x: this.playerPos.x,
@@ -11220,7 +11938,8 @@ export class GameEngine {
           isPrologo && st.myRole !== 'capturado' && this.prologoCrossed,
         );
         const prologoClosingSec = isPrologo ? (prologoState?.cierre ?? null) : null;
-        const isPueblo = this.townActive || room.zona === 'pueblo';
+        // El laboratorio tampoco tiene corazones, piezas ni mapa roto: en el HUD va como pueblo, con isLab
+        const isPueblo = this.townActive || room.zona !== 'bosque';
         const canUseChat = isPrologo
           ? st.myRole === 'capturado'
             ? Boolean(prologoState?.corriente ?? true)
@@ -11249,7 +11968,10 @@ export class GameEngine {
           mineSolved: Boolean(ps?.mineSolved),
           mainBarrierDown: Boolean(ps?.mainBarrierDown),
           matchVictory: Boolean(ps?.matchVictory),
-          capturadoSignalLost: Boolean(room.capturadoSignalLost),
+          // Tras caer el Guardian ya no hay capturado: camina con los demas
+          capturadoSignalLost:
+            Boolean(room.capturadoSignalLost) &&
+            !(this.labActive && ['reunion', 'palancas', 'ultimo', 'fin'].includes(this.labEstado?.etapa ?? '')),
           activeHeartBurnProgress,
           isIntro,
           introSkipVotes,
@@ -11263,10 +11985,13 @@ export class GameEngine {
           prologoValveTurning,
           prologoValveProgress,
           prologoValveNeedPartner,
-          prologoInteractIsHold,
+          prologoInteractIsHold:
+            prologoInteractIsHold ||
+            (this.labActive && (this.labObjetivo?.modo === 'mantener' || this.labObjetivo?.modo === 'bocina')),
           prologoWaitingOthers,
           prologoClosingSec,
           isPueblo,
+          isLab: this.labActive || room.zona === 'laboratorio',
           townWaitingOthers: this.townWaitingOthers,
           capturedIntroBootSec:
             isIntro && this.mpIntroActive ? this.mpIntroCapturedBootSec : null,
@@ -11323,7 +12048,7 @@ export class GameEngine {
         };
       })(),
       tornMapPanel: (() => {
-        if (!this.isMultiplayer || this.prologoActive || this.townActive || !this.tornMapOpenZona || !this.mpClient) return null;
+        if (!this.isMultiplayer || this.prologoActive || this.zonaNueva() || !this.tornMapOpenZona || !this.mpClient) return null;
         const st = this.mpClient.getState();
         if (st.myRole === 'capturado') return null;
         const caja = st.tornMap?.cajas.find((c) => c.zona === this.tornMapOpenZona);
@@ -11338,7 +12063,7 @@ export class GameEngine {
         };
       })(),
       tornMapView: (() => {
-        if (!this.isMultiplayer || this.prologoActive || this.townActive || !this.mpClient) return null;
+        if (!this.isMultiplayer || this.prologoActive || this.zonaNueva() || !this.mpClient) return null;
         const st = this.mpClient.getState();
         if (st.myRole === 'capturado' || !st.tornMap || !st.room) return null;
         return {
@@ -11348,6 +12073,26 @@ export class GameEngine {
           playerX: this.playerPos.x,
           playerZ: this.playerPos.z,
           difficulty: st.room.difficulty,
+        };
+      })(),
+      labHud: (() => {
+        if (!this.isMultiplayer || !isLab || !this.labEstado || !this.mpClient) return null;
+        const st = this.mpClient.getState();
+        const atrapado = st.victory?.laboratorio?.atrapado ?? null;
+        return {
+          estado: this.labEstado,
+          rol: st.myRole ?? 'rescatador',
+          camara: this.labCamara,
+          panel: this.labPanel,
+          piso: pisoDe(this.playerPos.y + 0.5),
+          aviso: this.labAviso !== null && this.elapsed < this.labAvisoHasta ? this.labAviso : null,
+          cruzo: this.yaCruceLab(),
+          fin: st.victory
+            ? {
+                atrapado: atrapado === null ? null : (st.room?.players.find((q) => q.id === atrapado)?.name ?? 'Alguien'),
+                elapsedSec: st.victory.elapsedSec,
+              }
+            : null,
         };
       })(),
       townHud: (() => {
@@ -11540,6 +12285,8 @@ export class GameEngine {
         const st = this.mpClient.getState();
         const activeWorld: WorldAdapter | null = this.prologoActive
           ? this.prologoPlayerWorld
+          : this.isInLab()
+            ? this.labStage!.world
           : this.isInTown()
             ? this.townStage!.world
             : this.isInOtherSide() && this.level2OtherSide?.isLoaded
@@ -11556,7 +12303,7 @@ export class GameEngine {
           docHidden: typeof document !== 'undefined' ? document.hidden : false,
           isWakeIntro: Boolean(st.room?.phase === 'intro' && !this.mpIntroIsPoolPhase),
           isPrologoWaiting: Boolean(this.prologoActive && this.prologoCrossed),
-          controlRoomFallback: this.controlRoomFallback,
+          controlRoomFallback: this.controlRoomFallback || (this.labActive && st.myRole === 'capturado'),
           controlRoomStation: this.controlRoomStation,
           listenerPos:
             this.camera.position
@@ -11571,7 +12318,9 @@ export class GameEngine {
             activeWorld ? !activeWorld.hasLineOfSight(a.x, a.y, a.z, b.x, b.y, b.z) : false,
         });
       }
-      if (this.postProcess?.isEnabled()) {
+      if (this.labActive && this.labCamara === null && this.mpClient?.getState().myRole === 'capturado') {
+        // El panel del capturado tapa toda la pantalla: sin camara elegida no hay nada que dibujar
+      } else if (this.postProcess?.isEnabled()) {
         this.postProcess.render(
           this.elapsed,
           this.dangerLevel,

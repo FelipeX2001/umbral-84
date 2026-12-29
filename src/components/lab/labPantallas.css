@@ -1,0 +1,21 @@
+/* El objetivo ya sale en la barra del juego: aqui solo van sellos, jefe, cuentas y lo que se lleva */
+.lab-en-juego .lab-hud .lab-objetivo { display: none; }
+.lab-en-juego .lab-hud-izq { top: 128px; }
+.lab-en-juego .lab-manos { left: auto; right: 16px; bottom: 96px; }
+.lab-cruzo { position: fixed; z-index: 22; left: 50%; top: 40%; transform: translateX(-50%); margin: 0; padding: 14px 24px; border-radius: 6px; background: #24505c; color: #f6ebcf; font-weight: 600; font-size: 20px; text-align: center; max-width: 90vw; }
+.lab-extras { display: flex; gap: 6px; }
+.lab-extras .lab-boton { white-space: nowrap; }
+.lab-extras b { margin-left: 6px; background: var(--rojo); color: #fff3d6; border-radius: 99px; padding: 0 7px; }
+.lab-extras .vivo, .lab-extras [aria-pressed='true'] { border-color: var(--verde); }
+.lab-fin-pie { position: fixed; z-index: 46; left: 0; right: 0; bottom: 26px; display: grid; justify-items: center; gap: 6px; color: #f6ebcf; text-align: center; }
+@media (max-width: 900px), (max-height: 560px) {
+  .lab-en-juego .lab-hud-izq { top: 104px; }
+  .lab-en-juego .lab-manos { left: 12px; right: auto; bottom: auto; top: 140px; }
+  .lab-arriba { flex-wrap: wrap; row-gap: 6px; }
+  .lab-extras .lab-boton { padding: 6px 9px; font-size: 13px; }
+}
+/* Con controles tactiles los subtitulos van arriba: la barra del jefe y la cuenta bajan */
+.lab-en-juego.tactil .lab-jefe { top: 136px; }
+.lab-en-juego.tactil .lab-cuenta { top: 132px; }
+.lab-en-juego.tactil .lab-cuenta b { font-size: 44px; }
+.lab-en-juego.tactil .lab-manos { left: 12px; right: auto; bottom: auto; top: 140px; }

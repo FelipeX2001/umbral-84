@@ -9106,21 +9106,26 @@ export class GameEngine {
       !isHiding && !this.holdingMap && input.flashlightFocusHeld && this.flashlightOn && this.battery > 1.5;
     this.flashlightFocused = wantFocus;
 
+    // En el pueblo no hay pilas para recoger: dura mas y se recarga completa apagada
+    const sinPilas = this.isMultiplayer && this.townActive;
     if (this.flashlightOn) {
-      const drainRate = wantFocus
-        ? FLASHLIGHT_BALANCE.focusedDrainPerSec
-        : FLASHLIGHT_BALANCE.normalDrainPerSec;
+      const drainRate = sinPilas
+        ? wantFocus
+          ? FLASHLIGHT_BALANCE.sinPilasFocusedDrainPerSec
+          : FLASHLIGHT_BALANCE.sinPilasDrainPerSec
+        : wantFocus
+          ? FLASHLIGHT_BALANCE.focusedDrainPerSec
+          : FLASHLIGHT_BALANCE.normalDrainPerSec;
       this.battery = Math.max(0, this.battery - drainRate * dt);
       if (this.battery <= 0) {
         this.flashlightFocused = false;
       }
     } else {
       // Very slow emergency dynamo trickles up to cap when switched off so player is never soft-locked
-      if (this.battery < FLASHLIGHT_BALANCE.emergencyRechargeCap) {
-        this.battery = Math.min(
-          FLASHLIGHT_BALANCE.emergencyRechargeCap,
-          this.battery + dt * FLASHLIGHT_BALANCE.emergencyRechargeRate,
-        );
+      const tope = sinPilas ? this.maxBattery : FLASHLIGHT_BALANCE.emergencyRechargeCap;
+      if (this.battery < tope) {
+        const ritmo = sinPilas ? FLASHLIGHT_BALANCE.sinPilasRechargeRate : FLASHLIGHT_BALANCE.emergencyRechargeRate;
+        this.battery = Math.min(tope, this.battery + dt * ritmo);
       }
     }
 

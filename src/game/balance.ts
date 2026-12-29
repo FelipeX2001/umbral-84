@@ -47,6 +47,10 @@ export const FLASHLIGHT_BALANCE = {
   focusedDrainPerSec: 9.5,
   emergencyRechargeCap: 12,
   emergencyRechargeRate: 2.2,
+  /** Niveles sin pilas para recoger: unos 4 minutos de luz y 20 s apagada para llenarla */
+  sinPilasDrainPerSec: 0.42,
+  sinPilasFocusedDrainPerSec: 7,
+  sinPilasRechargeRate: 5,
   batteryPickupRestore: 45,
   stunRange: 19.5,
   stunHalfAngleRad: Math.PI / 7.5,

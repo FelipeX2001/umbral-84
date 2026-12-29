@@ -280,6 +280,10 @@ export interface MultiplayerEventHandlers {
 
 const BACKOFF_MS = [1000, 2000, 4000, 6000];
 const PING_INTERVAL_MS = 2500;
+/** El alojamiento corta cada conexion a los 5 minutos: se abre otra antes y se cambia sin salir de la partida. */
+const RELEVO_MS = 3.5 * 60_000;
+const RELEVO_ESPERA_MS = 8_000;
+const RELEVO_REINTENTO_MS = 5_000;
 
 export function mapErrorMessage(code: ServerErrorCode | 'SERVER_UNAVAILABLE', fallback?: string): string {
   switch (code) {
@@ -359,6 +363,8 @@ export class MultiplayerClient {
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private manualClose = false;
+  private relevoTimer: number | null = null;
+  private relevoSocket: WebSocket | null = null;
 
   private readonly stateListeners = new Set<(state: MultiplayerClientState) => void>();
   private readonly eventListeners = new Set<MultiplayerEventHandlers>();
@@ -531,9 +537,15 @@ export class MultiplayerClient {
       }
 
       this.startPingLoop();
+      this.programarRelevo(RELEVO_MS);
       this.emitState();
     };
 
+    this.atenderSocket(socket);
+  }
+
+  /** Lo que comparten la conexion inicial y las que la relevan. */
+  private atenderSocket(socket: WebSocket): void {
     socket.onmessage = (event) => {
       if (this.ws !== socket) return;
       if (typeof event.data !== 'string') return;
@@ -562,6 +574,7 @@ export class MultiplayerClient {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
+      this.cancelarRelevo();
       this.pingMs = null;
 
       if (this.manualClose) {
@@ -585,6 +598,90 @@ export class MultiplayerClient {
         }
         this.emitState();
       }
+    };
+  }
+
+  private cancelarRelevo(): void {
+    if (this.relevoTimer !== null) {
+      window.clearTimeout(this.relevoTimer);
+      this.relevoTimer = null;
+    }
+    const s = this.relevoSocket;
+    this.relevoSocket = null;
+    if (s) {
+      s.onopen = s.onmessage = s.onerror = s.onclose = null;
+      try {
+        s.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private programarRelevo(ms: number): void {
+    this.cancelarRelevo();
+    this.relevoTimer = window.setTimeout(() => {
+      this.relevoTimer = null;
+      this.relevar();
+    }, ms);
+  }
+
+  /** Abre la conexion nueva mientras la vieja sigue viva. Si falla, reintenta; en el peor caso queda la reconexion normal. */
+  private relevar(): void {
+    const vieja = this.ws;
+    if (this.manualClose || !vieja || vieja.readyState !== WebSocket.OPEN) return;
+    if (!this.room || !this.reconnectToken) {
+      this.programarRelevo(RELEVO_REINTENTO_MS);
+      return;
+    }
+    const code = this.room.code;
+    const reconnectToken = this.reconnectToken;
+    let nueva: WebSocket;
+    try {
+      nueva = new WebSocket(this.getWsUrl());
+    } catch {
+      this.programarRelevo(RELEVO_REINTENTO_MS);
+      return;
+    }
+    this.relevoSocket = nueva;
+    const fallo = (): void => {
+      if (this.relevoSocket === nueva) this.programarRelevo(RELEVO_REINTENTO_MS);
+    };
+    this.relevoTimer = window.setTimeout(fallo, RELEVO_ESPERA_MS);
+    nueva.onerror = fallo;
+    nueva.onclose = fallo;
+    nueva.onopen = () => {
+      nueva.send(JSON.stringify({ type: 'relevar_conexion', code, reconnectToken } satisfies ClientMessage));
+    };
+    nueva.onmessage = (event) => {
+      if (this.relevoSocket !== nueva) return;
+      let tipo = '';
+      try {
+        tipo = (JSON.parse(String(event.data)) as ServerMessage).type;
+      } catch {
+        // Se trata como fallo
+      }
+      if (tipo !== 'conexion_relevada' && tipo !== 'error') return;
+      if (tipo === 'error' || this.ws !== vieja || this.room?.code !== code) {
+        fallo();
+        return;
+      }
+      this.relevoSocket = null;
+      this.ws = nueva;
+      this.atenderSocket(nueva);
+      this.programarRelevo(RELEVO_MS);
+      // La vieja termina de entregar lo que ya venia en camino y se cierra sola
+      vieja.onclose = null;
+      vieja.onerror = null;
+      vieja.onmessage = (ev) => {
+        if (typeof ev.data !== 'string' || this.ws !== nueva) return;
+        try {
+          this.handleServerMessage(JSON.parse(ev.data) as ServerMessage);
+        } catch {
+          // Ignore
+        }
+      };
+      window.setTimeout(() => vieja.close(), 1500);
     };
   }
 
@@ -1525,6 +1622,7 @@ export class MultiplayerClient {
 
   public disconnect(): void {
     this.manualClose = true;
+    this.cancelarRelevo();
     this.clearTimers();
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.handleOnline);

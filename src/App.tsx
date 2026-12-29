@@ -9,6 +9,7 @@ import { RadioChat } from './components/RadioChat';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { CierrePartida } from './components/CierrePartida';
 import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TornMapOverlay } from './components/TornMapOverlay';
 import { TownMap } from './components/TownMap';
@@ -104,6 +105,8 @@ const INITIAL_HUD: GameHudState = {
   tornMapPanel: null,
   tornMapView: null,
   labHud: null,
+  arma: null,
+  acecho: null,
   townHud: null,
   townMapView: null,
 };
@@ -127,8 +130,7 @@ export default function App() {
     errorMessage: '',
   });
   const [hud, setHud] = useState<GameHudState>(INITIAL_HUD);
-  const [touchOverride, setTouchOverride] = useState<boolean | null>(null);
-
+  
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   if (!mpClientRef.current) {
     mpClientRef.current = new MultiplayerClient();
@@ -270,12 +272,13 @@ export default function App() {
   }, [library]);
 
   // Estables: el panel del capturado los usa como efectos
-  const ponerMarcoLab = useCallback((el: HTMLElement | null) => engineRef.current?.ponerMarcoLab(el), []);
+  const cabinaLab = useCallback((o: Parameters<GameEngine['cabinaLab']>[0]) => engineRef.current?.cabinaLab(o), []);
+  const telefonoLab = useCallback((f: (() => void) | null) => { if (engineRef.current) engineRef.current.onTelefonoLab = f; }, []);
   const escribiendoLab = useCallback((si: boolean) => engineRef.current?.notifyChatFocus(si), []);
   const hablarLab = useCallback((si: boolean) => engineRef.current?.setVoiceTouchHold(si), []);
   const cerrarPanelLab = useCallback(() => engineRef.current?.cerrarPanelLab(), []);
 
-  const showTouchControls = touchOverride ?? hud.isTouchDevice;
+  const showTouchControls = hud.isTouchDevice;
   const isCapturedRole = hud.multiplayer?.role === 'capturado';
   const isMultiplayerHost = Boolean(
     mpState.room?.players.find((p) => p.id === mpState.playerId)?.isHost,
@@ -600,6 +603,7 @@ export default function App() {
             tactil={showTouchControls}
             esperando={hud.townTransitionTitle !== null || hud.townLoadingError !== null}
             esAnfitrion={isMultiplayerHost}
+            nombres={(mpState.room?.players ?? []).map((q) => q.name)}
             mensajes={mpState.chatMessages}
             miId={mpState.playerId}
             reducedMotion={hud.reducedMotion}
@@ -607,8 +611,8 @@ export default function App() {
             modoVoz={hud.settings.voiceMode}
             hablando={voiceUi.transmitting}
             onAccion={(a) => engineRef.current?.accionLab(a)}
-            onCamara={(id) => engineRef.current?.elegirCamaraLab(id)}
-            onMarco={ponerMarcoLab}
+            onCabina={cabinaLab}
+            onTelefono={telefonoLab}
             onCerrarPanel={cerrarPanelLab}
             onChat={(texto) => mpClient.sendChat(texto)}
             onEscribiendo={escribiendoLab}
@@ -625,11 +629,10 @@ export default function App() {
       )}
 
       {/* Gameplay & Cinematic HUD */}
-      {loadState.status === 'ready' && !(hud.labHud && isCapturedRole) && (
+      {loadState.status === 'ready' && !(hud.labHud && isCapturedRole) && !hud.labHud?.fin && (
         <GameHud
           hud={hud}
           showTouchControls={showTouchControls}
-          onToggleTouchControls={() => setTouchOverride(!showTouchControls)}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.setPaused(true)}
           onSkipIntro={() => engineRef.current?.skipIntro()}
@@ -668,11 +671,11 @@ export default function App() {
             onSprintChange={(sprinting) => engineRef.current?.setVirtualSprint(sprinting)}
             onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
             onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
+            onArma={(si) => engineRef.current?.setVirtualArma(si)}
             onJump={() => engineRef.current?.triggerJump()}
             onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
             onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
             onToggleProne={() => engineRef.current?.triggerToggleProne()}
-            onToggleView={() => engineRef.current?.triggerToggleView()}
             onBatAttack={() => engineRef.current?.triggerBatAttack()}
             onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
             onInteract={() => engineRef.current?.triggerInteract()}
@@ -822,6 +825,22 @@ export default function App() {
           titleStep={titleStep}
           onTitleStepChange={setTitleStep}
           onUnlockAudio={() => engineRef.current?.unlockAudio()}
+        />
+      )}
+
+      {/* Se acabo el tiempo: hasta donde llegaron y volver a intentarlo */}
+      {mpState.cierre && mpState.room && (
+        <CierrePartida
+          cierre={mpState.cierre}
+          esAnfitrion={isMultiplayerHost}
+          conectados={mpState.room.players.filter((p) => p.connected).length}
+          listos={mpState.room.players.filter((p) => p.connected && p.ready && !p.isHost).length}
+          yoListo={Boolean(mpState.room.players.find((p) => p.id === mpState.playerId)?.ready)}
+          onOtraVez={() => {
+            if (isMultiplayerHost) mpClient.startMatch();
+            else mpClient.setReady(true);
+          }}
+          onSala={() => mpClient.cerrarCierre()}
         />
       )}
 

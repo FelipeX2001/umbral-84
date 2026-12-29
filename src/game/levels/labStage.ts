@@ -4,13 +4,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { getNaturalezaBuffer, prepararFollaje, VIENTO } from '../assets/forest3d/naturaleza';
 import type { WorldCollision } from '../assets/forest3d/worldCollision';
 import {
-  ARBOLES_LAB, CAMARAS_LAB, LUGARES_CARNE, LUGARES_FRASCO, PALANCAS, TURBINAS, NIDO, OBJETOS_LAB, PLANTAS_LAB, PUERTAS, SALAS, cerrarPuertaLab, crearColisionesLab, pisoDe, salaEn, type PuertaLab,
+  ARBOLES_LAB, CAMARAS_LAB, LUGARES_CARNE, LUGARES_FRASCO, PALANCAS, PORTALES_POZO, TURBINAS, NIDO, OBJETOS_LAB, PLANTAS_LAB, PUERTAS, SALAS, cerrarPuertaLab, crearColisionesLab, pisoDe, salaEn, type PuertaLab,
 } from '../assets/lab3d/labLayout';
 import { ponerEnergia, prepararMaterialLab } from '../assets/lab3d/labLuz';
 import { getLabBuffer } from '../assets/lab3d/labModelos';
 import type { EstadoLab } from '../assets/lab3d/labMision';
-import type { GuardianSnapshot } from '../assets/lab3d/guardian';
+import { ESCALA_MAX, type GuardianSnapshot } from '../assets/lab3d/guardian';
 import type { QualityLevel } from '../types';
+import { TableroCuchillas } from './labTablero';
 import { CollisionWorldAdapter, type WorldAdapter } from './worldAdapter';
 
 const nombre = (o: THREE.Object3D): string => (o.userData?.name as string) || o.name;
@@ -59,6 +60,15 @@ export class LabStage {
   private objetos = new Map<string, THREE.Mesh>();
   private frascoGeo = new THREE.CylinderGeometry(0.06, 0.1, 0.26, 12);
   private carneGeo = new THREE.BoxGeometry(0.2, 0.13, 0.015);
+  private tablero = new TableroCuchillas();
+  /** piezas del modelo que giran: las cinco cuchillas del tablero y las palancas de la sala de control */
+  private giran: { im: THREE.InstancedMesh; i: number; base: THREE.Matrix4; eje: THREE.Vector3; m: THREE.Matrix4; n: number; tablero: boolean }[] = [];
+  private kPalancas = [0, 0, 0];
+  private metaPalancas = [0, 0, 0];
+  private portales: { g: THREE.Group; giro: THREE.Mesh; k: number; meta: number }[] = [];
+  private escudo: THREE.Mesh | null = null;
+  private fase = 1;
+  private escala = 1;
   private marcaGeo = new THREE.SphereGeometry(0.09, 12, 8);
   private meta3 = new THREE.Vector3();
   private metaYaw = 0;
@@ -187,12 +197,54 @@ export class LabStage {
           lista.forEach((o, i) => im.setMatrixAt(i, m.compose(v.set(o.x, o.y, o.z), q.setFromAxisAngle(Y, o.yaw), uno).multiply(p.m)));
           im.computeBoundingSphere();
           destino.add(im);
+          const cu = /cuchilla_(\d)$/.exec(nombre(c)), pal = prop === 'palanca' && nombre(c).endsWith('.palanca');
+          if (cu || pal) lista.forEach((o, i) => {
+            const n = cu ? +cu[1] - 1 : +o.id.replace('palanca_', '') - 1;
+            if (cu ? o.id !== 'tablero_10' : !(n >= 0 && n < 3)) return;
+            im.frustumCulled = false;
+            this.giran.push({ im, i, base: new THREE.Matrix4().compose(new THREE.Vector3(o.x, o.y, o.z), new THREE.Quaternion().setFromAxisAngle(Y, o.yaw), uno), eje: c.position.clone(), m: new THREE.Matrix4().makeTranslation(-c.position.x, -c.position.y, -c.position.z).multiply(p.m), n, tablero: !!cu });
+          });
           if (nombre(c).endsWith('.superficie')) { im.visible = false; this.portal.push(im); }
         }
       }
     }
     this.moverPuertas(10);
+    this.afuera.add(this.tablero.grupo);
+    this.armarPelea();
+    this.girarPiezas();
   }
+
+  /** Los tres portales de la segunda fase y la burbuja que protege al Guardian. */
+  private armarPelea(): void {
+    const c = document.createElement('canvas'); c.width = c.height = 256; const q = c.getContext('2d')!;
+    const f = q.createRadialGradient(128, 128, 6, 128, 128, 126); f.addColorStop(0, '#fff2ff'); f.addColorStop(0.25, '#d57bff'); f.addColorStop(0.7, '#5a1fa0'); f.addColorStop(1, 'rgba(30,5,60,0)'); q.fillStyle = f; q.fillRect(0, 0, 256, 256);
+    q.strokeStyle = 'rgba(255,225,255,.55)'; q.lineWidth = 7; for (let i = 0; i < 5; i++) { q.beginPath(); for (let r = 8; r < 122; r += 3) { const a = i * 1.257 + r * 0.045; q.lineTo(128 + Math.cos(a) * r, 128 + Math.sin(a) * r); } q.stroke(); }
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const disco = new THREE.CircleGeometry(1.15, 40), aro = new THREE.TorusGeometry(1.15, 0.07, 10, 48);
+    const md = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false }), ma = new THREE.MeshStandardMaterial({ color: 0xc46bff, emissive: 0xa040ff, emissiveIntensity: 2.2 });
+    for (const p of PORTALES_POZO) {
+      const g = new THREE.Group(), giro = new THREE.Mesh(disco, md); g.add(giro, new THREE.Mesh(aro, ma)); g.position.set(p.x, p.y + 1.35, p.z); g.rotation.y = Math.atan2(-p.x, -4 - p.z); g.visible = false; this.group.add(g); this.portales.push({ g, giro, k: 0, meta: 0 });
+    }
+    this.escudo = new THREE.Mesh(new THREE.SphereGeometry(2.7, 28, 18), new THREE.MeshBasicMaterial({ color: 0xb478ff, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })); this.escudo.visible = false; this.group.add(this.escudo);
+  }
+  private moverPelea(dt: number, t: number, quieto: boolean): void {
+    for (const p of this.portales) { p.k += Math.sign(p.meta - p.k) * Math.min(Math.abs(p.meta - p.k), dt * 1.4); p.g.visible = p.k > 0.01; p.g.scale.setScalar(Math.max(0.01, p.k)); if (!quieto) p.giro.rotation.z -= dt * 1.6; }
+    const meta = this.fase === 3 ? ESCALA_MAX : 1; this.escala += Math.sign(meta - this.escala) * Math.min(Math.abs(meta - this.escala), dt * 0.2);
+    const g = this.guardian; if (!g) return; g.scale.setScalar(this.escala);
+    if (this.escudo) { this.escudo.visible = this.fase === 2 && g.visible; if (this.escudo.visible) { this.escudo.position.set(g.position.x, g.position.y + 1.5, g.position.z); this.escudo.scale.setScalar(quieto ? 1 : 1 + Math.sin(t * 2.4) * 0.03); } }
+  }
+
+  /** Cuchillas del tablero y palancas del piso 3, segun su avance. */
+  private girarPiezas(): void {
+    const a = new THREE.Matrix4();
+    for (const g of this.giran) {
+      const ang = g.tablero ? THREE.MathUtils.lerp(0.95, -0.95, this.tablero.k[g.n]) : THREE.MathUtils.lerp(0.7, -0.7, this.kPalancas[g.n]);
+      g.im.setMatrixAt(g.i, this.aislado.copy(g.base).multiply(a.makeTranslation(g.eje.x, g.eje.y, g.eje.z)).multiply(a.makeRotationX(ang)).multiply(g.m));
+      g.im.instanceMatrix.needsUpdate = true;
+    }
+  }
+  resaltarCuchilla(n: number | null): void { this.tablero.resaltar(n); }
+  saltoCuchillas(t: number): void { this.tablero.salto(t); }
 
   private armarBosque(escena: THREE.Object3D): void {
     const modelos = new Map<string, THREE.Object3D>(escena.children.map((c: THREE.Object3D): [string, THREE.Object3D] => [nombre(c), c]));
@@ -281,6 +333,10 @@ export class LabStage {
   aplicarEstado(e: EstadoLab, deUnaVez = false): void {
     this.energia(e.energia);
     if (deUnaVez) this.k = this.meta;
+    this.tablero.aplicar(e, deUnaVez);
+    this.portales.forEach((p, n) => { p.meta = e.portales.includes(n) ? 1 : 0; });
+    this.metaPalancas = e.palancas.map((q) => (q > 0 ? 1 : 0));
+    if (deUnaVez) { this.kPalancas = [...this.metaPalancas]; this.girarPiezas(); }
     const clave = [...e.cerradas].sort().join();
     if (clave !== this.cerradas || deUnaVez) {
       this.cerradas = clave;
@@ -315,6 +371,7 @@ export class LabStage {
     if (!this.conSnapshot || this.guardian.position.distanceTo(this.meta3) > 6) { this.guardian.position.copy(this.meta3); this.guardian.rotation.y = g.yaw; }
     this.conSnapshot = true;
     this.guardian.userData.visible = g.visible;
+    this.fase = g.fase;
     // un ataque repetido usa el mismo clip: el tiempo vuelve a empezar
     if (g.clip === this.clipActual && this.accion && g.t + 0.6 < this.accion.time && this.accion.loop === THREE.LoopOnce) this.clipActual = '';
     this.ponerClip(g.clip);
@@ -335,6 +392,7 @@ export class LabStage {
     this.disposed = true;
     this.isLoaded = false;
     this.mezcla?.stopAllAction();
+    this.tablero.dispose();
     const visto = new Set<{ dispose(): void }>();
     this.group.traverse((o) => {
       if (o instanceof THREE.InstancedMesh) o.dispose();
@@ -360,6 +418,9 @@ export class LabStage {
     VIENTO.fuerza.value = quieto ? 0 : 1;
     VIENTO.tiempo.value += dt;
     this.moverPuertas(dt);
+    let gira = this.tablero.update(dt, t, quieto);
+    this.kPalancas.forEach((q, i) => { const m = this.metaPalancas[i]; if (q !== m) { this.kPalancas[i] = q + Math.sign(m - q) * Math.min(Math.abs(m - q), dt * 5); gira = true; } });
+    if (gira) this.girarPiezas();
     this.mezcla?.update(quieto ? 0 : dt);
     const sala = salaEn(p.x, p.y + 0.5, p.z), dentro = sala !== 'exterior', piso = pisoDe(p.y + 0.5);
     const vertical = /^(pozo|esc|mont)_|terraza/.test(sala);
@@ -380,6 +441,7 @@ export class LabStage {
       }
       g.visible = g.userData.visible !== false && (ver[pisoDe(g.position.y + 0.5)] || (dentro && alPozo));
     }
+    this.moverPelea(dt, t, quieto);
     for (const b of this.bosque) {
       const d = Math.hypot(b.x - p.x, b.z - p.z), cerca = d < (this.calidad === 'low' ? 30 : this.calidad === 'medium' ? 44 : 62), visible = d < (this.calidad === 'low' ? 110 : 150) && !(dentro && piso === 0 && !todo);
       for (const m of b.cerca) m.visible = visible && cerca;

@@ -116,6 +116,7 @@
 .lab-jefe { position: absolute; top: 74px; left: 50%; transform: translateX(-50%); width: min(420px, 62vw); text-align: center; }
 .lab-jefe span { font: 400 24px 'Anton', sans-serif; } .lab-barra { height: 14px; border: 2px solid var(--crema); border-radius: 3px; padding: 2px; background: rgba(16, 25, 27, .7); }
 .lab-barra i { display: block; height: 100%; background: var(--ambar); transform-origin: left; transition: transform .25s linear; }
+.lab-barra.vida i { background: #d3382f; } .lab-barra.calor { height: 8px; border-width: 1px; margin-top: 5px; } .fase-2 .lab-barra.vida { border-color: #c48bff; } .fase-3 span { color: #ff8a7a; }
 .lab-jefe ol { display: flex; justify-content: center; gap: 8px; margin-top: 7px; } .lab-jefe li { width: 14px; height: 14px; border: 2px solid var(--crema); transform: rotate(45deg); } .lab-jefe li.lista { background: var(--rojo); }
 .lab-cuenta { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); text-align: center; font-weight: 600; font-size: 16px; } .lab-cuenta b { display: block; font: 400 62px/1 'Anton', sans-serif; font-variant-numeric: tabular-nums; } .lab-cuenta.grave b { color: #ff6a5e; }
 .lab-manos { position: absolute; left: 16px; bottom: 92px; display: flex; gap: 10px; align-items: flex-end; text-shadow: none; }
@@ -133,8 +134,12 @@
 .lab-cuchillas u { position: absolute; left: 5px; right: 5px; height: 42px; bottom: 7px; background: #8a2420; border: 3px solid #0d1415; border-radius: 4px; transition: bottom .12s ease-out; } .lab-cuchillas .arriba u { bottom: calc(100% - 49px); background: var(--ambar); }
 .lab-cuchillas b { font: 400 22px 'Anton', sans-serif; }
 .lab-pisos-boton { display: grid; gap: 8px; } .lab-pisos-boton button { display: flex; justify-content: space-between; align-items: center; background: var(--panel); border: 2px solid var(--linea); border-radius: 4px; padding: 11px 16px; } .lab-pisos-boton button:hover:not(:disabled) { border-color: var(--crema); } .lab-pisos-boton button:disabled { opacity: .5; } .lab-pisos-boton b { font: 400 21px 'Anton', sans-serif; }
-.lab-final { position: fixed; inset: 0; z-index: 45; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; padding: 20px; background: #24505c; } .lab-final.malo { background: #2a0f10; }
-.lab-final p { font-size: 20px; font-weight: 600; color: var(--ambar); } .lab-final h2 { font-size: clamp(38px, 7vw, 84px); max-width: 14ch; text-wrap: balance; } .lab-final span { font: 600 20px 'IBM Plex Mono', monospace; margin-bottom: 12px; }
+.lab-final { position: fixed; inset: 0; z-index: 45; display: grid; align-items: end; justify-items: center; padding: 20px 16px 26px; pointer-events: none; }
+.lab-final section { pointer-events: auto; max-width: 560px; padding: 20px 34px 24px; background: linear-gradient(100deg, #f5ebd0, #e8dab4); color: #2b2320; text-align: center; box-shadow: 0 12px 34px rgba(0, 0, 0, .45); transform: rotate(-.8deg); animation: nota-llega .7s cubic-bezier(.2, 1.1, .4, 1) both; }
+.lab-final h2 { font-size: clamp(30px, 5vw, 54px); } .lab-final p { margin: 8px 0 4px; font: 400 21px/1.25 'Patrick Hand', 'Segoe Print', cursive; text-wrap: balance; } .lab-final span { font: 600 16px 'IBM Plex Mono', monospace; color: #6d5a4c; }
+.lab-final div { display: flex; justify-content: center; align-items: center; gap: 18px; margin-top: 14px; } .lab-final .lab-boton.grande { background: #2b2320; color: #f6ebcf; border-color: #2b2320; } .lab-final small { display: block; margin-top: 10px; }
+@media (orientation: landscape) { .lab-final { justify-items: start; padding-left: calc(28px + env(safe-area-inset-left)); } .lab-final section { max-width: min(400px, 40vw); } .lab-final h2 { font-size: clamp(28px, 4vw, 50px); } }
+@media (max-height: 480px) { .lab-final section { padding: 12px 26px 14px; } .lab-final p { font-size: 18px; margin: 4px 0 2px; } .lab-final div { margin-top: 8px; } }
 
 /* ---------- celular y ventanas chicas ---------- */
 @media (max-width: 900px), (max-height: 560px) {

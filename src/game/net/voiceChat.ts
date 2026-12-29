@@ -297,6 +297,7 @@ export class VoiceChatManager {
     }
 
     this.requestingMic = true;
+    this.audio.ponerMicrofono(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -360,6 +361,7 @@ export class VoiceChatManager {
       this.emitIfChanged(true);
       return false;
     } finally {
+      if (!this.micActive) this.audio.ponerMicrofono(false);
       this.requestingMic = false;
     }
   }
@@ -390,6 +392,7 @@ export class VoiceChatManager {
     this.localClon?.stop();
     this.localClon = null;
     this.sendTrack = null;
+    this.audio.ponerMicrofono(false);
     this.soltarGrafoLocal();
     this.nivelVoz = 0;
     this.nivelPendiente = 0;

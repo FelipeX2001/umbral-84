@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { NotaObjetivo } from './NotaObjetivo';
+import { ArmaHud, AvisoAcecho } from './ArmaHud';
 import {
   BatteryCharging,
   Check,
@@ -9,7 +11,6 @@ import {
   FastForward,
   Flame,
   Flashlight,
-  Gamepad2,
   Heart,
   KeyRound,
   LogOut,
@@ -26,7 +27,6 @@ import {
   Users,
   Volume2,
   VolumeX,
-  Wifi,
   WifiOff,
   Wind,
   X,
@@ -112,7 +112,6 @@ const PostureSilhouetteIcon: React.FC<{ postura: Postura; className?: string }> 
 interface GameHudProps {
   hud: GameHudState;
   showTouchControls: boolean;
-  onToggleTouchControls: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onSkipIntro: () => void;
@@ -134,7 +133,6 @@ interface GameHudProps {
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   showTouchControls,
-  onToggleTouchControls,
   onToggleMute,
   onPause,
   onSkipIntro,
@@ -153,7 +151,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCloseControlRoomStation,
 }) => {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
-  const [chatExpanded, setChatExpanded] = useState(!showTouchControls);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [leidos, setLeidos] = useState(chatMessages.length);
+  const [ultimoMensaje, setUltimoMensaje] = useState<ChatMessage | null>(null);
   const [chatDraft, setChatDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
@@ -185,6 +185,50 @@ export const GameHud: React.FC<GameHudProps> = ({
       chatEndRef.current?.scrollIntoView({ behavior: hud.reducedMotion ? 'auto' : 'smooth' });
     }
   }, [chatMessages.length, chatExpanded, canUseChat, hud.reducedMotion]);
+
+  // El chat empieza cerrado: un mensaje nuevo se asoma unos segundos y queda contado en el boton
+  const ultimo: ChatMessage | undefined = chatMessages[chatMessages.length - 1];
+  useEffect(() => { if (chatExpanded) setLeidos(chatMessages.length); }, [chatExpanded, chatMessages.length]);
+  useEffect(() => {
+    if (!ultimo || ultimo.senderId === myPlayerId) return;
+    setUltimoMensaje(ultimo);
+    const id = window.setTimeout(() => setUltimoMensaje(null), 7000);
+    return () => window.clearTimeout(id);
+  }, [ultimo?.id, myPlayerId]);
+  const sinLeer = Math.max(0, chatMessages.length - leidos);
+
+  // Enter abre el chat sin tener que soltar el mouse antes
+  const puedeAbrirChat = canUseChat && !chatExpanded && !showTouchControls && hud.screen === 'playing' && hud.multiplayer?.role !== 'capturado';
+  useEffect(() => {
+    if (!puedeAbrirChat) return;
+    const tecla = (e: KeyboardEvent): void => {
+      if (e.key !== 'Enter' || e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
+      e.preventDefault();
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      setChatExpanded(true);
+      window.setTimeout(() => chatInputRef.current?.focus(), 60);
+    };
+    window.addEventListener('keydown', tecla);
+    return () => window.removeEventListener('keydown', tecla);
+  }, [puedeAbrirChat]);
+
+  // La lista de teclas se muestra al empezar y se guarda sola. H la vuelve a sacar.
+  const enPrologo = Boolean(hud.multiplayer?.isPrologo);
+  const jugando = hud.screen === 'playing';
+  useEffect(() => {
+    if (!jugando) return;
+    setControlsCollapsed(false);
+    const id = window.setTimeout(() => setControlsCollapsed(true), 16000);
+    return () => window.clearTimeout(id);
+  }, [enPrologo, hud.levelId, jugando]);
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent): void => {
+      if (e.code !== 'KeyH' || e.repeat || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      setControlsCollapsed((v) => !v);
+    };
+    window.addEventListener('keydown', tecla);
+    return () => window.removeEventListener('keydown', tecla);
+  }, []);
 
   const [shoutBorder, setShoutBorder] = useState(false);
   const [voiceWarningText, setVoiceWarningText] = useState<string | null>(null);
@@ -591,19 +635,6 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
             <button
               type="button"
-              onClick={onToggleTouchControls}
-              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors ${
-                showTouchControls
-                  ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
-                  : 'bg-[#04160b]/90 border-emerald-500/35 text-emerald-300 hover:bg-emerald-950/70'
-              }`}
-              title="Alternar controles táctiles"
-              aria-label="Alternar controles táctiles"
-            >
-              <Gamepad2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
               onClick={onToggleMute}
               className="w-9 h-9 rounded-lg bg-[#04160b]/90 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-950/70 flex items-center justify-center transition-colors"
               aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
@@ -662,7 +693,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               Geo {hud.debugStats.geometries} · Tex {hud.debugStats.textures} · Prog {hud.debugStats.programs}
             </div>
             <div className="text-emerald-200/80">
-              Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z{' '}
+              {hud.multiplayer && hud.multiplayer.pingMs !== null ? `Ping ${hud.multiplayer.pingMs} ms · ` : ''}Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z{' '}
               {hud.debugStats.z.toFixed(2)}
             </div>
             <div className="text-[10px] text-emerald-400/75">R Estación · P Ocultar</div>
@@ -1104,13 +1135,13 @@ export const GameHud: React.FC<GameHudProps> = ({
         className={`fixed top-0 inset-x-0 px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 ${
           showTouchControls
             ? 'hud-tactil py-1.5 pointer-events-none bg-gradient-to-b from-[#050912]/85 to-transparent'
-            : 'pointer-events-auto py-2.5 bg-[#050912]/88 border-b border-slate-800/80'
+            : 'pointer-events-auto py-2.5 bg-gradient-to-b from-[#050912]/80 to-transparent'
         }`}
       >
         {/* Left: Health, Stamina & Flashlight Battery (health & battery hidden during prologue) */}
         <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
           {/* Health */}
-          {!isPrologo && (
+          {!isPrologo && healthPct < 100 && (
             <div className="flex items-center gap-1.5 sm:gap-2">
               <Heart
                 className={`w-4 h-4 shrink-0 ${healthPct <= 35 ? 'text-red-500' : 'text-slate-300'}`}
@@ -1133,7 +1164,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
 
           {/* Stamina / Posture */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className={`flex items-center gap-1.5 sm:gap-2 ${staminaPct >= 99 && !hud.exhausted ? 'hidden' : ''}`}>
             <Wind
               className={`w-4 h-4 shrink-0 ${
                 hud.exhausted
@@ -1186,7 +1217,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* Current Posture Icon + Oculto badge */}
           <div
             className={`h-8 px-2 rounded-md border flex items-center gap-1.5 shrink-0 transition-colors ${
-              showTouchControls && !hud.oculto ? 'hidden' : ''
+              hud.oculto || (hud.postura !== 'de_pie' && !showTouchControls) ? '' : 'hidden'
             } ${
               hud.oculto
                 ? 'bg-indigo-950/85 border-indigo-400/70 text-indigo-200'
@@ -1206,7 +1237,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {/* Battery */}
-          {!isPrologo && (
+          {!isPrologo && (batteryPct < 60 || hud.flashlightFocused) && (
             <div className="flex items-center gap-1.5 sm:gap-2">
               <BatteryCharging
                 className={`w-4 h-4 shrink-0 ${
@@ -1236,7 +1267,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-300">
             {!isPrologo && (
               <>
-                <span
+                {hud.multiplayer.remainingSec <= 600 && <span
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono-tabular font-semibold ${
                     hud.multiplayer.remainingSec <= 120
                       ? 'bg-red-950/75 border-red-500/60 text-red-200'
@@ -1246,7 +1277,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 >
                   <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   <span>{formatClockMMSS(hud.multiplayer.remainingSec)}</span>
-                </span>
+                </span>}
 
                 {!isPueblo && (
                   <span
@@ -1272,12 +1303,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               </>
             )}
 
-            <span className="hidden sm:inline-flex items-center gap-1 text-slate-300 whitespace-nowrap">
+            {hud.multiplayer.connectedCount < hud.multiplayer.playerCount && <span className="inline-flex items-center gap-1 text-amber-200 whitespace-nowrap">
               <Users className="w-3.5 h-3.5 text-slate-400" />
               <span className="font-mono-tabular">
                 {hud.multiplayer.connectedCount}/{hud.multiplayer.playerCount}
               </span>
-            </span>
+            </span>}
 
             {hud.multiplayer.connectionStatus === 'reconnecting' ||
             hud.multiplayer.connectionStatus === 'unavailable' ? (
@@ -1285,14 +1316,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <WifiOff className="w-3 h-3 shrink-0" />
                 <span>Reconectando...</span>
               </span>
-            ) : (
-              hud.multiplayer.pingMs !== null && (
-                <span className="hidden md:inline-flex items-center gap-1 font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-                  <Wifi className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>{hud.multiplayer.pingMs} ms</span>
-                </span>
-              )
-            )}
+            ) : null}
           </div>
         ) : (
           <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 truncate">
@@ -1360,28 +1384,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               {hud.portalDistance}m
             </span>
           )}
-          {/* En celular solo queda Pausa: el sonido esta en Opciones */}
-          <button
-            type="button"
-            onClick={onToggleTouchControls}
-            className={`${hud.isTouchDevice ? 'hidden' : ''} w-9 h-9 rounded-lg border flex items-center justify-center transition-colors ${
-              showTouchControls
-                ? 'bg-sky-950/90 border-sky-500/60 text-sky-300'
-                : 'bg-slate-900/90 border-slate-700/70 text-slate-300 hover:bg-slate-800'
-            }`}
-            title="Alternar controles táctiles"
-            aria-label="Alternar controles táctiles"
-          >
-            <Gamepad2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            className={`${showTouchControls ? 'hidden' : ''} w-9 h-9 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors`}
-            aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
-          >
-            {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
+          {/* Solo queda Pausa: sonido, vista y controles estan en Opciones */}
           <button
             type="button"
             onClick={onPause}
@@ -1393,6 +1396,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </header>
 
+      {hud.arma && !showTouchControls && !matchVictory && <ArmaHud arma={hud.arma} />}
+      {hud.acecho && !matchVictory && <AvisoAcecho key={hud.acecho.texto} acecho={hud.acecho} tactil={showTouchControls} />}
+
       {/* Rescuer Objective & Carried Item Strip (Multiplayer only, no minimap, no secrets) */}
       {hud.multiplayer && !matchVictory && (
         <div
@@ -1400,12 +1406,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             showTouchControls ? 'top-[54px] max-w-[min(300px,calc(100vw-222px))]' : 'top-14 max-w-[min(420px,88vw)]'
           }`}
         >
-          <div className="px-3 py-1.5 rounded-md bg-[#050a14]/86 border border-slate-700/70 text-xs text-slate-200 leading-snug">
-            <span className="text-[10px] uppercase tracking-wider text-sky-400 font-semibold mr-2">
-              Objetivo
-            </span>
-            <span>{hud.objectiveText}</span>
-          </div>
+          <NotaObjetivo texto={hud.objectiveText} />
 
           {hud.multiplayer.capturadoSignalLost && (
             <div
@@ -1441,31 +1442,6 @@ export const GameHud: React.FC<GameHudProps> = ({
           {isPueblo && hud.townHud && (
             <div className="flex flex-col items-start gap-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#050a14]/88 border border-slate-700/75 text-[11px] font-semibold text-slate-200">
-                  <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="uppercase tracking-wider text-[10px] text-slate-400">
-                    Fusibles
-                  </span>
-                  <div className="flex items-center gap-1" aria-label={`${hud.townHud.puestos} de ${hud.townHud.total} fusibles puestos`}>
-                    {Array.from({ length: Math.max(1, hud.townHud.total) }).map((_, idx) => {
-                      const placed = idx < hud.townHud!.puestos;
-                      return (
-                        <span
-                          key={idx}
-                          className={`w-4 h-2.5 rounded-sm border ${
-                            placed
-                              ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_6px_rgba(52,211,153,0.65)]'
-                              : 'bg-slate-900 border-slate-600'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <span className="font-mono-tabular text-slate-100">
-                    {hud.townHud.puestos}/{hud.townHud.total}
-                  </span>
-                </div>
-
                 {hud.townHud.llevo > 0 && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/90 border border-amber-400/75 text-amber-100 text-[11px] font-semibold">
                     <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -1508,7 +1484,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           {!isPrologo &&
             (isPueblo
-              ? hud.multiplayer.hasWalkie && !(showTouchControls && canUseChat)
+              ? hud.multiplayer.hasWalkie && !canUseChat
               : hud.multiplayer.carriedPieceLabel ||
                 hud.multiplayer.hasWalkie ||
                 hud.multiplayer.hasKey) && (
@@ -1542,12 +1518,20 @@ export const GameHud: React.FC<GameHudProps> = ({
           data-ui-control="true"
           className={`pointer-events-auto fixed ${
             !showTouchControls
-              ? 'left-3 sm:left-5 z-20 bottom-24 w-[min(330px,88vw)]'
+              ? 'left-3 sm:left-5 z-20 bottom-36 w-[min(330px,88vw)]'
               : chatExpanded
                 ? 'left-3 z-[26] top-[108px] w-[min(300px,84vw)]'
                 : 'z-[22] top-[61px] right-[calc(57px+env(safe-area-inset-right))]'
           }`}
         >
+          {!chatExpanded && ultimoMensaje && (
+            <p
+              role="status"
+              className={`hud-mensaje ${showTouchControls ? 'tactil' : ''}`}
+            >
+              <b>{ultimoMensaje.senderRole === 'capturado' ? 'Capturado' : ultimoMensaje.senderName}</b> {ultimoMensaje.text}
+            </p>
+          )}
           {!chatExpanded ? (
             <button
               type="button"
@@ -1579,14 +1563,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                         ? 'Chat (Teléfono)'
                         : 'Chat (Cabina)'
                       : 'Chat (Teléfono)'}
+                <kbd className="ml-2 px-1.5 rounded bg-emerald-900/80">Enter</kbd>
               </span>
-              {chatMessages.length > 0 && (
+              {sinLeer > 0 && (
                 <span
                   className={`font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100 ${
                     showTouchControls ? 'absolute -top-1.5 -right-1.5' : ''
                   }`}
                 >
-                  {chatMessages.length}
+                  {sinLeer}
                 </span>
               )}
             </button>
@@ -1716,7 +1701,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             Geo {hud.debugStats.geometries} · Tex {hud.debugStats.textures} · Prog {hud.debugStats.programs}
           </div>
           <div className="text-slate-300">
-            Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z {hud.debugStats.z.toFixed(2)}
+            {hud.multiplayer && hud.multiplayer.pingMs !== null ? `Ping ${hud.multiplayer.pingMs} ms · ` : ''}Pos X {hud.debugStats.x.toFixed(2)} · Y {hud.debugStats.y.toFixed(2)} · Z {hud.debugStats.z.toFixed(2)}
           </div>
           <div className="text-[10px] text-slate-400">
             {hud.multiplayer
@@ -1844,12 +1829,12 @@ export const GameHud: React.FC<GameHudProps> = ({
             {controlsCollapsed ? (
               <>
                 <ChevronUp className="w-3.5 h-3.5" />
-                <span>Mostrar controles</span>
+                <span>H · Teclas</span>
               </>
             ) : (
               <>
                 <ChevronDown className="w-3.5 h-3.5" />
-                <span>Ocultar controles</span>
+                <span>H · Guardar teclas</span>
               </>
             )}
           </button>
@@ -1875,11 +1860,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
               {!isPrologo && (
                 <>
-                  <span aria-hidden="true" className="text-slate-600">·</span>
-                  <span className="whitespace-nowrap">
-                    <strong className="text-slate-100">V</strong>{' '}
-                    {hud.cameraView === 'first_person' ? '1P' : '3P'}
-                  </span>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="whitespace-nowrap">
                     <strong className="text-slate-100">Clic / F</strong> Haz intenso
@@ -1917,10 +1897,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                           <span aria-hidden="true" className="text-slate-600">·</span>
                           <span className="whitespace-nowrap text-amber-200">
                             <strong>M</strong> Maullar
-                          </span>
-                          <span aria-hidden="true" className="text-slate-600">·</span>
-                          <span className="whitespace-nowrap text-slate-400">
-                            <strong className="text-slate-200">P</strong> Datos
                           </span>
                         </>
                       ) : (

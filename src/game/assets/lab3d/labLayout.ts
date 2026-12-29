@@ -1,6 +1,7 @@
 // Umbral 84: mapa del laboratorio Meridiano, con colisiones. Sin three.js: lo usan el servidor y el navegador. Probado aparte con Node.
 // 1 unidad = 1 m, Y arriba, el norte es -Z. Los rescatadores llegan por el sur; el capturado esta en la sala de control del piso 3.
 import { WorldCollision, type InfoColision, type Lugar } from '../forest3d/worldCollision';
+import type { ArmaSuelta } from '../../../shared/armas';
 import { ALTURAS, ARBOLES_DATOS, CAJAS, INFO, OBJ, PISOS, PLANTAS_DATOS, PROPS_LAB, PUERTAS_DATOS, SALAS_DATOS, SALAS_ID } from './labMapa';
 
 export type PiezaLab = (typeof PROPS_LAB)[number];
@@ -43,6 +44,8 @@ export const REAPARECE_LAB = { x: 0, y: 0, z: 17.5, yaw: Math.PI } as const;
 /** el capturado empieza aqui */
 export const CONTROL = { x: 0, y: 8.8, z: 8.1, yaw: Math.PI } as const;
 export const SUBESTACION = frente('tablero_10', 0.9);
+/** El tablero que se usa. palancas: donde esta cada una a lo ancho (las cinco cuchillas y la palanca de la entrada). */
+export const TABLERO_LAB = { ...(({ x, y, z, yaw }) => ({ x, y, z, yaw }))(buscar('tablero_10')), palancas: [-0.76, -0.38, 0, 0.38, 0.76, 1.3] };
 export const LECTORES: (Punto3 & { id: string })[] = [{ id: 'lector_o', x: -13, y: 0, z: 6.65 }, { id: 'lector_e', x: 13, y: 0, z: 6.65 }];
 export const LUGARES_CARNE: (Punto3 & { id: string })[] = [
   { id: 'archivo_1', ...frente('archivador_7', 0.8) }, { id: 'archivo_2', ...frente('archivador_10', 0.8) }, { id: 'archivo_escritorio', x: -28.4, y: 0, z: 17.9 },
@@ -59,7 +62,33 @@ export const CAMPANA = frente('campana_1', 1);
 export const BOCINAS: Punto3[] = [1, 2, 3, 4].map((n) => frente(`bocina_${n}`, 1));
 export const PALANCAS: Punto3[] = [1, 2, 3].map((n) => frente(`palanca_${n}`, 0.75));
 export const TELEFONOS: (Punto3 & { id: string })[] = [1, 2, 3].map((n) => { const o = buscar(`telefono_${n}`); return { id: o.id, x: o.x + 0.9, y: NIVELES[n - 1], z: o.z }; });
-export const CAMARAS_LAB = OBJETOS_LAB.filter((o) => o.prop === 'camara').map((o) => ({ id: o.id, x: o.x, y: o.y, z: o.z, yaw: o.yaw, sala: o.sala }));
+const titulo = (s: string): string => SALAS.find((q) => q.id === s)?.titulo ?? '';
+/** piso y titulo son los que ve el capturado. Las dos del patio son postes afuera del edificio. */
+export const CAMARAS_LAB: { id: string; x: number; y: number; z: number; yaw: number; sala: SalaLab; piso: number; titulo: string }[] = [
+  ...OBJETOS_LAB.filter((o) => o.prop === 'camara').map((o) => ({ id: o.id, x: o.x, y: o.y, z: o.z, yaw: o.yaw, sala: o.sala, piso: SALAS.find((s) => s.id === o.sala)?.piso ?? 1, titulo: titulo(o.sala) })),
+  { id: 'camara_patio_oeste', x: -53, y: 4.6, z: 9.5, yaw: Math.atan2(-64 + 53, -2 - 9.5), sala: 'exterior', piso: 1, titulo: 'Subestación' },
+  { id: 'camara_patio_este', x: 52, y: 4.6, z: 40, yaw: Math.atan2(46 - 52, 16 - 40), sala: 'exterior', piso: 1, titulo: 'Patio este' },
+];
+/** Un parlante de sirena por cada cuarto con camara, y tres afuera. */
+export const PARLANTES: (Punto3 & { id: string; piso: number; titulo: string; radio: number })[] = [
+  ...CAMARAS_LAB.filter((c) => c.sala !== 'exterior').map((c) => { const s = SALAS.find((q) => q.id === c.sala)!, d = c.sala === 'p1_muelle' || c.sala === 's_calderas' ? 5.5 : c.sala === 's_bombas' ? 4.5 : 4; return { id: `parlante_${c.sala}`, x: c.x + Math.sin(c.yaw) * d, y: NIVELES[s.piso], z: c.z + Math.cos(c.yaw) * d, piso: s.piso, titulo: s.titulo, radio: 32 }; }),
+  { id: 'parlante_norte', x: -56, y: 0, z: 42, piso: 1, titulo: 'Patio oeste', radio: 70 },
+  { id: 'parlante_sur', x: -48, y: 0, z: -34, piso: 1, titulo: 'Detrás de la torre', radio: 60 },
+  { id: 'parlante_este', x: 46, y: 0, z: 30, piso: 1, titulo: 'Patio este', radio: 70 },
+];
+/** Fase 2 del Guardian */
+export const PORTALES_POZO: Punto3[] = [{ x: -7.4, y: -6, z: -8.6 }, { x: 7.4, y: -6, z: -8.6 }, { x: 7.2, y: -6, z: 1.6 }];
+/** Donde se reaparece durante la pelea, sin salir del Pozo */
+export const REAPARECE_POZO = [[-7.2, 2], [-5.6, 2.4], [-7.4, 0.2], [-4, 2.4], [-7.4, -1.6]].map(([x, z]) => ({ x, y: -6, z, yaw: Math.atan2(-x, -6 - z) }));
+export const ARMAS_LAB: ArmaSuelta[] = [
+  { id: 'agua_1', tipo: 'agua', x: 2.6, y: 0, z: 108 },
+  { id: 'agua_2', tipo: 'agua', x: -7, y: 0, z: 15 }, { id: 'agua_3', tipo: 'agua', x: 5, y: 0, z: -23 },
+];
+export const ARMAS_POZO: ArmaSuelta[] = [
+  { id: 'agua_pozo', tipo: 'agua', x: -7.6, y: -6, z: -3.4 }, { id: 'agua_pozo_3', tipo: 'agua', x: 7.6, y: -6, z: -3.4 }, { id: 'agua_pozo_2', tipo: 'agua', x: 0, y: -6, z: 3 },
+];
+/** Aqui se llena la pistola de agua. */
+export const LAVAMANOS: Punto3[] = OBJETOS_LAB.filter((o) => o.prop === 'lavamanos').map(({ x, y, z, yaw }) => ({ x: x + Math.sin(yaw) * 0.6, y, z: z + Math.cos(yaw) * 0.6 }));
 export const RAICES = OBJETOS_LAB.filter((o) => o.prop === 'raices_piso').map((o) => ({ x: o.x, y: o.y, z: o.z }));
 /** el montacargas se llama desde esta puerta en cada piso y deja al jugador en la misma puerta del piso elegido */
 export const MONTACARGAS: Punto3[] = NIVELES.map((y) => ({ x: 12.9, y, z: -14 }));

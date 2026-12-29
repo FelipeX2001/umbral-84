@@ -1,3 +1,5 @@
+import type { ArmaId } from '../shared/armas';
+import type { ZonaCabina } from './levels/labCabina';
 import type { EstadoLab } from './assets/lab3d/labMision';
 import { CatModelId } from './characters';
 import { DifficultyId, PublicCajaMapa, PublicTornMapState, Zona } from '../shared/protocol';
@@ -189,15 +191,23 @@ export interface LabHudState {
   estado: EstadoLab;
   rol: 'capturado' | 'rescatador';
   camara: string | null;
-  panel: 'subestacion' | 'montacargas' | null;
+  panel: 'montacargas' | null;
+  /** cuarto del capturado: a que esta pegado, y su contenido para lectores de pantalla */
+  cabina: { zona: ZonaCabina | null; texto: string } | null;
   /** donde esta el jugador: 0 sotano, 1 a 3 */
   piso: number;
   aviso: string | null;
   cruzo: boolean;
+  /** la escena final ya mostro a todos en la casa */
+  enCasa: boolean;
   fin: { atrapado: string | null; elapsedSec: number } | null;
 }
 
 export interface GameHudState {
+  /** El arma de juguete que lleva, en el pueblo y el laboratorio */
+  arma: { tipo: ArmaId; carga: number; usando: boolean } | null;
+  /** Un monstruo ronda a alguien ocupado. mio: es a este jugador */
+  acecho: { texto: string; mio: boolean } | null;
   screen: GameScreen;
   levelId: LevelId;
   levelTitle: string;

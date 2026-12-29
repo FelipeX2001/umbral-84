@@ -2,7 +2,7 @@
 // El servidor vuelve a revisar todo: esto solo decide el texto de la tecla de interactuar y que accion mandar.
 import type { AccionLab, EstadoLab } from './labMision';
 import {
-  BOCINAS, CAMPANA, LECTORES, LUGARES_CARNE, LUGARES_FRASCO, MONTACARGAS, PALANCAS, SUBESTACION, TURBINAS, pisoDe, type Punto3,
+  BOCINAS, CAMPANA, LECTORES, LUGARES_CARNE, LUGARES_FRASCO, MONTACARGAS, PALANCAS, SUBESTACION, TABLERO_LAB, TURBINAS, pisoDe, type Punto3,
 } from './labLayout';
 
 /**
@@ -19,14 +19,27 @@ export interface ObjetivoLab {
   modo: 'pulsar' | 'mantener' | 'bocina' | 'panel' | 'aviso';
   accion?: AccionLab;
   nota?: number;
-  panel?: 'subestacion' | 'montacargas';
+  panel?: 'montacargas';
+  /** cuchilla elegida (0 a 4) o 5, la palanca de la entrada */
+  cuchilla?: number;
   /** donde poner la marca, en metros */
   punto: Punto3;
+}
+/** Lo que se ve sobre cada cuchilla, para nombrarla en la tecla de interactuar. */
+const SIGNOS_TXT = ['del pez', 'de la luna', 'de la campana', 'de la llave', 'de la estrella', 'del hueso', 'del ojo', 'de la taza'];
+/** Por donde mira el jugador: de donde sale la camara y hacia donde. */
+export interface MiraLab { x: number; y: number; z: number; dx: number; dz: number }
+/** La palanca del tablero que se esta mirando. Si no mira el tablero, la que tiene al frente. */
+function cuchillaMirada(j: Punto3, m?: MiraLab): number {
+  const s = Math.sin(TABLERO_LAB.yaw), c = Math.cos(TABLERO_LAB.yaw), lado = (x: number, z: number): number => (x - TABLERO_LAB.x) * c - (z - TABLERO_LAB.z) * s;
+  let u = lado(j.x, j.z);
+  if (m) { const v = m.dx * s + m.dz * c; if (v < -0.2) { const t = (0.3 - ((m.x - TABLERO_LAB.x) * s + (m.z - TABLERO_LAB.z) * c)) / v; if (t > 0) u = lado(m.x + m.dx * t, m.z + m.dz * t); } }
+  return TABLERO_LAB.palancas.reduce((a, q, i) => (Math.abs(q - u) < Math.abs(TABLERO_LAB.palancas[a] - u) ? i : a), 0);
 }
 export const LARGA_MS = 550;
 const ALCANCE = 1.95; // un poco menos que el del servidor, para que nunca ofrezca algo que va a rechazar
 
-export function objetivoLab(e: EstadoLab, j: Punto3, yo: string): ObjetivoLab | null {
+export function objetivoLab(e: EstadoLab, j: Punto3, yo: string, mira?: MiraLab): ObjetivoLab | null {
   if (e.cruzaron.includes(yo) || e.etapa === 'fin') return null;
   let mejor: ObjetivoLab | null = null, menor = ALCANCE;
   const prueba = (p: Punto3, o: () => Omit<ObjetivoLab, 'punto'> | null): void => {
@@ -35,7 +48,11 @@ export function objetivoLab(e: EstadoLab, j: Punto3, yo: string): ObjetivoLab | 
     const q = o();
     if (q) { menor = d; mejor = { ...q, punto: { x: p.x, y: p.y, z: p.z } }; }
   };
-  if (e.etapa === 'subestacion') prueba(SUBESTACION, () => ({ id: 'subestacion', texto: 'Abrir el tablero', modo: 'panel', panel: 'subestacion' }));
+  if (e.etapa === 'subestacion') prueba(SUBESTACION, () => {
+    const n = cuchillaMirada(j, mira);
+    if (n === 5) return e.carga > 0 ? { id: 'cuchilla_5', texto: 'Bajar la palanca de la entrada', modo: 'pulsar', cuchilla: 5, accion: { accion: 'probar_carga' } } : { id: 'cuchilla_5', texto: 'La palanca de la entrada no tiene carga', modo: 'aviso', cuchilla: 5 };
+    return { id: `cuchilla_${n}`, texto: `${e.cuchillas[n] ? 'Bajar' : 'Subir'} la cuchilla ${SIGNOS_TXT[e.signos[n]]}`, modo: 'pulsar', cuchilla: n, accion: { accion: 'cuchilla', n } };
+  });
   if (e.etapa === 'carne') {
     for (const c of e.carnes) {
       const [id, lugar] = c.split('@'), l = LUGARES_CARNE.find((q) => q.id === lugar);

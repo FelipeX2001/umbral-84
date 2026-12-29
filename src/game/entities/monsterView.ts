@@ -30,6 +30,8 @@ interface Actor {
   opacidad: number;
   paso: number;
   susurro: number;
+  /** vencido: se encoge y se deshace */
+  fin: { t: number } | null;
 }
 
 export class MonsterView {
@@ -96,6 +98,11 @@ export class MonsterView {
       const dy = Math.atan2(Math.sin(q.s.yaw - p.s.yaw), Math.cos(q.s.yaw - p.s.yaw));
       a.yaw = p.s.yaw + dy * k;
       a.raiz.rotation.y = a.yaw;
+      if (a.fin) {
+        a.fin.t += dt;
+        const f = Math.min(1, a.fin.t / 1.05);
+        a.raiz.scale.setScalar(Math.max(0.02, 1 - f * f));
+      } else if (a.raiz.scale.x !== 1) a.raiz.scale.setScalar(1);
       const d = Math.hypot(a.raiz.position.x - camara.x, a.raiz.position.z - camara.z);
       a.raiz.visible = d < VER_HASTA;
       this.clip(a, s);
@@ -118,9 +125,17 @@ export class MonsterView {
       case 'maullido': audio.playCatMeow(e.catId, 'relief', pos); break;
       case 'revelado': audio.playEnemyAlert('boss_portal', pos); break;
       case 'aturdido': audio.playMonsterStun(pos); break;
+      case 'acecha': audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
+      case 'huye': audio.playMonsterStun(pos); break;
+      case 'vencido': audio.playMonsterStun(pos); audio.playItemPickup(); break;
       case 'golpea_puerta': audio.playDoorSound(true, false, pos); break;
       default: break;
     }
+  }
+
+  public vencer(id: string): void {
+    const a = this.actores.get(id);
+    if (a) a.fin = { t: 0 };
   }
 
   public clear(): void { for (const id of [...this.actores.keys()]) this.quitar(id); }
@@ -247,7 +262,7 @@ export class MonsterView {
       if (MONSTER_INFO[s.m].clips[c.name]?.ciclo === false) { ac.setLoop(THREE.LoopOnce, 1); ac.clampWhenFinished = true; }
       acciones.set(c.name, ac);
     }
-    const a: Actor = { id: s.id, m: s.m, raiz, mixer, acciones, actual: '', n: -1, muestras: [], yaw: s.yaw, velo, opacidad: OPACIDAD[s.a], paso: 0, susurro: 2 };
+    const a: Actor = { id: s.id, m: s.m, raiz, mixer, acciones, actual: '', n: -1, muestras: [], yaw: s.yaw, velo, opacidad: OPACIDAD[s.a], paso: 0, susurro: 2, fin: null };
     this.actores.set(s.id, a);
     return a;
   }

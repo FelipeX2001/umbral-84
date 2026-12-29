@@ -24,18 +24,18 @@ export const HudLab: React.FC<{ estado: EstadoLab; rol: 'rescatador' | 'capturad
       </div>
 
       {e.etapa === 'pelea' && g.rondas > 0 && (
-        <div className="lab-jefe">
-          <span>Guardián</span>
-          <div className="lab-barra" role="meter" aria-label="Calor de los núcleos" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(g.calor * 100)}>
-            <i style={{ transform: `scaleX(${g.calor})` }} />
+        <div className={`lab-jefe fase-${g.fase}`}>
+          <span>{g.fase === 2 ? 'Guardián protegido' : g.fase === 3 ? 'Guardián desatado' : 'Guardián'}</span>
+          <div className="lab-barra vida" role="meter" aria-label="Vida del Guardián" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(g.vida * 100)}>
+            <i style={{ transform: `scaleX(${g.vida})` }} />
           </div>
-          <ol aria-label={`Van ${g.ronda} de ${g.rondas} caídas`}>
-            {Array.from({ length: g.rondas }, (_, i) => <li key={i} className={i < g.ronda ? 'lista' : ''} />)}
-          </ol>
+          {g.fase !== 2 && (
+            <div className="lab-barra calor" role="meter" aria-label="Calor de los núcleos" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(g.calor * 100)}>
+              <i style={{ transform: `scaleX(${g.calor})` }} />
+            </div>
+          )}
         </div>
       )}
-      {e.etapa === 'palancas' && e.portal > 0 && <Cuenta titulo="El portal se cierra" seg={e.portal} grave={e.portal <= 15} />}
-      {e.etapa === 'ultimo' && <Cuenta titulo="Corre al portal" seg={e.ultimo} grave />}
 
       {(e.carne || e.frascosMios) && (
         <div className="lab-manos">
@@ -60,9 +60,6 @@ export const HudLab: React.FC<{ estado: EstadoLab; rol: 'rescatador' | 'capturad
   );
 };
 
-const Cuenta: React.FC<{ titulo: string; seg: number; grave?: boolean }> = ({ titulo, seg, grave }) => (
-  <div className={`lab-cuenta ${grave ? 'grave' : ''}`} role="timer"><span>{titulo}</span><b>{seg}</b></div>
-);
 
 interface PanelProps { estado: EstadoLab; onAccion: (a: AccionLab) => void; onCerrar: () => void }
 
@@ -87,21 +84,6 @@ const Marco: React.FC<{ titulo: string; onCerrar: () => void; children: React.Re
   );
 };
 
-/** Las cinco cuchillas. El rescatador no ve los amperios: se los tienen que dictar. */
-export const PanelSubestacionLab: React.FC<PanelProps> = ({ estado, onAccion, onCerrar }) => (
-  <Marco titulo="Subestación" onCerrar={onCerrar}>
-    <p className="lab-ayuda">Pregunta por el radio cuáles se suben. Si te equivocas, saltan todas y el ruido se oye lejos.</p>
-    <div className="lab-cuchillas">
-      {estado.cuchillas.map((arriba, n) => (
-        <button key={n} type="button" aria-pressed={arriba} aria-label={`Cuchilla ${n + 1}, ${arriba ? 'arriba' : 'abajo'}`} className={arriba ? 'arriba' : ''} onClick={() => onAccion({ accion: 'cuchilla', n })}>
-          <i><u /></i><b>{n + 1}</b>
-        </button>
-      ))}
-    </div>
-    <button type="button" className="lab-boton grande" disabled={!estado.cuchillas.some(Boolean)} onClick={() => onAccion({ accion: 'probar_carga' })}>Dar la carga</button>
-  </Marco>
-);
-
 export const PanelMontacargasLab: React.FC<PanelProps & { piso: number }> = ({ estado, onAccion, onCerrar, piso }) => {
   const abierto3 = estado.etapa === 'reunion' || estado.etapa === 'palancas' || estado.etapa === 'ultimo';
   return (
@@ -120,12 +102,18 @@ export const PanelMontacargasLab: React.FC<PanelProps & { piso: number }> = ({ e
   );
 };
 
-/** Pantalla final. Los nombres los pone quien la usa. */
-export const FinalLab: React.FC<{ atrapado: string | null; tiempo: string; onVolver?: () => void }> = ({ atrapado, tiempo, onVolver }) => (
-  <div className={`lab lab-final ${atrapado ? 'malo' : ''}`} data-ui-control="true">
-    <p>{atrapado ? 'El portal se cerró' : 'Todos cruzaron'}</p>
-    <h2>{atrapado ? `${atrapado} se quedó adentro` : 'Salieron de Valdeluna'}</h2>
-    <span>{tiempo}</span>
-    {onVolver && <button type="button" className="lab-boton grande" onClick={onVolver}>Volver a la sala</button>}
+/** Despedida, como una nota de papel sobre el patio de la casa. */
+export const FinalLab: React.FC<{ tiempo: string; nombres: string[]; onVolver?: () => void; onSalir: () => void }> = ({ tiempo, nombres, onVolver, onSalir }) => (
+  <div className="lab lab-final" data-ui-control="true">
+    <section>
+      <h2>Volvieron a casa</h2>
+      <p>{nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]} salieron juntos de Valdeluna.` : 'Salieron de Valdeluna.'}</p>
+      <span>{tiempo}</span>
+      <div>
+        {onVolver && <button type="button" className="lab-boton grande" onClick={onVolver}>Volver a la sala</button>}
+        <button type="button" className="lab-cerrar" onClick={onSalir}>Salir al menú</button>
+      </div>
+      {!onVolver && <small>Esperando a que el anfitrión vuelva a la sala</small>}
+    </section>
   </div>
 );

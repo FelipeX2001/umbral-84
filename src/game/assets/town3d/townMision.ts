@@ -106,6 +106,14 @@ export class Pueblo {
     if (f && this.quieto > 100 + this.pistas * 60 && this.pistas < 3) { this.pistas++; this.eventos.push({ tipo: 'pista', texto: `Un zumbido eléctrico: ${f.lugar.charAt(0).toLowerCase()}${f.lugar.slice(1)}.` }); }
     return this.salida();
   }
+  /** Hasta donde llegaron, para la hoja del final. parte: 0 a 1 del pueblo. */
+  resumen(): { parte: number; falto: string } {
+    const n = this.fusibles.length, v = this.puestos(), f = n - v;
+    if (this.porton >= 1) return { parte: 0.95, falto: 'El portón ya estaba abierto. Solo les faltaba salir del pueblo.' };
+    if (this.luz) return { parte: 0.7 + this.porton * 0.2, falto: `El portón del pueblo iba abierto al ${Math.floor(this.porton * 100)} %.` };
+    if (f === 0) return { parte: 0.65, falto: 'Ya tenían los fusibles puestos. Les faltó bajar la palanca de la planta.' };
+    return { parte: (v / n) * 0.6, falto: f === 1 ? 'Les faltó un fusible para darle luz al pueblo.' : `Les faltaron ${f} fusibles para darle luz al pueblo.` };
+  }
   haTerminado(): boolean { return this.terminado; }
   conLuz(): boolean { return this.luz; }
 

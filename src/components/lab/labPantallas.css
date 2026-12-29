@@ -15,13 +15,14 @@
   .lab-extras .lab-boton { padding: 6px 9px; font-size: 13px; }
 }
 /* Con controles tactiles: debajo de la fila de botones de arriba */
-.lab-en-juego.tactil .lab-jefe { top: 62px; }
+.lab-en-juego.tactil .lab-jefe { top: 58px; left: 58%; width: min(250px, 34vw); }
+.lab-en-juego.tactil .lab-jefe span { font-size: 19px; }
 .lab-en-juego.tactil .lab-cuenta { top: 60px; }
 .lab-en-juego.tactil .lab-cuenta b { font-size: 44px; }
 .lab-en-juego.tactil .lab-manos { left: 12px; right: auto; bottom: auto; top: 150px; }
 .lab-en-juego.tactil .lab-hud-izq { top: 100px; }
 @media (orientation: portrait) {
-  .lab-en-juego.tactil .lab-jefe, .lab-en-juego.tactil .lab-cuenta { top: 150px; }
+  .lab-en-juego.tactil .lab-jefe { top: 168px; left: 50%; width: 74vw; }
   .lab-en-juego.tactil .lab-hud-izq { top: 128px; }
   .lab-en-juego.tactil .lab-manos { top: 190px; }
 }

@@ -1,12 +1,14 @@
+import type { CierrePartida } from './cierre';
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
 import type { AccionPrologo, EstadoPrologo, EventoPrologo } from '../game/assets/prologue3d/prologo';
 import type { AccionPueblo, EstadoPueblo, EventoPueblo } from '../game/assets/town3d/townMision';
 import type { AccionLab, EstadoLab, EventoLab } from '../game/assets/lab3d/labMision';
 import type { GuardianSnapshot } from '../game/assets/lab3d/guardian';
+import type { AccionArma, ArmaId, ArmasEstado } from './armas';
 
 export type EventoPuebloCliente = Exclude<EventoPueblo, { tipo: 'ruido' }>;
-export type EventoLabCliente = Exclude<EventoLab, { tipo: 'ruido' | 'dano' | 'trasladar' | 'g_golpe' | 'fin' }>;
+export type EventoLabCliente = Exclude<EventoLab, { tipo: 'ruido' | 'dano' | 'trasladar' | 'g_golpe' | 'fin' | 'invocar' | 'desterrar' }>;
 export type {
   AccionLab,
   EstadoLab,
@@ -287,10 +289,15 @@ export interface PlayerStateSample {
   holdingMap?: boolean;
   beamOrigin?: [number, number, number];
   beamDir?: [number, number, number];
+  /** quiere usar el arma que lleva */
+  usaArma?: boolean;
 }
 
 export interface RemotePlayerSnapshot extends PlayerStateSample {
   id: string;
+  /** lo pone el servidor */
+  arma?: ArmaId | null;
+  armaViva?: boolean;
   name: string;
   catId: CatModelId;
   connected: boolean;
@@ -382,6 +389,7 @@ export type ClientMessage =
   | { type: 'map_loaded' }
   | { type: 'vote_skip_intro' }
   | { type: 'player_state'; seq: number; state: PlayerStateSample }
+  | { type: 'arma_accion'; accion: AccionArma }
   | { type: 'toggle_door'; objectId: string; nodeName: string }
   | { type: 'enter_hiding'; spotId: string }
   | { type: 'exit_hiding' }
@@ -506,6 +514,7 @@ export type ServerMessage =
       evento: EventoLabCliente;
       serverTime: number;
     }
+  | { type: 'armas_estado'; estado: ArmasEstado }
   | {
       type: 'laboratorio_aviso';
       texto: string;
@@ -655,6 +664,8 @@ export type ServerMessage =
     }
   | {
       type: 'time_up';
+      /** hasta donde llegaron */
+      cierre: CierrePartida;
       room: RoomSnapshot;
       serverTime: number;
     }
@@ -900,6 +911,8 @@ function parseLabAccion(raw: unknown): AccionLab | null {
       return entero(a.piso, 3) ? { accion: 'montacargas', piso: a.piso } : null;
     case 'apagar_piso':
       return entero(a.piso, 3) ? { accion: 'apagar_piso', piso: a.piso } : null;
+    case 'sirena':
+      return isSafeIdentifier(a.id, 40) && typeof a.tono === 'number' && a.tono >= 0 && a.tono <= 1 ? { accion: 'sirena', id: a.id, tono: a.tono } : null;
     case 'probar_carga':
     case 'usar_carne':
     case 'soltar_turbina':
@@ -1111,6 +1124,13 @@ export function parseClientMessage(
     case 'map_loaded':
       return { ok: true, msg: { type: 'map_loaded' } };
 
+    case 'arma_accion': {
+      const a = obj.accion as Record<string, unknown> | null;
+      if (a?.accion === 'recargar') return { ok: true, msg: { type: 'arma_accion', accion: { accion: 'recargar' } } };
+      if (a?.accion === 'tomar' && isSafeIdentifier(a.id, 40)) return { ok: true, msg: { type: 'arma_accion', accion: { accion: 'tomar', id: a.id } } };
+      return { ok: false, code: 'INVALID_MESSAGE', message: 'Acción inválida.' };
+    }
+
     case 'vote_skip_intro':
       return { ok: true, msg: { type: 'vote_skip_intro' } };
 
@@ -1159,6 +1179,7 @@ export function parseClientMessage(
             aplastado: s.aplastado,
             oculto: typeof s.oculto === 'boolean' ? s.oculto : false,
             holdingMap: typeof s.holdingMap === 'boolean' ? s.holdingMap : false,
+            usaArma: s.usaArma === true,
             ...(beamOrigin ? { beamOrigin } : {}),
             ...(beamDir ? { beamDir } : {}),
           },

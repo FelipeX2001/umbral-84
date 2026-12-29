@@ -147,11 +147,61 @@ export class RetroSynthAudio {
     this.voiceVolume = THREE.MathUtils.clamp(initialVoiceVolume, 0, 1);
   }
 
+  /**
+   * En celular el sonido solo puede arrancar al LEVANTAR el dedo (touchend, pointerup o click), nunca al ponerlo.
+   * Esto escucha toda la pagina y lo vuelve a prender si el telefono lo apago.
+   */
+  private readonly alTocar = (): void => {
+    if (this.ctx?.state === 'running') return;
+    this.sesion('playback');
+    this.unlock();
+    if (!this.ctx) return;
+    // Un sonido vacio dentro del toque termina de abrir el audio en iPhone
+    const vacio = this.ctx.createBufferSource();
+    vacio.buffer = this.ctx.createBuffer(1, 1, 22050);
+    vacio.connect(this.ctx.destination);
+    vacio.start(0);
+    // iPhone sin audioSession: un audio mudo en bucle evita que el interruptor de silencio apague el juego
+    if (!('audioSession' in navigator) && /iP(hone|ad|od)/.test(navigator.userAgent) && !this.mudo) {
+      this.mudo = document.createElement('audio');
+      this.mudo.setAttribute('playsinline', '');
+      this.mudo.loop = true;
+      this.mudo.src = 'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAAAAAAAAAAAA==';
+    }
+    void this.mudo?.play().catch(() => undefined);
+  };
+  private mudo: HTMLAudioElement | null = null;
+  private readonly alVolver = (): void => {
+    if (!document.hidden && this.unlocked && this.ctx && this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+  };
+  private static readonly GESTOS = ['touchend', 'pointerup', 'click', 'keydown'] as const;
+
+  public escucharGestos(si: boolean): void {
+    for (const g of RetroSynthAudio.GESTOS) {
+      if (si) window.addEventListener(g, this.alTocar, { capture: true, passive: true });
+      else window.removeEventListener(g, this.alTocar, { capture: true });
+    }
+    if (si) document.addEventListener('visibilitychange', this.alVolver);
+    else document.removeEventListener('visibilitychange', this.alVolver);
+    if (!si) this.mudo?.pause();
+  }
+
+  /** iPhone: 'playback' suena aunque el telefono este en silencio; con microfono hay que pedir los dos. */
+  public sesion(tipo: 'playback' | 'play-and-record'): void {
+    const s = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+    if (!s || (tipo === 'playback' && this.conMicrofono)) return;
+    try { s.type = tipo; } catch { /* no disponible */ }
+  }
+  private conMicrofono = false;
+  public ponerMicrofono(si: boolean): void {
+    this.conMicrofono = si;
+    this.sesion(si ? 'play-and-record' : 'playback');
+  }
+
   public unlock(): void {
     if (this.unlocked && this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
-      }
+      // En iPhone, una llamada o cambiar de app lo deja en 'interrupted'
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
       return;
     }
 
@@ -1069,6 +1119,88 @@ export class RetroSynthAudio {
   /**
    * Expressive short procedural cat meow with distinct pitch per cat (Ares lowest -> Kira highest).
    */
+  /** Chorrito de agua, en pedacitos: se llama mientras se usa. */
+  public playChorro(pos?: AudioPos): void {
+    if (!this.ctx || !this.noiseBuffer || this.muted) return;
+    const dest = pos ? this.getSfxDestination(pos) : this.sfxGain;
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const n = this.ctx.createBufferSource();
+    const f = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    n.buffer = this.noiseBuffer;
+    f.type = 'bandpass';
+    f.frequency.value = 2600 + Math.random() * 900;
+    f.Q.value = 1.1;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.04);
+    g.gain.linearRampToValueAtTime(0.0001, now + 0.24);
+    n.connect(f); f.connect(g); g.connect(dest);
+    n.start(now, Math.random()); n.stop(now + 0.25);
+  }
+
+  /** Sirena de los parlantes: sube y baja alrededor del tono elegido, de 0 grave a 1 agudo. */
+  public playSirena(tono: number, pos?: AudioPos, fuerza = 1, dura = 2.2): void {
+    if (!this.ctx || this.muted) return;
+    const dest = pos ? this.getSfxDestination(pos) : this.sfxGain;
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const base = 170 * Math.pow(6.2, tono);
+    const o = this.ctx.createOscillator();
+    const lento = this.ctx.createOscillator();
+    const cuanto = this.ctx.createGain();
+    const f = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    o.type = 'sawtooth'; o.frequency.value = base;
+    lento.type = 'sine'; lento.frequency.value = 1.4; cuanto.gain.value = base * 0.12;
+    lento.connect(cuanto); cuanto.connect(o.frequency);
+    f.type = 'lowpass'; f.frequency.value = base * 3.2; f.Q.value = 2;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.2 * fuerza, now + 0.12);
+    g.gain.setValueAtTime(0.2 * fuerza, now + dura - 0.35);
+    g.gain.linearRampToValueAtTime(0.0001, now + dura);
+    o.connect(f); f.connect(g); g.connect(dest);
+    o.start(now); lento.start(now); o.stop(now + dura + 0.05); lento.stop(now + dura + 0.05);
+  }
+
+  /** Un maullido con altura clara: 0 grave, 1 medio, 2 agudo, 3 muy agudo. Lo usan la grabadora y las bocinas del laboratorio. */
+  public playMaullidoNota(nota: number, larga: boolean, pos?: AudioPos, fuerza = 1): void {
+    if (!this.ctx || this.muted) return;
+    const dest = pos ? this.getSfxDestination(pos) : this.sfxGain;
+    if (!dest) return;
+    const f = [185, 294, 466, 740][Math.max(0, Math.min(3, Math.floor(nota)))];
+    const now = this.ctx.currentTime;
+    const dur = larga ? 1.05 : 0.34;
+    const boca = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    boca.type = 'bandpass';
+    boca.Q.value = 1.5;
+    // "mi-au": la boca se abre y se cierra, la altura casi no cambia
+    boca.frequency.setValueAtTime(f * 1.6, now);
+    boca.frequency.linearRampToValueAtTime(f * 3.4, now + dur * 0.35);
+    boca.frequency.linearRampToValueAtTime(f * 1.5, now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.34 * fuerza, now + 0.05);
+    gain.gain.setValueAtTime(0.3 * fuerza, now + dur * 0.65);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    for (const [tipo, k, v] of [['sawtooth', 1, 0.7], ['triangle', 1.003, 0.8], ['sine', 2, 0.25]] as const) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = tipo;
+      g.gain.value = v;
+      osc.frequency.setValueAtTime(f * k * 0.94, now);
+      osc.frequency.linearRampToValueAtTime(f * k, now + 0.07);
+      osc.frequency.setValueAtTime(f * k, now + dur * 0.7);
+      osc.frequency.linearRampToValueAtTime(f * k * 0.9, now + dur);
+      osc.connect(g);
+      g.connect(boca);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    }
+    boca.connect(gain);
+    gain.connect(dest);
+  }
+
   public playCatMeow(catId: CatModelId, mood: 'hurt' | 'warn' | 'relief', pos?: AudioPos): void {
     if (!this.ctx || this.muted) return;
     const dest = this.getSfxDestination(pos);
@@ -3092,6 +3224,7 @@ export class RetroSynthAudio {
   }
 
   public dispose(): void {
+    this.escucharGestos(false);
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;

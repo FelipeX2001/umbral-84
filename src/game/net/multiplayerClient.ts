@@ -1,3 +1,5 @@
+import { anotarIntento, type CierrePartida } from '../../shared/cierre';
+import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';
 import {
   AccionPrologo,
@@ -137,6 +139,8 @@ export interface MultiplayerClientState {
   errorCode: ServerErrorCode | 'SERVER_UNAVAILABLE' | null;
   errorMessage: string | null;
   noticeMessage: string | null;
+  /** hoja de "tan cerca": hasta donde llegaron cuando se acabo el tiempo */
+  cierre: CierrePartida | null;
 }
 
 export interface LabInicioPayload {
@@ -244,6 +248,7 @@ export interface MultiplayerEventHandlers {
   onLabEstado?: (estado: EstadoLab) => void;
   onLabEvento?: (evento: EventoLabCliente) => void;
   onLabAviso?: (texto: string) => void;
+  onArmasEstado?: (estado: ArmasEstado) => void;
   onLabTraslado?: (payload: { motivo: 'montacargas' | 'control'; x: number; y: number; z: number; yaw: number }) => void;
   onWorldSnapshot?: (payload: {
     serverTime: number;
@@ -378,6 +383,7 @@ export class MultiplayerClient {
   private errorCode: ServerErrorCode | 'SERVER_UNAVAILABLE' | null = null;
   private errorMessage: string | null = null;
   private noticeMessage: string | null = null;
+  private cierre: CierrePartida | null = null;
 
   private pendingOpenMessages: ClientMessage[] = [];
   private stateSeq = 0;
@@ -459,6 +465,7 @@ export class MultiplayerClient {
       errorCode: this.errorCode,
       errorMessage: this.errorMessage,
       noticeMessage: this.noticeMessage,
+      cierre: this.room?.phase === 'lobby' ? this.cierre : null,
     };
   }
 
@@ -1109,6 +1116,11 @@ export class MultiplayerClient {
         return;
       }
 
+      case 'armas_estado': {
+        for (const ev of this.eventListeners) ev.onArmasEstado?.(msg.estado);
+        return;
+      }
+
       case 'laboratorio_aviso': {
         for (const ev of this.eventListeners) ev.onLabAviso?.(msg.texto);
         return;
@@ -1341,7 +1353,8 @@ export class MultiplayerClient {
         this.chatMessages = [];
         this.voiceRadioIds = [];
         this.victory = null;
-        this.noticeMessage = 'Se acabó el tiempo de la partida. De vuelta a la sala.';
+        this.noticeMessage = null;
+        this.cierre = anotarIntento(msg.cierre);
         this.emitState();
         for (const ev of this.eventListeners) {
           ev.onTimeUp?.(msg.room);
@@ -1525,6 +1538,11 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'set_name', name });
   }
 
+  public cerrarCierre(): void {
+    this.cierre = null;
+    this.emitState();
+  }
+
   public setReady(ready: boolean): void {
     this.sendRaw({ type: 'set_ready', ready });
   }
@@ -1542,6 +1560,7 @@ export class MultiplayerClient {
   }
 
   public startMatch(): void {
+    this.cierre = null;
     this.clearError();
     this.sendRaw({ type: 'start_match' });
   }
@@ -1612,6 +1631,11 @@ export class MultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'pueblo_accion', accion });
+  }
+
+  public sendArmaAccion(accion: AccionArma): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') return;
+    this.sendRaw({ type: 'arma_accion', accion });
   }
 
   public sendLabAccion(accion: AccionLab): void {

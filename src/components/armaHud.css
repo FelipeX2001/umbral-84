@@ -1,0 +1,13 @@
+.arma-hud { position: fixed; z-index: 21; right: 20px; bottom: 24px; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1.5px solid rgba(255, 210, 63, .55); border-radius: 12px; background: rgba(8, 13, 25, .72); color: #ffe9a8; pointer-events: none; }
+.arma-hud svg { width: 34px; height: 34px; }
+.arma-hud div { width: 92px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, .16); overflow: hidden; }
+.arma-hud i { display: block; height: 100%; background: #58c4f5; transform-origin: left; transition: transform .2s linear; }
+.arma-hud kbd { padding: 2px 8px; border-radius: 5px; background: #ffe9a8; color: #171104; font: 700 13px system-ui, sans-serif; }
+.arma-hud.usando { border-color: #fff; background: rgba(20, 60, 90, .8); }
+.arma-hud.seca i { background: #e2574c; }
+.acecho { position: fixed; z-index: 24; left: 50%; top: 27%; transform: translateX(-50%) rotate(-1deg); width: max-content; max-width: min(440px, 88vw); margin: 0; padding: 11px 20px; background: #f2e6c8; color: #2b2320; font: 400 21px/1.2 'Patrick Hand', 'Segoe Print', cursive; text-align: center; text-wrap: balance; box-shadow: 0 6px 16px rgba(0, 0, 0, .55); pointer-events: none; animation: acecho-entra .28s ease-out both; }
+.acecho.mio { background: #b3271f; color: #fff3d6; }
+.acecho.tactil { top: 34%; font-size: 18px; padding: 8px 16px; }
+@keyframes acecho-entra { from { opacity: 0; transform: translateX(-50%) translateY(-14px) rotate(3deg); } }
+@media (prefers-reduced-motion: reduce) { .acecho { animation: none; } .arma-hud i { transition: none; } }
+@media (orientation: portrait) { .acecho.tactil { top: 30%; } }

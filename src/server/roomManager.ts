@@ -1,3 +1,7 @@
+import { avanceTotal, type CierrePartida } from '../shared/cierre';
+import { ArmasSala } from './armasSala';
+import { ARMAS_LAB, ARMAS_POZO, LAVAMANOS, PARLANTES, REAPARECE_POZO } from '../game/assets/lab3d/labLayout';
+import { ARMAS_PUEBLO, HIDRANTES } from '../game/assets/town3d/townLayout';
 import crypto from 'crypto';
 import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
 import {
@@ -172,6 +176,7 @@ const ACCIONES_CAPTURADO_LAB: ReadonlySet<AccionLab['accion']> = new Set<AccionL
   'telefono',
   'apagar_piso',
   'cerrar_puerta',
+  'sirena',
 ]);
 const VOZ_RUIDO_COOLDOWN_MS = 400;
 const VOZ_RUIDO_RADIO_RESCATADOR: Record<1 | 2 | 3, number> = { 1: 3, 2: 9, 3: 24 };
@@ -292,6 +297,8 @@ interface Room {
   labCapturadoLibre: boolean;
   /** Camara que mira el capturado */
   labCamara: string | null;
+  /** Armas de juguete de la zona actual */
+  armas: ArmasSala | null;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
@@ -965,7 +972,9 @@ export class RoomManager {
     const puestos =
       room.zona !== 'laboratorio'
         ? INICIOS_PUEBLO
-        : room.lab?.entradaAbierta()
+        : room.lab?.enPelea()
+          ? REAPARECE_POZO
+          : room.lab?.entradaAbierta()
           ? [0, -1.4, 1.4, -2.8, 2.8].map((dx) => ({ ...REAPARECE_LAB, x: REAPARECE_LAB.x + dx }))
           : this.iniciosLab(room);
     for (const sp of puestos) {
@@ -1269,6 +1278,7 @@ export class RoomManager {
         catId: p.catId,
         connected: p.connected,
         ts: p.lastStateServerMs,
+        ...(room.armas && room.zona !== 'bosque' ? { arma: room.armas.de(p.id), armaViva: room.armas.dispara(p.id) } : {}),
       };
     }
     return map;
@@ -1485,6 +1495,7 @@ export class RoomManager {
 
   /** Lo que lleva quien cae, se va o pasa a ser el capturado vuelve al mundo. */
   private dropZonaItemsForPlayer(room: Room, player: ServerPlayer, now: number): void {
+    room.armas?.soltar(player.id, player.state);
     if (room.zona === 'laboratorio') {
       room.lab?.soltar(player.id);
       return;
@@ -1840,6 +1851,7 @@ export class RoomManager {
         labLastStateBroadcastMs: 0,
         labCapturadoLibre: false,
         labCamara: null,
+      armas: null,
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
@@ -2471,6 +2483,15 @@ export class RoomManager {
         return;
       }
 
+      case 'arma_accion': {
+        if (room.phase !== 'playing' || room.zona === 'bosque' || !room.zonaActiva || !room.armas) return;
+        if (!player.connected || !player.loaded || !room.zonaListos.has(player.id) || player.role !== 'rescatador') return;
+        const motivo = room.armas.accion(player.id, player.state, msg.accion);
+        if (motivo !== null) player.sink?.send({ type: room.zona === 'laboratorio' ? 'laboratorio_aviso' : 'pueblo_aviso', texto: motivo });
+        this.enviarArmas(room);
+        return;
+      }
+
       case 'laboratorio_accion': {
         if (room.phase !== 'playing' || room.zona !== 'laboratorio' || !room.zonaActiva || !room.lab) return;
         if (!player.connected || !player.loaded || !room.zonaListos.has(player.id)) return;
@@ -2527,10 +2548,10 @@ export class RoomManager {
           if (room.zona === 'bosque' || (room.zonaActiva && room.zonaListos.has(player.id))) {
             if (room.zona === 'laboratorio') {
               const { x, y, z } = player.state;
-              room.monsterDirector?.maullido(player.catId, x, z, false, y);
+              room.monsterDirector?.maullido(player.catId, x, z, false, y, player.id);
               room.lab?.oir(x, y, z, RUIDO.maullido);
             } else {
-              room.monsterDirector?.maullido(player.catId, player.state.x, player.state.z);
+              room.monsterDirector?.maullido(player.catId, player.state.x, player.state.z, false, undefined, player.id);
             }
           }
         }
@@ -2639,6 +2660,21 @@ export class RoomManager {
       }
     }
     return orderedConnected[crypto.randomInt(0, orderedConnected.length)].id;
+  }
+
+  /** Se acabo el tiempo: se mide hasta donde llegaron antes de limpiar la sala. */
+  private cerrarPorTiempo(room: Room, now: number): void {
+    let r: { parte: number; falto: string };
+    if (room.zona === 'laboratorio' && room.lab) r = room.lab.resumen();
+    else if (room.zona === 'pueblo' && room.pueblo) r = room.pueblo.resumen();
+    else {
+      const total = CORAZONES_NECESARIOS[room.difficulty], van = Math.min(total, room.puzzle?.burnedHearts.length ?? 0), f = total - van;
+      r = f === 0 ? { parte: 0.95, falto: 'El camino del bosque ya estaba abierto. Solo les faltaba cruzar.' }
+        : { parte: (van / total) * 0.9, falto: f === 1 ? 'Les faltó quemar un corazón para salir del bosque.' : `Les faltó quemar ${f} corazones para salir del bosque.` };
+    }
+    const cierre: CierrePartida = { zona: room.zona, inicio: room.zonaInicial, dificultad: room.difficulty, avance: avanceTotal(room.zona, room.zonaInicial, r.parte), falto: r.falto };
+    this.resetRoomToLobby(room);
+    this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
   }
 
   private resetRoomToLobby(room: Room): void {
@@ -3501,6 +3537,7 @@ export class RoomManager {
       p.lastStateServerMs = now;
     }
     room.monsterDirector = this.createRoomMonsterDirector(room);
+    room.armas = room.zona === 'laboratorio' ? new ArmasSala(ARMAS_LAB, LAVAMANOS) : new ArmasSala(ARMAS_PUEBLO, HIDRANTES);
     for (const p of orderedRescuers) {
       room.monsterDirector.reiniciarVida(p.id);
     }
@@ -3539,6 +3576,24 @@ export class RoomManager {
     this.colocarEnZona(room, this.iniciosLab(room), now);
   }
 
+  private tickArmas(room: Room, dtSec: number): void {
+    if (!room.armas) return;
+    room.armas.tick(dtSec, (id) => {
+      const p = room.players.get(id);
+      return Boolean(p?.connected && p.state.usaArma && p.state.postura !== 'acostado');
+    });
+    if (room.armas.hayCambio()) this.enviarArmas(room);
+  }
+
+  private enviarArmas(room: Room): void {
+    if (!room.armas) return;
+    for (const p of room.players.values()) {
+      if (p.connected && p.loaded && p.sink) {
+        p.sink.send({ type: 'armas_estado', estado: room.armas.estado(p.role === 'capturado' ? null : p.id) });
+      }
+    }
+  }
+
   private labHayCruzados(room: Room): boolean {
     const lab = room.lab;
     return lab !== null && Array.from(room.players.values()).some((p) => lab.yaCruzo(p.id));
@@ -3554,7 +3609,7 @@ export class RoomManager {
     for (const p of room.players.values()) {
       if (!p.connected || !p.loaded || p.role !== 'rescatador' || !room.zonaListos.has(p.id)) continue;
       if (room.lab?.yaCruzo(p.id)) continue;
-      list.push(aJugadorVisto(p.id, p.state, false));
+      list.push({ ...aJugadorVisto(p.id, p.state, false), arma: room.armas?.dispara(p.id) ? room.armas.de(p.id) : null });
     }
     return list;
   }
@@ -3569,7 +3624,7 @@ export class RoomManager {
     const jugadores = this.buildLabJugadores(room);
     const faltan = Array.from(room.players.values()).some((p) => p.role !== 'capturado' && !lab.yaCruzo(p.id));
     if (jugadores.length === 0 && faltan) return false;
-    return this.handleLabEvents(room, lab.tick(dtSec, jugadores), now);
+    return this.handleLabEvents(room, lab.tick(dtSec, jugadores, (n) => room.monsterDirector?.quedan(`portal${n}_`) ?? 0), now);
   }
 
   /** true si hubo algo que contar; el estado ya queda enviado. */
@@ -3582,6 +3637,28 @@ export class RoomManager {
         case 'ruido':
           room.monsterDirector?.ruido(ev.x, ev.z, ev.radio, ev.y);
           continue;
+        case 'invocar':
+          room.monsterDirector?.invocar(ev.id, ev.m, ev.x, ev.y, ev.z);
+          continue;
+        case 'desterrar':
+          room.monsterDirector?.desterrar();
+          continue;
+        case 'l_reflectores':
+          room.monsterDirector?.cegarInvocados();
+          break;
+        case 'l_pelea':
+          room.armas?.agregar(ARMAS_POZO);
+          break;
+        case 'l_sirena': {
+          const parlante = PARLANTES.find((q) => q.id === ev.id);
+          const r = room.monsterDirector?.sirena(ev.x, ev.y, ev.z, ev.tono, parlante?.radio ?? 30, lab.gustosSirena()) ?? { van: 0, miran: 0 };
+          const capturado = Array.from(room.players.values()).find((p) => p.role === 'capturado');
+          capturado?.sink?.send({
+            type: 'laboratorio_aviso',
+            texto: r.van ? (r.van === 1 ? '¡Le gustó! Uno va para allá' : `¡Les gustó! ${r.van} van para allá`) : r.miran ? 'Algo volteó a mirar. Casi es ese tono' : 'Nada respondió',
+          });
+          break;
+        }
         case 'g_golpe':
           room.monsterDirector?.danar(ev.jugadorId, ev.dano, 'guardian', ev.x, ev.y, ev.z);
           continue;
@@ -3863,6 +3940,7 @@ export class RoomManager {
     player.lastStateServerMs = now;
     player.lastSeq = 0;
     room.zonaListos.add(player.id);
+    this.enviarArmas(room);
     if (room.zona === 'laboratorio') {
       this.maybeActivateZona(room, now);
       if (room.zonaActiva && room.lab) {
@@ -3895,6 +3973,7 @@ export class RoomManager {
       room.lastVoiceChannelsCheckMs = 0;
       this.maybeBroadcastVoiceChannels(room, now);
       this.broadcastZonaEstado(room, now);
+      this.enviarArmas(room);
     }
   }
 
@@ -5144,7 +5223,11 @@ export class RoomManager {
           }
 
           if (!room.puzzle?.matchVictory) {
-            room.remainingSec = Math.max(0, room.remainingSec - dtSec);
+            // Vencido el Guardian ya no corre el tiempo: solo falta volver a casa
+            if (!(room.zona === 'laboratorio' && room.lab?.controlAbierto())) {
+              room.remainingSec = Math.max(0, room.remainingSec - dtSec);
+            }
+            this.tickArmas(room, dtSec);
 
             if (room.zona === 'laboratorio') {
               if (!this.tickLab(room, dtSec, now) && now - room.labLastStateBroadcastMs >= 250) {
@@ -5175,7 +5258,11 @@ export class RoomManager {
                   room.zonaListos.has(p.id) &&
                   !(room.zona === 'laboratorio' && room.lab?.yaCruzo(p.id))
                 ) {
-                  jugadores.push(aJugadorVisto(p.id, p.state, false));
+                  jugadores.push({
+                    ...aJugadorVisto(p.id, p.state, false),
+                    arma: room.armas?.dispara(p.id) ? room.armas.de(p.id) : null,
+                    ocupado: room.zona === 'laboratorio' && Boolean(room.lab?.estaOcupado({ ...p.state, id: p.id })),
+                  });
                 }
               }
               const monsterEvents = room.monsterDirector.tick(dtSec, jugadores);
@@ -5185,12 +5272,7 @@ export class RoomManager {
             }
 
             if (room.remainingSec <= 0 && !room.puzzle?.matchVictory) {
-              this.resetRoomToLobby(room);
-              this.broadcastToRoom(room, {
-                type: 'time_up',
-                room: this.serializeRoom(room, now),
-                serverTime: now,
-              });
+              this.cerrarPorTiempo(room, now);
               continue;
             }
           }
@@ -5227,12 +5309,7 @@ export class RoomManager {
           }
 
           if (room.remainingSec <= 0 && !room.puzzle?.matchVictory) {
-            this.resetRoomToLobby(room);
-            this.broadcastToRoom(room, {
-              type: 'time_up',
-              room: this.serializeRoom(room, now),
-              serverTime: now,
-            });
+            this.cerrarPorTiempo(room, now);
             continue;
           }
         }

@@ -1,6 +1,7 @@
 // Umbral 84: mapa del pueblo de Valdeluna. 1 unidad = 1 m, Y arriba, yaw en radianes. Norte = -Z.
 // Sin three.js: lo usan el servidor y el cliente. Probado aparte con Node.
 // Se llega por el sur (LLEGADA) y se sale por el porton del norte (SALIDA), camino al laboratorio.
+import type { ArmaSuelta } from '../../../shared/armas';
 import { WorldCollision, localAMundo } from '../forest3d/worldCollision';
 import type { InfoColision, Lugar } from '../forest3d/worldCollision';
 import { FUENTE_INFO } from '../world3d/fuente_leones';
@@ -121,6 +122,12 @@ export const LUGARES_FUSIBLE: { id: string; x: number; y: number; z: number; lug
   ['taller', 'botin_1', 'Taller mecánico'], ['colegio', 'botin_1', 'Colegio, salón de la esquina'], ['iglesia', 'botin_1', 'Iglesia, junto al altar'],
   ['supermercado', 'botin_5', 'Supermercado, en el depósito del fondo'], ['bomberos', 'botin_1', 'Estación de bomberos'], ['clinica', 'botin_1', 'Clínica'],
 ] as const).map(([o, b, lugar]) => ({ id: o, lugar, ...puntoPueblo(o, b) }));
+/** Pistolas de agua: una a la llegada y otra en los bomberos. */
+export const ARMAS_PUEBLO: ArmaSuelta[] = [
+  { id: 'agua_1', tipo: 'agua', ...desde('bomberos', 0, 0, 7.4) }, { id: 'agua_2', tipo: 'agua', x: -7.4, y: 0, z: -9 },
+];
+/** Aqui se llena la pistola de agua. */
+export const HIDRANTES = OBJETOS_PUEBLO.filter((o) => o.prop === 'hidrante').map(({ x, z }) => ({ x, y: 0, z }));
 /** Al frente de la planta: poner fusibles y bajar la palanca. */
 export const PUNTO_PLANTA = desde('planta', 0, 0, 1.7);
 /** Campana de la iglesia: distrae a los monstruos. */

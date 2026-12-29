@@ -7,8 +7,10 @@ export interface JugadorGuardian {
   id: string; x: number; y: number; z: number; postura: 'de_pie' | 'agachado' | 'acostado'; moveMag: number; corriendo: boolean; linterna: boolean; oculto: boolean;
   /** origen y direccion reales de la linterna */
   haz?: { o: [number, number, number]; d: [number, number, number] };
+  /** el arma que esta usando ahora mismo */
+  arma?: string | null;
 }
-export type EstadoDelGuardian = 'dormido' | 'aullar' | 'patrulla' | 'investigar' | 'caza' | 'zarpazo' | 'morder' | 'anuncia' | 'embestida' | 'pausa' | 'ciego' | 'aturdido' | 'arrastrado' | 'derrota' | 'trepando';
+export type EstadoDelGuardian = 'dormido' | 'aullar' | 'patrulla' | 'investigar' | 'caza' | 'zarpazo' | 'morder' | 'anuncia' | 'embestida' | 'pausa' | 'ciego' | 'aturdido' | 'arrastrado' | 'derrota' | 'trepando' | 'protegido';
 export type ClipGuardian = 'reposo' | 'acechar' | 'caminar' | 'correr' | 'aullar' | 'zarpazo' | 'morder' | 'aturdido' | 'derrota';
 export interface GuardianSnapshot {
   x: number; y: number; z: number; yaw: number; clip: ClipGuardian; /** segundos desde que empezo el clip */ t: number; /** velocidad real, para el timeScale al caminar y correr */ v: number; estado: EstadoDelGuardian;
@@ -16,10 +18,12 @@ export interface GuardianSnapshot {
   nucleos: number[]; /** los que alguien esta alumbrando */ alumbrados: number[];
   /** 0 a 1: al llegar a 1 cae */
   calor: number; ronda: number; rondas: number; visible: boolean;
+  /** 1 nucleos, 2 protegido mientras hay portales, 3 gigante */
+  fase: 1 | 2 | 3; /** 1 a 0 */ vida: number;
 }
 export type EventoGuardian =
   | { tipo: 'g_despierta' } | { tipo: 'g_aullido'; x: number; y: number; z: number } | { tipo: 'g_trepa'; piso: number }
-  | { tipo: 'g_anuncia'; ataque: 'zarpazo' | 'morder' | 'embestida' } | { tipo: 'g_aturdido' } | { tipo: 'g_se_levanta' } | { tipo: 'g_arrastrado'; ronda: number } | { tipo: 'g_derrotado' }
+  | { tipo: 'g_anuncia'; ataque: 'zarpazo' | 'morder' | 'embestida' } | { tipo: 'g_aturdido' } | { tipo: 'g_se_levanta' } | { tipo: 'g_arrastrado'; ronda: number } | { tipo: 'g_derrotado' } | { tipo: 'g_fase'; fase: 2 | 3 }
   /** solo para el servidor: pasarlo a MonsterDirector.danar(jugadorId, dano, 'guardian', x, y, z) */
   | { tipo: 'g_golpe'; jugadorId: string; dano: number; x: number; y: number; z: number };
 
@@ -29,10 +33,12 @@ export const NUCLEOS = [
 ] as const;
 export const DURA: Record<ClipGuardian, number> = { reposo: 4, acechar: 1.9, caminar: 1.4, correr: 0.62, aullar: 3.2, zarpazo: 1.2, morder: 1, aturdido: 3, derrota: 4 };
 const RADIO = 0.9, ALTO = 2.3, HAZ_ALCANCE = 13, HAZ_COS = Math.cos((11 * Math.PI) / 180);
-const NIVEL = { normal: { rondas: 3, vel: 4.3, pausa: 2.5, dano: 34 }, hard: { rondas: 2, vel: 4.8, pausa: 2, dano: 36 }, nightmare: { rondas: 1, vel: 5.2, pausa: 1.6, dano: 40 } } as const;
+const NIVEL = { normal: { rondas: 2, vel: 4.1, pausa: 2.7, dano: 28 }, hard: { rondas: 2, vel: 4.6, pausa: 2.1, dano: 34 }, nightmare: { rondas: 2, vel: 5, pausa: 1.7, dano: 38 } } as const;
 const RONDA: Record<'sotano' | 'piso', [number, number][]> = {
   sotano: [[0, -14], [-12, -13], [-12, 2], [-24, -4], [-12, 6], [0, 6], [12, 6], [12, -4], [12, -13]], piso: [[0, -14], [-12, -13], [-12, 2], [12, 2], [12, -13]],
 };
+/** cuanto crece en la tercera fase. Debe ser igual en labStage. */
+export const ESCALA_MAX = 1.35;
 const lim = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 const giro = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -41,7 +47,7 @@ export class Guardian {
   private estado: EstadoDelGuardian = 'dormido'; private clip: ClipGuardian = 'reposo'; private reloj = 0; private tClip = 0; private vel = 0;
   private camino: { x: number; z: number }[] | null = null; private sigRuta = 0; private paso = 0; private meta = { x: 0, z: 0 };
   private presa: string | null = null; private sinVer = 0; private pego = false; private cargaDe = { x: 0, z: 1 }; private espera = 0; private subir = 40; private trabado = 0;
-  private pelea = false; private retirado = false; private ronda = 0; private calor = 0; private activos: number[] = []; private lit: number[] = []; private solo = 0; private ultimo: 'zarpazo' | 'morder' | 'embestida' = 'zarpazo';
+  private pelea = false; private retirado = false; private ronda = 0; private calor = 0; private activos: number[] = []; private lit: number[] = []; private fase: 1 | 2 | 3 = 1; private k = 1; private solo = 0; private ultimo: 'zarpazo' | 'morder' | 'embestida' = 'zarpazo';
   private t = 0; private s: number; private eventos: EventoGuardian[] = []; private js: JugadorGuardian[] = [];
   private readonly n: (typeof NIVEL)[keyof typeof NIVEL];
 
@@ -69,16 +75,27 @@ export class Guardian {
   estaAturdido(): boolean { return this.estado === 'aturdido'; }
   /** El capturado baja los reflectores del Pozo. */
   cegar(): boolean {
-    if (!this.enPelea() || ['aturdido', 'arrastrado', 'ciego', 'aullar'].includes(this.estado)) return false;
+    if (!this.enPelea() || ['aturdido', 'arrastrado', 'ciego', 'aullar', 'protegido'].includes(this.estado)) return false;
     this.pon('ciego', 'reposo'); return true;
   }
   /** El capturado enciende el anillo. Solo sirve mientras esta aturdido. */
   encenderAnillo(): boolean {
     if (this.estado !== 'aturdido') return false;
     this.ronda++; this.eventos.push({ tipo: 'g_arrastrado', ronda: this.ronda });
-    if (this.ronda >= this.n.rondas) { this.pon('derrota', 'derrota'); this.eventos.push({ tipo: 'g_derrotado' }); } else this.pon('arrastrado', 'aturdido');
+    if (this.fase === 3) { this.pon('derrota', 'derrota'); this.eventos.push({ tipo: 'g_derrotado' }); }
+    else { if (this.ronda >= this.n.rondas) this.cambiar = true; this.pon('arrastrado', 'aturdido'); }
     return true;
   }
+  private cambiar = false; private calorMax = 0;
+  /** Se cerraron todos los portales: crece y vuelve a pelear. */
+  empezarFinal(): void {
+    if (this.fase !== 2) return;
+    this.fase = 3; this.calorMax = 0; this.k = ESCALA_MAX; this.calor = 0; this.presa = null; this.pon('aullar', 'aullar');
+    this.eventos.push({ tipo: 'g_fase', fase: 3 }, { tipo: 'g_aullido', x: this.x, y: this.y, z: this.z });
+  }
+  enFase(): 1 | 2 | 3 { return this.fase; }
+  /** 1 a 0 */
+  vidaRestante(): number { return this.derrotado() ? 0 : this.fase === 1 ? 1 - (0.5 * this.ronda) / this.n.rondas : this.fase === 2 ? 0.5 : 0.5 - 0.42 * this.calorMax; }
 
   // ---------- cada paso del servidor ----------
   /** energia: la planta ya esta encendida. oscuro(piso): el capturado apago ese piso. */
@@ -147,7 +164,7 @@ export class Guardian {
   private elegirAtaque(j: JugadorGuardian): boolean {
     const d = Math.hypot(j.x - this.x, j.z - this.z), a = Math.abs(giro(Math.atan2(j.x - this.x, j.z - this.z) - this.yaw));
     if (Math.abs(j.y - this.y) > 1.5) return false;
-    if (d < 3.3 && a < 0.9) { const k = this.ultimo === 'zarpazo' ? 'morder' : 'zarpazo'; this.presa = j.id; this.pego = false; this.ultimo = k; this.pon(k, k); this.eventos.push({ tipo: 'g_anuncia', ataque: k }); return true; }
+    if (d < 3.3 * this.k && a < 0.9) { const k = this.ultimo === 'zarpazo' ? 'morder' : 'zarpazo'; this.presa = j.id; this.pego = false; this.ultimo = k; this.pon(k, k); this.eventos.push({ tipo: 'g_anuncia', ataque: k }); return true; }
     if (this.pelea && d > 5 && d < 13 && a < 0.35 && this.ultimo !== 'embestida') { this.presa = j.id; this.ultimo = 'embestida'; this.pego = false; this.pon('anuncia', 'acechar'); this.eventos.push({ tipo: 'g_anuncia', ataque: 'embestida' }); return true; }
     return false;
   }
@@ -169,14 +186,14 @@ export class Guardian {
     if (j && this.reloj < golpe * 0.6) this.girar(Math.atan2(j.x - this.x, j.z - this.z), dt * 1.5);
     if (!this.pego && this.reloj >= golpe) {
       this.pego = true;
-      for (const q of this.js) { const d = Math.hypot(q.x - this.x, q.z - this.z), a = Math.abs(giro(Math.atan2(q.x - this.x, q.z - this.z) - this.yaw)); if (Math.abs(q.y - this.y) < 1.5 && !q.oculto && d < (z ? 3.5 : 3.1) && a < (z ? 1.05 : 0.5) && (z || q.id === this.presa)) this.pegar(q, z ? 1 : 1.2); }
+      for (const q of this.js) { const d = Math.hypot(q.x - this.x, q.z - this.z), a = Math.abs(giro(Math.atan2(q.x - this.x, q.z - this.z) - this.yaw)); if (Math.abs(q.y - this.y) < 1.5 && !q.oculto && d < (z ? 3.5 : 3.1) * this.k && a < (z ? 1.05 : 0.5) && (z || q.id === this.presa)) this.pegar(q, z ? 1 : 1.2); }
     }
     if (this.reloj > DURA[z ? 'zarpazo' : 'morder']) this.pon('pausa', 'reposo');
   }
   private pegar(j: JugadorGuardian, k: number): void { this.eventos.push({ tipo: 'g_golpe', jugadorId: j.id, dano: Math.round(this.n.dano * k), x: j.x, y: j.y + 0.7, z: j.z }); }
 
   // ---------- la pelea en el Pozo ----------
-  private enPosicion(): void { this.x = 0; this.y = -6; this.z = -1.5; this.yaw = 0; this.camino = null; this.calor = 0; }
+  private enPosicion(): void { this.x = 0; this.y = -6; this.z = -1.5; this.yaw = 0; this.camino = null; this.calor = 0; this.fase = 1; this.k = 1; this.cambiar = false; }
   private tickPelea(dt: number): void {
     const dentro = this.js.filter((j) => enPozo(j));
     // tantos nucleos como rescatadores conectados, de uno a cuatro
@@ -186,7 +203,14 @@ export class Guardian {
       case 'aturdido': if (this.reloj > 5) { this.calor = 0; this.pon('aullar', 'aullar'); this.eventos.push({ tipo: 'g_se_levanta' }); } return;
       case 'arrastrado': {
         const d = Math.hypot(this.x - ANILLO.x, this.z - (ANILLO.z + 3)); if (d > 0.1) this.avanzar(((ANILLO.x - this.x) / d) * Math.min(d, 2.4 * dt), ((ANILLO.z + 3 - this.z) / d) * Math.min(d, 2.4 * dt));
+        if (this.reloj > 3 && this.cambiar) { this.cambiar = false; this.fase = 2; this.calor = 0; this.lit = []; this.pon('protegido', 'aullar'); this.eventos.push({ tipo: 'g_fase', fase: 2 }, { tipo: 'g_aullido', x: this.x, y: this.y, z: this.z }); return; }
         if (this.reloj > 3) { this.calor = 0; this.pon('aullar', 'aullar'); this.eventos.push({ tipo: 'g_se_levanta' }); } return;
+      }
+      // Encerrado en el anillo mientras los portales traen ayuda
+      case 'protegido': {
+        this.activos = []; this.lit = []; this.calor = 0;
+        const d = Math.hypot(this.x - ANILLO.x, this.z - (ANILLO.z + 0.6)); if (d > 0.15) this.avanzar(((ANILLO.x - this.x) / d) * Math.min(d, 2.2 * dt), ((ANILLO.z + 0.6 - this.z) / d) * Math.min(d, 2.2 * dt));
+        this.girar(0, dt); if (this.clip === 'aullar' && this.tClip > DURA.aullar) { this.clip = 'acechar'; this.tClip = 0; } return;
       }
       default: break;
     }
@@ -214,7 +238,7 @@ export class Guardian {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     const ve = dentro.map((j) => this.activos.filter((id) => {
       if (!j.linterna || j.oculto || !j.haz) return false;
-      const q = NUCLEOS[id - 1], x = this.x + c * q.p[0] + s * q.p[2], z = this.z - s * q.p[0] + c * q.p[2], y = this.y + q.p[1];
+      const q = NUCLEOS[id - 1], x = this.x + (c * q.p[0] + s * q.p[2]) * this.k, z = this.z + (-s * q.p[0] + c * q.p[2]) * this.k, y = this.y + q.p[1] * this.k;
       const [ox, oy, oz] = j.haz.o, vx = x - ox, vy = y - oy, vz = z - oz, d = Math.hypot(vx, vy, vz);
       if (d > HAZ_ALCANCE || (d > 0.8 && (vx * j.haz.d[0] + vy * j.haz.d[1] + vz * j.haz.d[2]) / d < HAZ_COS)) return false;
       const nx = c * q.n[0] + s * q.n[1], nz = -s * q.n[0] + c * q.n[1];
@@ -224,7 +248,15 @@ export class Guardian {
     const asignar = (i: number, visto: Set<number>): boolean => { for (const id of ve[i]) { if (visto.has(id)) continue; visto.add(id); const o = de.get(id); if (o === undefined || asignar(o, visto)) { de.set(id, i); return true; } } return false; };
     for (let i = 0; i < dentro.length; i++) asignar(i, new Set());
     this.lit = [...de.keys()].sort();
-    this.calor = this.lit.length === this.activos.length ? this.calor + dt / 3 : Math.max(0, this.calor - dt * 1.2);
+    // En la ultima fase las armas de juguete ayudan: cada una lo debilita y no deja que se enfrie
+    const armas = this.fase === 3 ? dentro.filter((j) => j.arma && j.haz && this.leDa(j)).length : 0;
+    this.calor = this.lit.length === this.activos.length ? this.calor + dt / (this.fase === 3 ? 6 : 3.4) : Math.max(0, this.calor - (armas ? 0 : dt * (this.fase === 3 ? 0.5 : 1.2)));
+    this.calor += (armas * dt) / 9; if (this.fase === 3) this.calorMax = Math.max(this.calorMax, Math.min(1, this.calor));
+  }
+
+  private leDa(j: JugadorGuardian): boolean {
+    const [ox, , oz] = j.haz!.o, [dx, , dz] = j.haz!.d, vx = this.x - ox, vz = this.z - oz, d = Math.hypot(vx, vz);
+    return d < 10 && (d < 2 || (vx * dx + vz * dz) / (d * (Math.hypot(dx, dz) || 1)) > 0.93);
   }
 
   // ---------- movimiento ----------
@@ -259,6 +291,6 @@ export class Guardian {
 
   snapshot(): GuardianSnapshot {
     const r = (v: number): number => Math.round(v * 100) / 100;
-    return { x: r(this.x), y: r(this.y), z: r(this.z), yaw: r(this.yaw), clip: this.clip, t: r(this.tClip), v: r(this.vel), estado: this.estado, nucleos: this.enPelea() ? this.activos : [], alumbrados: this.lit, calor: r(this.calor), ronda: this.ronda, rondas: this.n.rondas, visible: this.estado !== 'trepando' && !(this.estado === 'derrota' && this.reloj > 4.5) };
+    return { x: r(this.x), y: r(this.y), z: r(this.z), yaw: r(this.yaw), clip: this.clip, t: r(this.tClip), v: r(this.vel), estado: this.estado, nucleos: this.enPelea() ? this.activos : [], alumbrados: this.lit, calor: r(this.calor), ronda: this.ronda, rondas: this.n.rondas, fase: this.fase, vida: r(this.vidaRestante()), visible: this.estado !== 'trepando' && !(this.estado === 'derrota' && this.reloj > 4.5) };
   }
 }

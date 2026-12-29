@@ -2,8 +2,9 @@
 // Los rescatadores tienen las manos y el capturado tiene la informacion. Todo lo puede resolver un solo rescatador.
 import type { WorldCollision } from '../forest3d/worldCollision';
 import { Guardian, type EventoGuardian, type GuardianSnapshot, type JugadorGuardian } from './guardian';
+import { GUSTO_BASE, type GustosSirena } from '../../../shared/armas';
 import {
-  ANILLO, BOCINAS, CAMPANA, LECTORES, LUGARES_CARNE, LUGARES_FRASCO, MONTACARGAS, PALANCAS, PUERTAS, RAICES, SUBESTACION, TELEFONOS, TURBINAS,
+  ANILLO, BOCINAS, CAMPANA, LECTORES, LUGARES_CARNE, LUGARES_FRASCO, MONTACARGAS, PALANCAS, PARLANTES, PORTALES_POZO, PUERTAS, RAICES, SUBESTACION, TELEFONOS, TURBINAS,
   cerrarPuertaLab, enPozo, pisoDe, salaEn, type Punto3,
 } from './labLayout';
 
@@ -15,13 +16,15 @@ export type AccionLab =
   | { accion: 'girar_turbina'; n: number } | { accion: 'soltar_turbina' } | { accion: 'tomar_frasco'; id: string } | { accion: 'verter' }
   | { accion: 'maullar_bocina'; nota: number; larga: boolean } | { accion: 'montacargas'; piso: number } | { accion: 'palanca'; n: number }
   // capturado
-  | { accion: 'cegar' } | { accion: 'anillo' } | { accion: 'telefono'; id: string } | { accion: 'apagar_piso'; piso: number } | { accion: 'cerrar_puerta'; id: string };
+  | { accion: 'cegar' } | { accion: 'anillo' } | { accion: 'telefono'; id: string } | { accion: 'apagar_piso'; piso: number } | { accion: 'cerrar_puerta'; id: string } | { accion: 'sirena'; id: string; tono: number };
 export type EventoLab = EventoGuardian
   | { tipo: 'l_chispa' } | { tipo: 'l_entrada' } | { tipo: 'l_alarma'; id: string } | { tipo: 'l_escaleras' } | { tipo: 'l_turbina'; n: number; bien: boolean } | { tipo: 'l_energia' }
   | { tipo: 'l_humo' } | { tipo: 'l_vertido'; van: number } | { tipo: 'l_nota'; nota: number; larga: boolean; bien: boolean } | { tipo: 'l_eco'; nota: number } | { tipo: 'l_sello'; sello: 'energia' | 'quimico' | 'sonido' }
   | { tipo: 'l_pozo_abierto' } | { tipo: 'l_pelea' } | { tipo: 'l_control_abierto' } | { tipo: 'l_palancas' } | { tipo: 'l_palanca'; n: number; arriba: boolean } | { tipo: 'l_portal_inestable' } | { tipo: 'l_cruzo'; jugadorId: string } | { tipo: 'l_ultimo'; jugadorId: string }
   | { tipo: 'l_telefono'; id: string; x: number; y: number; z: number } | { tipo: 'l_raiz'; jugadorId: string } | { tipo: 'fin'; atrapado: string | null }
+  | { tipo: 'l_sirena'; id: string; tono: number; x: number; y: number; z: number } | { tipo: 'l_portal_cerrado'; n: number } | { tipo: 'l_reflectores' }
   /** solo para el servidor */
+  | { tipo: 'invocar'; id: string; m: 'lobo' | 'fantasma'; x: number; y: number; z: number } | { tipo: 'desterrar' }
   | { tipo: 'trasladar'; jugadorId: string; x: number; y: number; z: number } | { tipo: 'dano'; jugadorId: string; dano: number; x: number; y: number; z: number } | { tipo: 'ruido'; x: number; y: number; z: number; radio: number };
 
 export const COLORES_FRASCO = ['rojo', 'azul', 'verde', 'ámbar', 'violeta', 'blanco'] as const;
@@ -35,41 +38,48 @@ export interface EstadoLab {
   etapa: EtapaLab; objetivo: string; energia: boolean; sellos: { energia: boolean; quimico: boolean; sonido: boolean }; faltanSellos: number;
   /** puertas cerradas ahora; las demas estan abiertas */
   cerradas: string[]; pisosApagados: number[];
-  cuchillas: boolean[]; carnes: string[]; frascos: { id: string; color: string }[]; turbinas: { lista: boolean; girando: boolean }[]; vertidos: string[]; notas: number; humo: number; bloqueoLector: number;
+  /** signos: el dibujo de cada cuchilla. carga: cuantos bombillos llevan prendidos */
+  cuchillas: boolean[]; signos: number[]; carga: number; carnes: string[]; frascos: { id: string; color: string }[]; turbinas: { lista: boolean; girando: boolean }[]; vertidos: string[]; notas: number; humo: number; bloqueoLector: number;
+  /** fase 2 del Guardian: los portales que siguen abiertos */
+  portales: number[];
   palancas: number[]; portal: number; ultimo: number; cruzaron: string[]; guardian: GuardianSnapshot; montacargas: boolean;
   /** solo para quien lo lleva */
   carne?: Carne; frascosMios?: string[];
   /** solo para el capturado */
   capturado?: {
-    bateria: number; cegarEn: number; carga?: { pide: number; aportan: number[] }; ficha?: { pelaje: string; ojos: string; sena: string; numero: number };
+    bateria: number; cegarEn: number; sirenaEn: number;
+    /** la sirena llega cuando el equipo resuelve lo primero */
+    haySirena: boolean; gustos: GustosSirena; carga?: { pide: number; aportan: number[] }; ficha?: { pelaje: string; ojos: string; sena: string; numero: number };
     turbinas?: { aguja: number; verde: [number, number]; girando: boolean; lista: boolean }[]; formula?: string[]; tonos?: { nota: number; larga: boolean }[];
   };
 }
-const ALCANCE = 2.1, SEGUNDOS_PORTAL = 60, SEGUNDOS_ULTIMO = 20, PALANCA_AGUANTA = 9;
+const ALCANCE = 2.1, PALANCA_AGUANTA = 9;
 const REGLAS = { normal: { sellos: 3, sub: true, carne: true, verde: 0.27, vel: 0.26 }, hard: { sellos: 2, sub: false, carne: true, verde: 0.22, vel: 0.3 }, nightmare: { sellos: 1, sub: false, carne: false, verde: 0.18, vel: 0.34 } } as const;
 const BLINDADAS_CONTROL = ['blindaje_o', 'blindaje_e', 'control_o', 'control_e'], NUCLEO = ['nucleo_sur', 'nucleo_norte', 'nucleo_oeste', 'nucleo_este'], ESCALERAS = ['puerta_escalera_o_1', 'puerta_escalera_e_1'], CON_ENERGIA = ['puerta_acustica', 'puerta_fria', 'puerta_fria_2'];
 
 export class Laboratorio {
   readonly guardian: Guardian;
   private etapa: EtapaLab; private cerradas = new Set<string>(); private eventos: EventoLab[] = []; private s: number; private t = 0;
-  private aportan: number[] = []; private pide = 0; private cuchillas = [false, false, false, false, false];
+  private aportan: number[] = []; private pide = 0; private signos: number[] = []; private cuchillas = [false, false, false, false, false];
   private carnes: (Carne & { lugar: string })[] = []; private bueno = 0; private numero = 0; private carneDe = new Map<string, string>(); private bloqueo = 0;
   private energia = false; private turb = [0, 1, 2].map(() => ({ aguja: 0, dir: 1, verde: 0.5, de: null as string | null, lista: false }));
   private frascos: { id: string; color: string; de: string | null; usado: boolean }[] = []; private formula: string[] = []; private vertidos: string[] = []; private humo = 0; private relojHumo = 0; private quimico = false;
   private tonos: { nota: number; larga: boolean }[] = []; private van = 0; private sonido = false;
-  private palancas = [0, 0, 0]; private portal = 0; private ultimo = 0; private cruzaron = new Set<string>();
-  private bateria = 100; private cegarEn = 0; private apagados = new Map<number, number>(); private tempo = new Map<string, number>(); private raiz = new Map<string, number>(); private viajes: { id: string; piso: number; t: number }[] = [];
-  private js: JugadorGuardian[] = []; private readonly r: (typeof REGLAS)[DificultadLab];
+  private palancas = [0, 0, 0]; private portal = 0; private readonly ultimo = 0; private cruzaron = new Set<string>();
+  private bateria = 100; private cegarEn = 0; private sirenaEn = 0; private gustos: GustosSirena; private ocupado = new Map<string, number>(); private portales: { faltan: number; en: number; abierto: boolean }[] = []; private invocados = 0; private apagados = new Map<number, number>(); private tempo = new Map<string, number>(); private raiz = new Map<string, number>(); private viajes: { id: string; piso: number; t: number }[] = [];
+  private inicio: EtapaLab = 'subestacion'; private js: JugadorGuardian[] = []; private readonly r: (typeof REGLAS)[DificultadLab];
 
   constructor(private readonly w: WorldCollision, dificultad: DificultadLab, semilla: number) {
     this.r = REGLAS[dificultad]; this.s = semilla >>> 0 || 1; this.guardian = new Guardian(w, dificultad, semilla + 7);
-    this.etapa = this.r.sub ? 'subestacion' : this.r.carne ? 'carne' : 'sellos';
+    this.inicio = this.etapa = this.r.sub ? 'subestacion' : this.r.carne ? 'carne' : 'sellos';
     // carga: una sola combinacion da la suma pedida
     for (;;) {
-      this.aportan = this.mezcla([10, 15, 20, 25, 35, 40, 55, 60]).slice(0, 5);
+      this.aportan = this.mezcla([1, 2, 3, 4, 5, 6, 7, 8]).slice(0, 5);
       const sumas = new Map<number, number>(); for (let m = 1; m < 31; m++) { let q = 0, b = 0; for (let i = 0; i < 5; i++) if (m & (1 << i)) { q += this.aportan[i]; b++; } sumas.set(q, (sumas.get(q) ?? 0) + (b === 3 ? 1 : 100)); }
-      const u = [...sumas].filter(([, k]) => k === 1); if (u.length) { this.pide = u[Math.floor(this.azar() * u.length)][0]; break; }
+      const u = [...sumas].filter(([q, k]) => k === 1 && q >= 8 && q <= 20); if (u.length) { this.pide = u[Math.floor(this.azar() * u.length)][0]; break; }
     }
+    const corre = (this.azar() - 0.5) * 0.12; this.gustos = { fantasma: GUSTO_BASE.fantasma + corre, demonio: GUSTO_BASE.demonio + corre, imitador: GUSTO_BASE.imitador + corre, lobo: GUSTO_BASE.lobo + corre };
+    this.signos = this.mezcla([0, 1, 2, 3, 4, 5, 6, 7]).slice(0, 5);
     // seis carnes que comparten rasgos de a dos, ninguno repetido
     const p = this.mezcla(PELAJES), o = this.mezcla(OJOS), e = this.mezcla(SENAS), n = this.mezcla(NOMBRES), l = this.mezcla([...LUGARES_CARNE]);
     [[0, 0, 0], [0, 0, 1], [0, 1, 0], [1, 0, 0], [1, 1, 0], [0, 1, 1]].forEach(([a, b, c], i) => this.carnes.push({ id: `carne_${i + 1}`, nombre: n[i], pelaje: p[a], ojos: o[b], sena: e[c], lugar: l[i].id }));
@@ -91,15 +101,16 @@ export class Laboratorio {
     const cerca = (p: Punto3, r = ALCANCE): boolean => Math.hypot(j.x - p.x, j.z - p.z) <= r && Math.abs(j.y - p.y) < 1.7;
     const lejos = 'Acércate más.';
     if (this.cruzaron.has(j.id)) return 'Ya cruzaste.';
+    if (a.accion !== 'montacargas') this.ocupado.set(j.id, this.t + 5);
     switch (a.accion) {
       case 'cuchilla':
         if (this.etapa !== 'subestacion' || !(a.n >= 0 && a.n < 5)) return 'Ya no hace falta.';
-        if (!cerca(SUBESTACION)) return lejos;
-        this.cuchillas[a.n] = !this.cuchillas[a.n]; return null;
+        if (!cerca(SUBESTACION, 2.7)) return lejos;
+        this.cuchillas[a.n] = !this.cuchillas[a.n]; return this.carga() > this.pide ? this.saltar('Se pasaron de carga. Saltaron las cuchillas.') : null;
       case 'probar_carga': {
         if (this.etapa !== 'subestacion') return 'Ya no hace falta.';
-        if (!cerca(SUBESTACION)) return lejos;
-        if (this.aportan.reduce((q, v, i) => q + (this.cuchillas[i] ? v : 0), 0) !== this.pide) { this.cuchillas.fill(false); this.eventos.push({ tipo: 'l_chispa' }); this.ruido(SUBESTACION, 45); return 'La carga no es la correcta. Saltaron las cuchillas.'; }
+        if (!cerca(SUBESTACION, 2.7)) return lejos;
+        if (this.carga() !== this.pide) return this.saltar('Falta carga. Saltaron las cuchillas.');
         this.cerrar('entrada', false); this.etapa = this.r.carne ? 'carne' : 'sellos'; this.eventos.push({ tipo: 'l_entrada' }); return null;
       }
       case 'tomar_carne': {
@@ -159,8 +170,14 @@ export class Laboratorio {
       // ---------- capturado ----------
       case 'cegar':
         if (this.etapa !== 'pelea') return 'Los reflectores solo sirven en la pelea.'; if (this.cegarEn > 0) return `Reflectores calientes: ${Math.ceil(this.cegarEn)} s.`;
-        if (!this.guardian.cegar()) return 'Ahora no.'; this.cegarEn = 18; return null;
+        if (this.guardian.enFase() !== 2 && !this.guardian.cegar()) return 'Ahora no.'; this.cegarEn = 18; this.eventos.push({ tipo: 'l_reflectores' }); return null;
       case 'anillo': return this.etapa === 'pelea' && this.guardian.encenderAnillo() ? null : 'El anillo solo sirve cuando el Guardián está en el piso.';
+      case 'sirena': {
+        if (!this.haySirena()) return 'Todavía no hay sirena.';
+        const q = PARLANTES.find((o) => o.id === a.id); if (!q || !(a.tono >= 0 && a.tono <= 1)) return 'No existe.';
+        if (this.sirenaEn > 0) return `La sirena se está enfriando: ${Math.ceil(this.sirenaEn)} s.`; if (!this.gastar(15)) return 'Falta batería.';
+        this.sirenaEn = 5; this.eventos.push({ tipo: 'l_sirena', id: q.id, tono: a.tono, x: q.x, y: q.y, z: q.z }); this.guardian.ruido(q.x, q.y, q.z, 26); return null;
+      }
       case 'telefono': {
         const q = TELEFONOS.find((o) => o.id === a.id); if (!q) return 'No existe.'; if (!this.gastar(20)) return 'Falta batería.';
         this.eventos.push({ tipo: 'l_telefono', id: q.id, x: q.x, y: q.y + 1.4, z: q.z }); this.ruido(q, 26); return null;
@@ -173,6 +190,10 @@ export class Laboratorio {
       }
     }
   }
+  /** El capturado empieza solo con los acertijos: la sirena llega despues del primero. */
+  private haySirena(): boolean { return this.etapa !== this.inicio || this.energia || this.quimico || this.sonido; }
+  private carga(): number { return this.aportan.reduce((q, v, i) => q + (this.cuchillas[i] ? v : 0), 0); }
+  private saltar(motivo: string): string { this.cuchillas.fill(false); this.eventos.push({ tipo: 'l_chispa' }); this.ruido(SUBESTACION, 45); return motivo; }
   private verter(f: { color: string; de: string | null; usado: boolean }): string | null {
     f.de = null; f.usado = true;
     if (f.color !== this.formula[this.vertidos.length]) { this.vertidos = []; for (const q of this.frascos) { q.usado = false; q.de = null; } this.humo = 20; this.eventos.push({ tipo: 'l_humo' }); this.ruido(CAMPANA, 18); return 'Mezcla equivocada. ¡Salgan de Biología!'; }
@@ -182,10 +203,11 @@ export class Laboratorio {
 
   // ---------- cada paso del servidor ----------
   /** jugadores: rescatadores conectados y cargados. Desde la etapa "reunion", tambien el capturado, que ya camina. */
-  tick(dt: number, jugadores: JugadorGuardian[]): EventoLab[] {
+  /** vivos(n): cuantos monstruos del portal n siguen en pie */
+  tick(dt: number, jugadores: JugadorGuardian[], vivos: (n: number) => number = () => 0): EventoLab[] {
     if (this.etapa === 'fin') return this.salida();
     this.t += dt; this.js = jugadores.filter((j) => !this.cruzaron.has(j.id));
-    this.bloqueo = Math.max(0, this.bloqueo - dt); this.cegarEn = Math.max(0, this.cegarEn - dt); this.bateria = Math.min(100, this.bateria + dt * (this.energia ? 2.5 : 1));
+    this.bloqueo = Math.max(0, this.bloqueo - dt); this.cegarEn = Math.max(0, this.cegarEn - dt); this.sirenaEn = Math.max(0, this.sirenaEn - dt); this.bateria = Math.min(100, this.bateria + dt * (this.energia ? 2.5 : 1));
     for (const [p, v] of this.apagados) if (v <= dt) this.apagados.delete(p); else this.apagados.set(p, v - dt);
     for (const [id, v] of this.tempo) if (v <= dt) { this.tempo.delete(id); this.cerrar(id, false); } else this.tempo.set(id, v - dt);
     this.turb.forEach((q, i) => {
@@ -203,28 +225,43 @@ export class Laboratorio {
       if (q && !enPozo(j)) { this.raiz.set(j.id, this.t + 5); this.eventos.push({ tipo: 'l_raiz', jugadorId: j.id }); this.guardian.ruido(q.x, q.y, q.z, 22); }
     }
     this.viajes = this.viajes.filter((v) => { v.t -= dt; const j = this.js.find((o) => o.id === v.id); if (!j) return false; if (v.t > 0) return true; const p = MONTACARGAS[v.piso]; this.eventos.push({ tipo: 'trasladar', jugadorId: v.id, ...p }); return false; });
-    if (!this.guardian.derrotado() || this.etapa === 'pelea') for (const e of this.guardian.tick(dt, this.js, this.energia, (p) => this.apagados.has(p))) { this.eventos.push(e); if (e.tipo === 'g_derrotado') { this.etapa = 'reunion'; for (const id of BLINDADAS_CONTROL) this.cerrar(id, false); this.eventos.push({ tipo: 'l_control_abierto' }); } }
+    if (!this.guardian.derrotado() || this.etapa === 'pelea') for (const e of this.guardian.tick(dt, this.js, this.energia, (p) => this.apagados.has(p))) { this.eventos.push(e); if (e.tipo === 'g_fase' && e.fase === 2) this.portales = PORTALES_POZO.map((_, i) => ({ faltan: 2 + Math.floor(this.js.length / 2), en: 1.5 + i * 2.2, abierto: true })); if (e.tipo === 'g_derrotado') { this.etapa = 'reunion'; this.portal = 1; for (const id of BLINDADAS_CONTROL) this.cerrar(id, false); this.puertasPozo(true); this.eventos.push({ tipo: 'l_control_abierto' }, { tipo: 'desterrar' }); } }
     else this.guardian.tick(dt, [], this.energia);
     if (this.etapa === 'pozo' && this.js.length && this.js.every((j) => enPozo(j))) { this.etapa = 'pelea'; this.guardian.empezarPelea(); this.eventos.push({ tipo: 'l_pelea' }); }
-    if (this.etapa === 'reunion' && this.js.length && this.js.every((j) => salaEn(j.x, j.y, j.z) === 'p3_control')) { this.etapa = 'palancas'; this.puertasPozo(false); this.eventos.push({ tipo: 'l_palancas' }); }
-    if (this.etapa === 'palancas' || this.etapa === 'ultimo') this.tickFinal(dt);
+    if (this.etapa === 'pelea') this.tickPortales(dt, vivos);
+    if (this.etapa === 'reunion') this.tickRegreso();
     return this.salida();
   }
-  private tickFinal(dt: number): void {
-    if (this.etapa === 'palancas') {
-      for (let n = 0; n < 3; n++) if (this.palancas[n] > 0) { this.palancas[n] = Math.max(0, this.palancas[n] - dt); if (!this.palancas[n]) this.eventos.push({ tipo: 'l_palanca', n, arriba: false }); }
-      const arriba = this.palancas.every((v) => v > 0);
-      if (arriba && !this.portal) { this.portal = SEGUNDOS_PORTAL; this.eventos.push({ tipo: 'l_portal_inestable' }); }
-      this.puertasPozo(arriba);
-      if (this.portal) { this.portal -= dt; if (this.portal <= 0) { this.portal = 0; this.palancas.fill(0); this.puertasPozo(false); this.ruido({ x: 0, y: 8.8, z: 6 }, 40); } }
-    } else this.ultimo -= dt;
-    const abierto = this.portal > 0 || this.etapa === 'ultimo';
-    if (abierto) for (const j of this.js) if (Math.abs(j.y - ANILLO.y) < 1.2 && Math.abs(j.x - ANILLO.x) < ANILLO.ancho && Math.abs(j.z - ANILLO.z) < ANILLO.fondo) { this.cruzaron.add(j.id); this.eventos.push({ tipo: 'l_cruzo', jugadorId: j.id }); }
-    this.js = this.js.filter((j) => !this.cruzaron.has(j.id));
-    if (!this.js.length) { this.fin(null); return; }
-    if (this.etapa === 'palancas' && this.js.length === 1 && this.cruzaron.size) { this.etapa = 'ultimo'; this.ultimo = SEGUNDOS_ULTIMO; this.puertasPozo(true); this.eventos.push({ tipo: 'l_ultimo', jugadorId: this.js[0].id }); }
-    if (this.etapa === 'ultimo' && this.ultimo <= 0) this.fin(this.js[0].id);
+  /** Fase 2: cada portal trae unos pocos monstruos, y se cierra cuando caen los suyos. */
+  private tickPortales(dt: number, vivos: (n: number) => number): void {
+    if (this.guardian.enFase() !== 2 || !this.portales.length || dt <= 0) return;
+    const enPie = this.portales.reduce((q, _, n) => q + vivos(n), 0), tope = 1 + this.js.length;
+    let pie = enPie;
+    this.portales.forEach((p, n) => {
+      if (!p.abierto) return;
+      p.en -= dt;
+      if (p.faltan > 0) {
+        if (p.en > 0 || pie >= tope || !this.js.some((j) => enPozo(j))) return;
+        const l = PORTALES_POZO[n]; p.faltan--; p.en = 4; pie++;
+        this.eventos.push({ tipo: 'invocar', id: `portal${n}_${++this.invocados}`, m: (n + p.faltan) % 3 === 2 ? 'fantasma' : 'lobo', x: l.x, y: l.y, z: l.z });
+      } else if (p.en < 2.5 && !vivos(n)) { p.abierto = false; this.eventos.push({ tipo: 'l_portal_cerrado', n }); }
+    });
+    if (this.portales.every((p) => !p.abierto)) { this.portales = []; this.guardian.empezarFinal(); }
   }
+  /** Cayo el Guardian: el anillo queda abierto y todos vuelven a casa por ahi. */
+  private tickRegreso(): void {
+    for (const j of this.js) if (Math.abs(j.y - ANILLO.y) < 1.2 && Math.abs(j.x - ANILLO.x) < ANILLO.ancho && Math.abs(j.z - ANILLO.z) < ANILLO.fondo) { this.cruzaron.add(j.id); this.eventos.push({ tipo: 'l_cruzo', jugadorId: j.id }); }
+    this.js = this.js.filter((j) => !this.cruzaron.has(j.id));
+    if (!this.js.length && this.cruzaron.size) this.fin(null);
+  }
+  /** Tiene las patas metidas en un acertijo: los monstruos le dan aviso. */
+  estaOcupado(j: Punto3 & { id: string; moveMag: number }): boolean {
+    if (j.moveMag > 0.6) return false;
+    if (this.turb.some((q) => q.de === j.id) || (this.ocupado.get(j.id) ?? 0) > this.t) return true;
+    return this.etapa === 'subestacion' && Math.hypot(j.x - SUBESTACION.x, j.z - SUBESTACION.z) < 2.7 && Math.abs(j.y - SUBESTACION.y) < 1.7;
+  }
+  enPelea(): boolean { return this.etapa === 'pelea'; }
+  gustosSirena(): GustosSirena { return this.gustos; }
   private fin(atrapado: string | null): void { this.etapa = 'fin'; this.eventos.push({ tipo: 'fin', atrapado }); }
   /** Ya paso por el portal: no se mueve ni lo atacan. */
   yaCruzo(id: string): boolean { return this.cruzaron.has(id); }
@@ -243,14 +280,14 @@ export class Laboratorio {
   estado(id: string | null): EstadoLab {
     const sellos = { energia: this.energia, quimico: this.quimico, sonido: this.sonido }, c = id === null ? undefined : this.carnes.find((q) => q.id === this.carneDe.get(id)), r2 = (v: number): number => Math.round(v * 100) / 100;
     const e: EstadoLab = {
-      etapa: this.etapa, objetivo: this.objetivo(), energia: this.energia, sellos, faltanSellos: this.faltan(), cerradas: [...this.cerradas], pisosApagados: [...this.apagados.keys()], cuchillas: [...this.cuchillas],
+      etapa: this.etapa, objetivo: this.objetivo(), energia: this.energia, sellos, faltanSellos: this.faltan(), cerradas: [...this.cerradas], pisosApagados: [...this.apagados.keys()], cuchillas: [...this.cuchillas], signos: [...this.signos], carga: this.carga(),
       carnes: this.etapa === 'carne' ? this.carnes.filter((q) => ![...this.carneDe.values()].includes(q.id)).map((q) => `${q.id}@${q.lugar}`) : [], frascos: this.quimico ? [] : this.frascos.filter((q) => !q.de && !q.usado).map(({ id: i, color }) => ({ id: i, color })),
-      turbinas: this.turb.map((q) => ({ lista: q.lista, girando: q.de !== null })), vertidos: [...this.vertidos], notas: this.van, humo: Math.ceil(this.humo), bloqueoLector: Math.ceil(this.bloqueo), palancas: this.palancas.map((v) => Math.ceil(v)), portal: Math.ceil(this.portal), ultimo: Math.max(0, Math.ceil(this.ultimo)), cruzaron: [...this.cruzaron], guardian: this.guardian.snapshot(), montacargas: this.energia,
+      turbinas: this.turb.map((q) => ({ lista: q.lista, girando: q.de !== null })), vertidos: [...this.vertidos], notas: this.van, humo: Math.ceil(this.humo), bloqueoLector: Math.ceil(this.bloqueo), portales: this.portales.flatMap((p, n) => (p.abierto ? [n] : [])), palancas: this.palancas.map((v) => Math.ceil(v)), portal: Math.ceil(this.portal), ultimo: Math.max(0, Math.ceil(this.ultimo)), cruzaron: [...this.cruzaron], guardian: this.guardian.snapshot(), montacargas: this.energia,
     };
     if (c) e.carne = { id: c.id, nombre: c.nombre, pelaje: c.pelaje, ojos: c.ojos, sena: c.sena };
     if (id !== null) { const m = this.frascos.filter((q) => q.de === id).map((q) => q.color); if (m.length) e.frascosMios = m; return e; }
     const b = this.carnes[this.bueno];
-    e.capturado = { bateria: Math.floor(this.bateria), cegarEn: Math.ceil(this.cegarEn) };
+    e.capturado = { bateria: Math.floor(this.bateria), cegarEn: Math.ceil(this.cegarEn), sirenaEn: Math.ceil(this.sirenaEn), haySirena: this.haySirena(), gustos: this.gustos };
     if (this.etapa === 'subestacion') e.capturado.carga = { pide: this.pide, aportan: [...this.aportan] };
     if (this.etapa === 'carne') e.capturado.ficha = { pelaje: b.pelaje, ojos: b.ojos, sena: b.sena, numero: this.numero };
     if (this.etapa === 'sellos') {
@@ -259,14 +296,28 @@ export class Laboratorio {
     }
     return e;
   }
+  /** Hasta donde llegaron, para la hoja del final. parte: 0 a 1 del laboratorio. */
+  resumen(): { parte: number; falto: string } {
+    switch (this.etapa) {
+      case 'subestacion': return { parte: 0, falto: 'Les faltó darle luz a la entrada del laboratorio.' };
+      case 'carne': return { parte: 0.1, falto: 'Ya estaban adentro. Les faltó el carné que abre la escalera.' };
+      case 'sellos': {
+        const f = Math.max(this.faltan(), this.energia ? 0 : 1);
+        return { parte: 0.2 + 0.4 * (1 - f / this.r.sellos), falto: f === 1 ? 'Les faltó un solo sello para abrir el Pozo.' : `Les faltaron ${f} sellos para abrir el Pozo.` };
+      }
+      case 'pozo': return { parte: 0.6, falto: 'El Pozo ya estaba abierto. Les faltó bajar y enfrentar al Guardián.' };
+      case 'pelea': { const v = this.guardian.vidaRestante(); return { parte: 0.65 + 0.3 * (1 - v), falto: v > 0.99 ? 'Llegaron hasta el Guardián, pero le quedaba toda la vida.' : `Al Guardián le quedaba el ${Math.max(1, Math.round(v * 100))} % de la vida.` }; }
+      default: return { parte: 0.97, falto: 'El portal a casa ya estaba abierto. Solo les faltaba cruzar.' };
+    }
+  }
   private objetivo(): string {
     switch (this.etapa) {
       case 'subestacion': return 'Den luz a la entrada desde la subestación, al oeste';
       case 'carne': return 'Busquen el carné que abre la escalera, en Archivo o en Seguridad';
       case 'sellos': return !this.energia ? 'Bajen al sótano y sincronicen las tres turbinas' : this.r.sellos === 2 ? 'Abran un sello en el piso 2: Biología o la Cámara acústica' : !this.quimico && !this.sonido ? 'Abran los dos sellos del piso 2: Biología y la Cámara acústica' : !this.quimico ? 'Falta el sello químico, en Biología' : 'Falta el sello de sonido, en la Cámara acústica';
       case 'pozo': return 'El Pozo está abierto. Bajen todos al sótano';
-      case 'pelea': return 'Alumbren todos los núcleos del Guardián a la vez';
-      case 'reunion': return 'Suban todos a la sala de control, piso 3';
+      case 'pelea': return this.guardian.enFase() === 2 ? 'El Guardián se protegió. Acaben con lo que sale de los portales' : this.guardian.enFase() === 3 ? 'Está desatado: luz a los núcleos y agua encima' : 'Alumbren todos los núcleos del Guardián a la vez';
+      case 'reunion': return this.cruzaron.size ? 'Crucen todos el portal del Pozo' : 'El portal a casa está abierto. Reúnanse en el Pozo y crucen todos';
       case 'palancas': return this.portal > 0 ? 'Uno sostiene las palancas. Los demás, al portal del sótano' : 'Suban las tres palancas';
       case 'ultimo': return '¡Suelta todo y corre al portal!';
       default: return '';

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameHudState } from '../game/types';
+import { TRAZO_ARMA } from './ArmaHud';
+import { ARMAS } from '../shared/armas';
 import './touchControls.css';
 
 /** Iconos propios, todos con el mismo trazo. */
@@ -11,7 +13,6 @@ const TRAZOS = {
   acostarse: <><circle cx="18.5" cy="13.5" r="2.2" /><path d="M16 15.2 8.5 16 3 17.5" /><path d="M2.5 20.500h19" strokeOpacity=".5" /></>,
   maullar: <><path d="M3.5 19V8l3.5 3h4L14.5 8v11a0 0 0 0 1 0 0c-3 2.5-8 2.5-11 0z" /><path d="M7 14.500h.01M11 14.500h.01" strokeWidth="2.6" /><path d="M17.5 11c1.2 1.5 1.2 4 0 5.500M20 8.500c2.3 3 2.3 7.5 0 10.5" /></>,
   mapa: <path d="M3 6.5 9 4l6 2.500L21 4v13.500L15 20l-6-2.500L3 20zM9 4v13.500M15 6.500V20" />,
-  vista: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></>,
   microfono: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.500a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
   bate: <><path d="M20.5 3.500c1.2 1.2.8 2.8-.5 4L11 15.5 8.5 13l8-9c1.2-1.3 2.8-1.7 4-.5z" /><path d="m8.5 13-5 5M11 15.500l-5 5M3 17.5 6.5 21" /></>,
   mano: <path d="M8 12.500V5.700a1.5 1.5 0 0 1 3 0V11V4.200a1.5 1.5 0 0 1 3 0V11V5.700a1.5 1.5 0 0 1 3 0V13V8.700a1.5 1.5 0 0 1 3 0V15a6.5 6.5 0 0 1-6.5 6.500h-1c-2.3 0-3.8-1-5-2.800L4 13.800a1.6 1.6 0 0 1 2.6-1.800z" />,
@@ -19,11 +20,11 @@ const TRAZOS = {
   girar: <><path d="M19.5 12a7.5 7.5 0 1 1-2.5-5.6" /><path d="M20 3v4.500h-4.5" /></>,
   distraer: <path d="M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z" />,
 } as const;
-type IconoId = keyof typeof TRAZOS;
+type IconoId = keyof typeof TRAZOS | 'agua';
 
 const Icono: React.FC<{ id: IconoId }> = ({ id }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {TRAZOS[id]}
+    {id === 'agua' ? TRAZO_ARMA[id] : TRAZOS[id]}
   </svg>
 );
 
@@ -49,9 +50,11 @@ interface BotonProps {
   tam: number;
   arriba?: boolean;
   activo?: boolean;
-  tono?: 'normal' | 'accion' | 'haz' | 'peligro';
+  tono?: 'normal' | 'accion' | 'haz' | 'peligro' | 'arma';
   apagado?: boolean;
   detalle?: string;
+  /** 0 a 100: anillo de carga */
+  carga?: number;
   onPulsar?: () => void;
   /** Botones que se sostienen */
   onSostener?: (si: boolean) => void;
@@ -59,7 +62,7 @@ interface BotonProps {
   onMirar?: (dx: number, dy: number) => void;
 }
 
-const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, activo, tono = 'normal', apagado, detalle, onPulsar, onSostener, onMirar }) => {
+const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, activo, tono = 'normal', apagado, detalle, carga, onPulsar, onSostener, onMirar }) => {
   const dedo = useRef<number | null>(null);
   const ultimo = useRef({ x: 0, y: 0 });
   const [oprimido, setOprimido] = useState(false);
@@ -104,6 +107,7 @@ const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, 
       onContextMenu={(e) => e.preventDefault()}
     >
       <Icono id={icono} />
+      {carga !== undefined && <span className="tc-carga" style={{ '--c': `${carga * 3.6}deg` } as React.CSSProperties} />}
       {detalle && <span className="tc-detalle">{detalle}</span>}
       <span className="tc-nombre" aria-hidden="true">{corto ?? nombre}</span>
     </button>
@@ -120,9 +124,9 @@ interface TouchControlsProps {
   onToggleFlashlight: () => void;
   onToggleCrouch: () => void;
   onToggleProne: () => void;
-  onToggleView: () => void;
   onBatAttack: () => void;
   onAllyDistract: () => void;
+  onArma: (usar: boolean) => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
   onMeow?: () => void;
@@ -347,7 +351,7 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
           <Boton icono="haz" nombre="Aturdir" x={62} y={74} tam={84} tono="haz" activo={hud.flashlightFocused} onSostener={p.onFocusChange} onMirar={mirar} />
         )}
         <Boton icono="agacharse" nombre="Agacharse" x={sinHerramientas ? 52 : 146} y={sinHerramientas ? 60 : 48} tam={52} activo={hud.postura === 'agachado'} onPulsar={p.onToggleCrouch} />
-        <Boton icono="acostarse" nombre="Acostarse" x={sinHerramientas ? 112 : 204} y={sinHerramientas ? 60 : 42} tam={46} activo={hud.postura === 'acostado'} onPulsar={p.onToggleProne} />
+        {hud.postura !== 'de_pie' && <Boton icono="acostarse" nombre="Acostarse" x={sinHerramientas ? 112 : 204} y={sinHerramientas ? 60 : 42} tam={46} activo={hud.postura === 'acostado'} onPulsar={p.onToggleProne} />}
 
         {!sinHerramientas && (
           <>
@@ -366,13 +370,15 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
                 onPulsar={p.onAllyDistract}
               />
             )}
+            {hud.arma && hud.postura !== 'acostado' && (
+              <Boton key={hud.arma.tipo} icono={hud.arma.tipo} nombre={ARMAS[hud.arma.tipo].nombre} corto="Agua" x={158} y={196} tam={56} tono="arma" activo={hud.arma.usando} apagado={hud.arma.carga < 1} carga={hud.arma.carga} onSostener={p.onArma} onMirar={mirar} />
+            )}
             {hud.hasBat && hud.postura === 'de_pie' && <Boton icono="bate" nombre="Bate" x={212} y={102} tam={54} tono="peligro" onPulsar={p.onBatAttack} onMirar={mirar} />}
-            <Boton icono="vista" nombre={hud.cameraView === 'first_person' ? 'Tercera persona' : 'Primera persona'} corto="Cámara" arriba x={30} y={82} tam={42} activo={hud.cameraView === 'first_person'} onPulsar={p.onToggleView} />
-            {hayMapa && <Boton icono="mapa" nombre={mapaAbierto ? 'Guardar mapa' : 'Mapa'} arriba x={126} y={82} tam={42} activo={mapaAbierto} onPulsar={p.onToggleMap} />}
+            {hayMapa && <Boton icono="mapa" nombre={mapaAbierto ? 'Guardar mapa' : 'Mapa'} arriba x={30} y={82} tam={42} activo={mapaAbierto} onPulsar={p.onToggleMap} />}
           </>
         )}
         {mp?.voiceMicActive && hud.settings.voiceMode === 'ptt' && (
-          <Boton icono="microfono" nombre="Hablar" arriba x={174} y={82} tam={42} activo={mp.voiceTransmitting} onSostener={p.onVoiceHoldChange} />
+          <Boton icono="microfono" nombre="Hablar" arriba x={126} y={82} tam={42} activo={mp.voiceTransmitting} onSostener={p.onVoiceHoldChange} />
         )}
       </div>
     </div>

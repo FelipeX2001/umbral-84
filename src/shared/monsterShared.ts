@@ -33,6 +33,12 @@ export type MonsterEvent =
   | { tipo: 'derribado'; jugadorId: string; m: MonsterModel | 'guardian' }
   /** el demonio saca a alguien de su escondite */
   | { tipo: 'descubierto'; jugadorId: string }
+  /** ronda a alguien que esta ocupado: quedan unos segundos para distraerlo */
+  | { tipo: 'acecha'; id: string; jugadorId: string; m: MonsterModel; segundos: number; x: number; y: number; z: number }
+  /** un arma lo espanto */
+  | { tipo: 'huye'; id: string; m: MonsterModel; quien: string; x: number; y: number; z: number }
+  /** vencido: se deshace. Solo los de los portales, y todos cuando cae el Guardian */
+  | { tipo: 'vencido'; id: string; m: MonsterModel; x: number; y: number; z: number }
   | { tipo: 'golpea_puerta'; key: string; x: number; y: number; z: number }
   | { tipo: 'rompe_puerta'; key: string };
 

@@ -10,6 +10,7 @@ import { LUGARES_IMITADOR, MODELO_DE } from '../game/assets/monsters3d/monsterSp
 import type { CatModelId } from '../game/characters';
 import { DISTANCIA_ENVIO, VIDA_MAXIMA } from '../shared/monsterShared';
 import type { MonsterEvent, MonsterSnapshot } from '../shared/monsterShared';
+import { ARMAS, TOLERANCIA_SIRENA, type ArmaId, type GustosSirena } from '../shared/armas';
 
 export type DificultadMonstruos = 'normal' | 'hard' | 'nightmare';
 
@@ -40,6 +41,10 @@ export interface JugadorVisto {
   oculto: boolean;
   /** origen y direccion reales del haz */
   haz?: { o: [number, number, number]; d: [number, number, number] };
+  /** el arma que esta usando ahora mismo, con carga */
+  arma?: ArmaId | null;
+  /** tiene las patas ocupadas en un acertijo: los monstruos le avisan antes de pegar */
+  ocupado?: boolean;
 }
 
 /** Puerta que un demonio puede romper. No incluir muebles ni la puerta trasera con llave. */
@@ -62,6 +67,11 @@ const TIPOS: Record<MonsterModel, Tipo> = {
   fantasma: { patrulla: 0.9, caza: 2.7, busca: 1.4, alcance: 1.9, dano: 18, aturde: 1.2, dura: 5, resiste: 6, radio: 0.4, alto: 1.6, oido: 0.4, vista: 1, correa: 34, descanso: 1.8 },
   imitador: { patrulla: 1, caza: 5, busca: 2.6, alcance: 1.9, dano: 35, aturde: 0.8, dura: 3, resiste: 99, radio: 0.45, alto: 1.4, oido: 1, vista: 1, correa: 40, descanso: 1.3 },
 };
+/** segundos que ronda a alguien ocupado antes de pegar */
+const AVISO: Record<DificultadMonstruos, number> = { normal: 5, hard: 3.8, nightmare: 2.8 };
+/** segundos seguidos de agua para que salga corriendo, y cuanto tarda en volver a molestar */
+const MOJAR = 1.1;
+const SUSTO: Record<DificultadMonstruos, number> = { normal: 14, hard: 9, nightmare: 5 };
 /** calma: segundos en que ignora a todos despues de aturdido. respiro: pausa despues de acertar un golpe. */
 interface Nivel { vel: number; dano: number; oido: number; calma: number; respiro: number }
 const NIVEL: Record<DificultadMonstruos, Nivel> = {
@@ -90,7 +100,7 @@ const VISION_COS = Math.cos((72 * Math.PI) / 180);
 const LUZ_ALCANCE = 14, LUZ_COS = Math.cos((15 * Math.PI) / 180);
 const APAGON = 'demonio_casa';
 
-type Estado = 'patrulla' | 'alerta' | 'caza' | 'buscar' | 'investigar' | 'golpear' | 'puerta' | 'aturdido' | 'aullar' | 'disfraz' | 'imitar' | 'revelar' | 'ido';
+type Estado = 'patrulla' | 'alerta' | 'caza' | 'buscar' | 'investigar' | 'golpear' | 'puerta' | 'aturdido' | 'aullar' | 'disfraz' | 'imitar' | 'revelar' | 'ido' | 'acechar' | 'llamado' | 'huir' | 'vencido';
 interface Punto { x: number; z: number }
 
 interface Monstruo {
@@ -106,9 +116,16 @@ interface Monstruo {
   puerta: string | null; girado: number;
   /** solo el Imitador */
   lugar: string | null; sigMaullido: number;
+  y0: number | undefined;
   /** guion del apagon: recorre la casa una vez y se va */
   guion: boolean; edad: number;
   calma: number; acerto: boolean;
+  /** 0 a 1: que tan mojado esta */
+  efecto: number; quien: string | null;
+  /** ya le aviso a esta persona, hasta que tiempo vale */
+  aviso: string | null; avisoHasta: number;
+  /** llamado por portales del Guardian: caen facil y no vuelven */
+  invocado: boolean;
 }
 
 interface Vida { vida: number; invulnerable: number; sinDano: number }
@@ -129,6 +146,8 @@ export class MonsterDirector {
   private jugadores: JugadorVisto[] = [];
   private escondidos = new Map<string, boolean>();
   private readonly nivel: Nivel;
+  private readonly dificultad: DificultadMonstruos;
+  private desterrados = false;
 
   /**
    * @param w colisiones de ESTA sala
@@ -143,6 +162,7 @@ export class MonsterDirector {
     private readonly puertas: () => PuertaMonstruo[] = () => [],
     private readonly mundo: MundoMonstruos = BOSQUE,
   ) {
+    this.dificultad = dificultad;
     this.nivel = NIVEL[dificultad];
     this.s = semilla >>> 0 || 1;
     this.ultimoGato = gatoInicial;
@@ -170,12 +190,47 @@ export class MonsterDirector {
   }
 
   /** Un maullido real. El Imitador lo copia, y puede contestar. */
-  maullido(catId: CatModelId, x: number, z: number, susurro = false, y?: number): void {
+  maullido(catId: CatModelId, x: number, z: number, susurro = false, y?: number, quien?: string): void {
     this.ultimoGato = catId;
+    // Quien maulla cerca se roba la atencion: asi se cubre a un companero
+    if (quien && !susurro) for (const e of this.monstruos) {
+      if (e.presa === null || e.presa === quien || (e.estado !== 'caza' && e.estado !== 'acechar' && e.estado !== 'alerta')) continue;
+      if (Math.hypot(e.x - x, e.z - z) > 17 || Math.abs(e.y - (y ?? e.y)) > 3 || this.lejosDeCasa(e, x, z)) continue;
+      e.presa = quien; e.visto = { x, z }; e.perdido = 0; e.camino = null; this.pon(e, 'caza');
+    }
     this.ruido(x, z, susurro ? 4 : RUIDO.maullido, y);
     const im = this.monstruos.find((e) => e.m === 'imitador');
     if (im && im.estado === 'disfraz' && !susurro && Math.hypot(im.x - x, im.z - z) < 45) im.sigMaullido = Math.min(im.sigMaullido, this.t + 1.8 + this.azar() * 1.8);
   }
+
+  /**
+   * Sirena del capturado. Si el tono es el que le gusta a un monstruo, se va para alla y olvida a quien perseguia.
+   * Casi: solo voltea a mirar. Devuelve cuantos fueron y cuantos voltearon.
+   */
+  sirena(x: number, y: number, z: number, tono: number, radio: number, gustos: GustosSirena): { van: number; miran: number } {
+    let van = 0, miran = 0;
+    for (const e of this.monstruos) {
+      if (e.estado === 'ido' || e.estado === 'vencido' || e.estado === 'huir' || e.invocado || Math.abs(e.y - y) > 3 || Math.hypot(e.x - x, e.z - z) > radio) continue;
+      const falla = Math.abs(tono - gustos[e.m]);
+      if (falla <= TOLERANCIA_SIRENA) { van++; e.presa = null; e.camino = null; e.luz = 0; e.visto = { x, z }; e.espera = 0; this.pon(e, 'llamado', e.m === 'fantasma' ? 'flotar' : 'reposo'); }
+      else if (falla <= TOLERANCIA_SIRENA * 3) { miran++; if (this.libre(e)) { e.espera = Math.max(e.espera, 2); e.yaw = Math.atan2(x - e.x, z - e.z); } }
+    }
+    return { van, miran };
+  }
+
+  /** Los que salen de los portales en la pelea: persiguen de una y caen facil. */
+  invocar(id: string, m: 'lobo' | 'fantasma', x: number, y: number, z: number): void {
+    const e = this.crear(id, m, [{ x, z }], y), t = TIPOS[m];
+    e.t = { ...t, dano: Math.round(t.dano * 0.4), caza: t.caza * 0.72, aturde: 0.7, resiste: 0, descanso: t.descanso * 1.8 };
+    e.invocado = true;
+    const j = [...this.jugadores].filter((q) => Math.abs(q.y - y) < 3).sort((a, b) => this.cazadores(a.id, e) - this.cazadores(b.id, e))[0];
+    if (j) { e.presa = j.id; e.visto = { x: j.x, z: j.z }; this.pon(e, 'alerta', m === 'fantasma' ? 'aparecer' : 'reposo'); this.eventos.push({ tipo: 'alerta', id, m, x, y, z }); }
+  }
+  quedan(prefijo: string): number { return this.monstruos.filter((e) => e.id.startsWith(prefijo) && e.estado !== 'vencido' && e.estado !== 'ido').length; }
+  /** Reflectores del Pozo: aturden a los invocados. */
+  cegarInvocados(): void { for (const e of this.monstruos) if (e.invocado && e.estado !== 'vencido') { e.presa = null; this.pon(e, 'aturdido', 'aturdido'); } }
+  /** Cayo el Guardian: se acaban todos. */
+  desterrar(): void { this.desterrados = true; for (const e of this.monstruos) if (e.estado !== 'ido' && e.estado !== 'vencido') this.vencer(e); }
 
   /** Al recoger la llave: un demonio recorre la planta baja de la casa y se va. */
   apagon(): void {
@@ -212,9 +267,9 @@ export class MonsterDirector {
   snapshot(x?: number, z?: number): MonsterSnapshot[] {
     const r: MonsterSnapshot[] = [], q = (v: number): number => Math.round(v * 100) / 100;
     for (const e of this.monstruos) {
-      if (e.estado === 'ido') continue;
+      if (e.estado === 'ido' || (e.estado === 'vencido' && e.reloj > 1.2)) continue;
       if (x !== undefined && z !== undefined && Math.hypot(e.x - x, e.z - z) > DISTANCIA_ENVIO) continue;
-      const a = e.estado === 'aturdido' ? 3 : e.estado === 'caza' || e.estado === 'golpear' || e.estado === 'puerta' ? 2 : e.estado === 'alerta' || e.estado === 'buscar' || e.estado === 'investigar' ? 1 : 0;
+      const a = e.estado === 'aturdido' ? 3 : e.estado === 'vencido' ? 3 : e.estado === 'caza' || e.estado === 'golpear' || e.estado === 'puerta' || e.estado === 'acechar' ? 2 : e.estado === 'huir' || e.estado === 'llamado' || e.estado === 'alerta' || e.estado === 'buscar' || e.estado === 'investigar' ? 1 : 0;
       r.push({ id: e.id, m: e.m, x: q(e.x), y: q(e.y), z: q(e.z), yaw: q(e.yaw), c: e.clip, n: e.n, v: q(e.vel), a });
     }
     return r;
@@ -245,7 +300,7 @@ export class MonsterDirector {
         continue;
       }
       this.pensar(e, dt, i);
-      if (e.guion && e.estado === 'ido') this.monstruos.splice(i, 1);
+      if ((e.guion || e.invocado) && e.estado === 'ido') this.monstruos.splice(i, 1);
     }
     this.separar();
     const r = this.eventos;
@@ -269,7 +324,7 @@ export class MonsterDirector {
       id, m, t: TIPOS[m], x: p.x, z: p.z, y: this.w.pisoEn(p.x, p.z, (y0 ?? this.mundo.terreno(p.x, p.z)) + 0.3), yaw: 0, ruta, paso: 0, centro: c,
       estado: 'patrulla', reloj: 0, presa: null, visto: { ...p }, perdido: 0, luz: 0, resiste: 0,
       camino: null, sigRuta: 0, trabado: 0, clip: m === 'fantasma' ? 'flotar' : 'reposo', n: 0, vel: 0, golpeo: false, espera: this.azar() * 3,
-      sigAullido: 0, puerta: null, girado: 0, lugar: null, sigMaullido: 0, guion: false, edad: 0, calma: 0, acerto: false,
+      sigAullido: 0, puerta: null, girado: 0, lugar: null, sigMaullido: 0, y0, guion: false, edad: 0, calma: 0, acerto: false, efecto: 0, quien: null, aviso: null, avisoHasta: 0, invocado: false,
     };
     this.monstruos.push(e);
     return e;
@@ -284,6 +339,7 @@ export class MonsterDirector {
   /** esta tranquilo y puede atender un ruido */
   private libre(e: Monstruo): boolean { return e.estado === 'patrulla' || e.estado === 'buscar' || e.estado === 'investigar'; }
   private lejosDeCasa(e: Monstruo, x: number, z: number): boolean {
+    if (e.invocado) return false;
     if (e.guion) return !(Math.abs(x) < 7 && z > -5 && z < 14);
     return Math.hypot(x - e.centro.x, z - e.centro.z) > e.t.correa || this.mundo.zonaSegura(x, z, e.y);
   }
@@ -319,11 +375,23 @@ export class MonsterDirector {
   }
   /** Maximo dos monstruos persiguen a la misma persona. */
   private cazadores(id: string, menos: Monstruo): number {
-    return this.monstruos.reduce((n, e) => n + (e !== menos && e.presa === id && (e.estado === 'caza' || e.estado === 'golpear' || e.estado === 'alerta') ? 1 : 0), 0);
+    return this.monstruos.reduce((n, e) => n + (e !== menos && e.presa === id && (e.estado === 'caza' || e.estado === 'golpear' || e.estado === 'alerta' || e.estado === 'acechar') ? 1 : 0), 0);
   }
 
   private pensar(e: Monstruo, dt: number, i: number): void {
     e.reloj += dt; e.edad += dt;
+    if (e.estado === 'vencido') { e.vel = 0; if (e.reloj > 1.3) { this.pon(e, 'ido', e.m === 'imitador' ? 'disfraz' : e.m === 'fantasma' ? 'flotar' : 'reposo'); } return; }
+    if (e.estado === 'ido' && (e.m !== 'imitador' || e.invocado || this.desterrados)) return;
+    if (e.invocado) {
+      // Los de los portales nunca se rinden ni se quedan atascados: la pelea depende de ellos
+      if (e.edad > 50) { this.vencer(e); return; }
+      if (this.libre(e) && e.reloj > 1.2) {
+        const j = this.jugadores.filter((q) => Math.abs(q.y - e.y) < 3 && this.valido(q)).sort((p, q) => Math.hypot(p.x - e.x, p.z - e.z) - Math.hypot(q.x - e.x, q.z - e.z))[0];
+        if (j) { e.presa = j.id; e.visto = { x: j.x, z: j.z }; e.perdido = 0; e.camino = null; this.pon(e, 'caza'); }
+      }
+    }
+    if (this.recibirArma(e, dt)) return;
+    if (e.estado === 'huir') { this.huir(e, dt); return; }
     // el del apagon nunca se queda a vivir en la casa
     if (e.guion && e.edad > 110 && this.libre(e)) { this.pon(e, 'ido'); return; }
     e.resiste = Math.max(0, e.resiste - dt);
@@ -331,6 +399,13 @@ export class MonsterDirector {
     if (e.m === 'imitador') { if (this.pensarImitador(e, dt)) return; }
     this.recibirLuz(e, dt);
     switch (e.estado) {
+      case 'llamado': {
+        const d = this.ir(e, e.visto.x, e.visto.z, e.t.busca * 1.35, dt); this.andar(e);
+        if (d < 1.6) { e.vel = 0; e.espera += dt; this.anima(e, e.m === 'fantasma' ? 'flotar' : e.m === 'lobo' ? 'olfatear' : 'reposo'); }
+        if (e.espera > 9 || e.reloj > 26) { e.espera = 0; e.calma = 3; this.volver(e); }
+        return;
+      }
+      case 'acechar': this.acechar(e, dt); return;
       case 'patrulla': case 'buscar': case 'investigar': {
         if ((this.cuadro + i) % 2 === 0 && this.percibir(e)) return;
         if (e.estado === 'patrulla') this.patrullar(e, dt); else this.rastrear(e, dt);
@@ -397,7 +472,7 @@ export class MonsterDirector {
     this.pon(e, 'investigar');
   }
   private buscar(e: Monstruo): void { e.presa = null; e.camino = null; e.espera = 0; this.pon(e, 'buscar'); }
-  private soltar(e: Monstruo): void { e.presa = null; e.camino = null; if (e.estado === 'caza' || e.estado === 'alerta' || e.estado === 'golpear' || e.estado === 'puerta') this.buscar(e); }
+  private soltar(e: Monstruo): void { e.presa = null; e.camino = null; if (e.estado === 'caza' || e.estado === 'alerta' || e.estado === 'golpear' || e.estado === 'puerta' || e.estado === 'acechar') this.buscar(e); }
   private volver(e: Monstruo): void {
     e.presa = null; e.camino = null; this.pon(e, 'patrulla');
     let d = Infinity;
@@ -449,6 +524,11 @@ export class MonsterDirector {
       if (this.oye(e, j)) { e.visto = { x: j.x, z: j.z }; e.perdido = Math.min(e.perdido, 1.2); }
       if (e.perdido > (e.m === 'fantasma' ? 1.2 : 2.6)) { this.buscar(e); return; }
     }
+    // Tiene las patas ocupadas: lo ronda unos segundos antes de pegarle
+    if (j.ocupado && d < 4.6 && Math.abs(j.y - e.y) < 1.5 && !(e.aviso === j.id && this.t < e.avisoHasta)) {
+      const seg = AVISO[this.dificultad];
+      this.pon(e, 'acechar'); this.eventos.push({ tipo: 'acecha', id: e.id, jugadorId: j.id, m: e.m, segundos: seg, x: e.x, y: e.y, z: e.z }); return;
+    }
     if (d < e.t.alcance && Math.abs(j.y - e.y) < 1.5 && this.despejado(e, j)) { this.pon(e, 'golpear', 'atacar'); e.golpeo = false; e.acerto = false; return; }
     let tx = e.visto.x, tz = e.visto.z;
     // el segundo lobo rodea en vez de seguir al primero
@@ -467,6 +547,52 @@ export class MonsterDirector {
     if (e.trabado > 3.5) this.buscar(e);
   }
 
+  /** Da vueltas alrededor de alguien ocupado. Si nadie lo distrae, ataca. */
+  private acechar(e: Monstruo, dt: number): void {
+    const j = this.jugador(e.presa);
+    if (!j || !this.valido(j) || j.oculto) { this.soltar(e); if (e.estado === 'acechar') this.buscar(e); return; }
+    if (e.reloj > AVISO[this.dificultad]) { e.aviso = j.id; e.avisoHasta = this.t + 14; e.visto = { x: j.x, z: j.z }; e.perdido = 0; this.pon(e, 'caza'); return; }
+    const a = Math.atan2(e.x - j.x, e.z - j.z) + 0.5 * (e.id.length % 2 ? 1 : -1);
+    if (e.m === 'lobo' || e.m === 'demonio') this.ir(e, j.x + Math.sin(a) * 4.2, j.z + Math.cos(a) * 4.2, 1.5, dt); else e.vel = 0;
+    this.girar(e, Math.atan2(j.x - e.x, j.z - e.z), dt * 9);
+    this.andar(e, true);
+  }
+
+  // ---------- la pistola de agua ----------
+  /** true si ya resolvio este tick */
+  private recibirArma(e: Monstruo, dt: number): boolean {
+    if (e.estado === 'huir' || e.estado === 'ido' || e.estado === 'aullar' && e.reloj < 0.3) return false;
+    const j = this.jugadores.find((q) => q.arma && this.apunta(e, q, q.arma));
+    if (!j) { e.efecto = Math.max(0, e.efecto - dt * 0.55); return false; }
+    e.efecto += dt / (MOJAR * (e.invocado ? 0.6 : 1)); e.quien = j.id;
+    if (e.efecto < 1) return false;
+    e.efecto = 0;
+    if (e.invocado) { this.vencer(e); return true; } // solo los de los portales se deshacen
+    this.eventos.push({ tipo: 'huye', id: e.id, m: e.m, quien: j.id, x: e.x, y: e.y, z: e.z });
+    e.presa = null; e.camino = null; this.pon(e, 'huir', e.m === 'imitador' ? 'correr' : undefined);
+    return true;
+  }
+  private apunta(e: Monstruo, j: JugadorVisto, a: ArmaId): boolean {
+    if (!j.haz || j.oculto || Math.abs(j.y - e.y) > 3) return false;
+    const i = ARMAS[a], [ox, oy, oz] = j.haz.o, [dx, , dz] = j.haz.d;
+    // se compara solo a lo ancho: en celular apuntar arriba y abajo es dificil
+    const vx = e.x - ox, vz = e.z - oz, d = Math.hypot(vx, vz), l = Math.hypot(dx, dz) || 1;
+    if (d > i.alcance) return false;
+    if (d > 1 && (vx * dx + vz * dz) / (d * l) < i.cos) return false;
+    return this.w.seVe(ox, oy, oz, ox + vx * 0.95, e.y + e.t.alto * 0.7, oz + vz * 0.95);
+  }
+  private vencer(e: Monstruo): void {
+    e.presa = null; e.camino = null;
+    this.eventos.push({ tipo: 'vencido', id: e.id, m: e.m, x: e.x, y: e.y, z: e.z });
+    this.pon(e, 'vencido', 'aturdido');
+  }
+  private huir(e: Monstruo, dt: number): void {
+    const j = this.jugador(e.quien) ?? this.jugadores[0];
+    const a = j ? Math.atan2(e.x - j.x, e.z - j.z) : e.yaw;
+    const [x, z] = [0, 0.7, -0.7, 1.4, -1.4].map((q) => [e.x + Math.sin(a + q) * 5, e.z + Math.cos(a + q) * 5]).find(([px, pz]) => this.w.cabe(px, pz, this.w.pisoEn(px, pz, e.y), e.t.radio, e.t.alto)) ?? [e.centro.x, e.centro.z];
+    this.ir(e, x, z, e.t.caza * 1.05, dt); this.andar(e);
+    if (e.reloj > 5) { e.calma = SUSTO[this.dificultad]; e.aviso = null; this.volver(e); }
+  }
   private golpear(e: Monstruo, dt: number): void {
     const info = MONSTER_INFO[e.m], dura = info.clips.atacar.dura, j = this.jugador(e.presa);
     e.vel = 0;
@@ -527,13 +653,14 @@ export class MonsterDirector {
   }
 
   private recibirLuz(e: Monstruo, dt: number): void {
-    if (e.estado === 'aturdido' || e.estado === 'ido') return;
+    if (e.estado === 'aturdido' || e.estado === 'ido' || e.estado === 'llamado') return;
     let luces = 0;
     if (e.resiste <= 0) for (const j of this.jugadores) if (this.alumbra(e, j)) luces++;
     if (!luces) { e.luz = Math.max(0, e.luz - dt * 0.6); return; }
     e.luz += dt * (luces > 1 ? 1.5 : 1); // dos linternas ayudan, pero no suman infinito
     if (e.luz < e.t.aturde) return;
     e.luz = 0; e.presa = null; e.camino = null;
+    if (e.invocado) { this.vencer(e); return; } // la luz basta con los de los portales
     this.eventos.push({ tipo: 'aturdido', id: e.id, m: e.m, x: e.x, y: e.y, z: e.z });
     this.pon(e, 'aturdido', 'aturdido');
   }
@@ -607,6 +734,7 @@ export class MonsterDirector {
         else if (e.reloj > 9) this.pon(e, 'ido', 'disfraz');
         return true;
       }
+      case 'llamado': case 'acechar': return false;
       case 'caza': if (e.espera + dt > 14) { e.espera = 0; this.buscar(e); return true; } e.espera += dt; return false;
       default: return false;
     }
@@ -622,7 +750,8 @@ export class MonsterDirector {
     if (e.m === 'fantasma') { // atraviesa arboles, rocas y paredes
       const p = Math.min(d, vel * dt), nx = e.x + ((x - e.x) / d) * p, nz = e.z + ((z - e.z) / d) * p;
       if (nx > this.mundo.limites.x0 + 3 && nx < this.mundo.limites.x1 - 3 && nz > this.mundo.limites.z0 + 3 && nz < this.mundo.limites.z1 - 3) { e.x = nx; e.z = nz; }
-      const piso = Math.max(-0.2, this.w.pisoEn(e.x, e.z, e.y + 0.3));
+      const suelo = this.w.pisoEn(e.x, e.z, e.y + 0.3);
+      const piso = e.y > -2 ? Math.max(-0.2, suelo) : suelo; // el tope es para el agua del lago, no para el sótano
       e.y += lim(piso - e.y, -2 * dt, 2 * dt);
       this.girar(e, Math.atan2(x - e.x, z - e.z), dt * 3); e.vel = vel;
       return d - p;

@@ -27,6 +27,9 @@
 .tc-haz.activo, .tc-haz.oprimido { background: #8fd2ff; border-color: #e6f6ff; color: #06263f; }
 .tc-accion { background: #f2e6c8; border-color: #fff8e4; color: #2a1608; opacity: 1; }
 .tc-accion.activo, .tc-accion.oprimido { background: #f5b942; }
+.tc-arma { border-color: rgba(255, 210, 63, .8); background: rgba(74, 52, 8, .66); color: #ffe9a8; }
+.tc-arma.activo, .tc-arma.oprimido { background: #ffd23f; color: #2a1c02; border-color: #fff6d0; }
+.tc-carga { position: absolute; inset: -6px; border-radius: 30%; pointer-events: none; background: conic-gradient(#58c4f5 var(--c), rgba(255, 255, 255, .16) 0); -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); padding: 4px; }
 .tc-peligro { border-color: rgba(240, 110, 95, .75); background: rgba(92, 20, 18, .62); color: #ffdcd6; }
 .tc-detalle { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-size: 17px; background: rgba(8, 13, 25, .7); border-radius: inherit; }
 .tc-nombre { display: none; position: absolute; top: 100%; margin-top: 1px; left: 50%; transform: translateX(-50%); font-size: 11px; line-height: 1.1; font-weight: 600; white-space: nowrap; color: #fff; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
@@ -60,3 +63,8 @@
 /* Los subtitulos van entre los dos pulgares; en vertical, encima de los botones */
 .hud-subtitulo-tactil { bottom: 10px; width: min(400px, calc(100vw - 400px)); padding: 6px 12px; pointer-events: none; }
 @media (orientation: portrait) { .hud-subtitulo-tactil { bottom: 280px; width: min(420px, 92vw); } }
+
+/* Un mensaje nuevo se asoma junto al boton del chat */
+.hud-mensaje { width: max-content; max-width: min(300px, 80vw); margin: 0 0 6px; padding: 7px 12px; border-radius: 8px; background: rgba(4, 13, 10, .9); border: 1px solid rgba(52, 211, 153, .5); color: #e4f5ec; font-size: 13px; line-height: 1.3; overflow-wrap: anywhere; }
+.hud-mensaje b { color: #6ee7b7; }
+.hud-mensaje.tactil { position: absolute; right: 50px; top: 0; max-width: min(230px, 46vw); font-size: 12px; pointer-events: none; }

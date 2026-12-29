@@ -35,10 +35,9 @@ import {
   WALKIE_SIGNAL_DURATION_SEC,
 } from './assets/walkieModel';
 import { abrirPorton, INICIOS_PUEBLO, PUNTO_CAMPANA, PUNTO_PLANTA } from './assets/town3d/townLayout';
-import { LARGA_MS, objetivoLab, type ObjetivoLab } from './assets/lab3d/labInteraccion';
-import { BOCINAS, INICIOS_LAB, TELEFONOS, TURBINAS, pisoDe } from './assets/lab3d/labLayout';
+import { LARGA_MS, objetivoLab, type MiraLab, type ObjetivoLab } from './assets/lab3d/labInteraccion';
+import { BOCINAS, INICIOS_LAB, LAVAMANOS, PARLANTES, SUBESTACION, TELEFONOS, TURBINAS, pisoDe } from './assets/lab3d/labLayout';
 import type { AccionLab, EstadoLab } from './assets/lab3d/labMision';
-import { encuadrarCamaraLab, soltarCamaraLab } from '../components/lab/encuadreCamaraLab';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
@@ -78,6 +77,11 @@ import { HidingSpotController, Level2OtherSideScene } from './levels/level2Other
 import { PrologueStage } from './levels/prologueStage';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
 import { LabStage } from './levels/labStage';
+import { RegresoCasa } from './levels/regresoCasa';
+import { ArmasVista } from './entities/armasVista';
+import { ARMAS, type AccionArma, type ArmasEstado } from '../shared/armas';
+import { HIDRANTES } from './assets/town3d/townLayout';
+import { LabCabina, type ZonaCabina } from './levels/labCabina';
 import { prefetchTownBuffers, TownStage } from './levels/townStage';
 import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient, type LabInicioPayload } from './net/multiplayerClient';
@@ -431,9 +435,25 @@ export class GameEngine {
   private labEstado: EstadoLab | null = null;
   private labUltimoInicio: LabInicioPayload | null = null;
   private labCamara: string | null = null;
-  private labMarco: HTMLElement | null = null;
-  private labMarcoClave = '';
-  private labPanel: 'subestacion' | 'montacargas' | null = null;
+  private labCabina: LabCabina | null = null;
+  /** La escena final: de vuelta en la casa, de dia */
+  private regreso: RegresoCasa | null = null;
+  private regresoSeq = 0;
+  // Armas de juguete: pueblo y laboratorio
+  private armasVista: ArmasVista | null = null;
+  private armas: ArmasEstado = { sueltas: [], mia: null };
+  private armaTocada = false;
+  private armaMouse = false;
+  private usandoArma = false;
+  private sigSoplo = 0;
+  private acecho: { texto: string; mio: boolean; hasta: number } | null = null;
+  private readonly _armaMano = new THREE.Vector3();
+  private readonly _armaDir = new THREE.Vector3();
+  private labMonitorEn = 0;
+  private labBocinaOida = '';
+  /** Lo pone la interfaz: abrir el chat al levantar el telefono del escritorio */
+  public onTelefonoLab: (() => void) | null = null;
+  private labPanel: 'montacargas' | null = null;
   private labObjetivo: ObjetivoLab | null = null;
   private labSostiene: { modo: 'mantener' | 'bocina'; id: string; nota: number; desde: number } | null = null;
   private labToqueSostenido = false;
@@ -684,6 +704,7 @@ export class GameEngine {
       this.settings.sfxVolume,
       this.settings.voiceVolume,
     );
+    this.audio.escucharGestos(true);
 
     this.voiceChat = new VoiceChatManager({
       audio: this.audio,
@@ -3162,9 +3183,14 @@ export class GameEngine {
 
       onLabEstado: (estado) => {
         if (!this.isMultiplayer || !this.labActive) return;
+        if (this.labEstado?.capturado && !this.labEstado.capturado.haySirena && estado.capturado?.haySirena) {
+          this.audio.playRadioPowerUp();
+          this.labAviso = 'Se prendió la sirena del escritorio. Sirve para llamar a los monstruos lejos de tu equipo.';
+          this.labAvisoHasta = this.elapsed + 8;
+        }
         this.labEstado = estado;
         this.labStage?.isLoaded && this.labStage.aplicarEstado(estado);
-        if (this.labPanel === 'subestacion' && estado.etapa !== 'subestacion') this.labPanel = null;
+        this.labCabina?.aplicarEstado(estado);
         if (this.townWaitingOthers && this.townReadySent) {
           this.townWaitingOthers = false;
           this.townTransitioning = false;
@@ -3182,6 +3208,17 @@ export class GameEngine {
       onLabEvento: (evento) => {
         if (!this.isMultiplayer || !this.labActive) return;
         this.manejarLabEvento(evento);
+      },
+
+      onArmasEstado: (estado) => {
+        const antes = this.armas.mia?.tipo;
+        this.armas = estado;
+        if (estado.mia && estado.mia.tipo !== antes) {
+          const a = ARMAS[estado.mia.tipo];
+          this.audio.playItemPickup();
+          this.showSubtitle({ speaker: a.nombre.charAt(0).toUpperCase() + a.nombre.slice(1), text: `${a.consejo} ${this.isTouchDevice ? 'Mantén su botón para usarla.' : 'Mantén E o clic derecho para usarla.'}`, tone: 'ally' }, 6);
+        }
+        this.emitHud();
       },
 
       onLabAviso: (texto) => {
@@ -3260,6 +3297,17 @@ export class GameEngine {
         if (!this.isMultiplayer) return;
         const st = client.getState();
         if (st.myRole === 'capturado' && !(this.labActive && this.labCamara !== null)) return;
+        if (event.tipo === 'vencido') {
+          this.monsterView.vencer(event.id);
+          this.armasVista?.nube(event.x, event.y, event.z, event.m === 'fantasma' ? 0xa8c9d8 : event.m === 'imitador' ? 0xb8527a : 0x4b4660);
+        }
+        if (event.tipo === 'acecha') {
+          const mio = event.jugadorId === st.playerId;
+          const cual = event.m === 'lobo' ? 'Un lobo' : event.m === 'fantasma' ? 'Un fantasma' : event.m === 'imitador' ? 'El Imitador' : 'Un demonio';
+          const quien = st.room?.players.find((q) => q.id === event.jugadorId)?.name ?? 'tu amigo';
+          this.acecho = { mio, texto: mio ? `${cual} te está rondando. ¡Pide ayuda!` : `${cual} ronda a ${quien}. ¡Maúlla y llámalo!`, hasta: this.elapsed + event.segundos };
+          this.emitHud();
+        }
         this.monsterView.evento(event, this.audio);
 
         if ('jugadorId' in event && event.jugadorId === st.playerId) {
@@ -3515,6 +3563,7 @@ export class GameEngine {
           document.exitPointerLock?.();
         }
         this.clearInputs();
+        if (this.labActive && !client.getState().victory?.laboratorio?.atrapado) void this.volverACasa();
         this.emitHud();
       },
 
@@ -3628,10 +3677,6 @@ export class GameEngine {
       onTimeUp: () => {
         if (!this.isMultiplayer && !this.mpLoadingActive) return;
         this.exitMultiplayerMatch(true);
-        this.showSubtitle(
-          { speaker: 'El Otro Lado', text: 'Se acabó el tiempo de la partida.', tone: 'warning' },
-          4.5,
-        );
         this.emitHud();
       },
 
@@ -4037,7 +4082,85 @@ export class GameEngine {
 
   // ---------- Laboratorio Meridiano ----------
 
+  /** Todos cruzaron el anillo: se carga el patio de la casa y salen por un portal, de dia. */
+  private async volverACasa(): Promise<void> {
+    const seq = ++this.regresoSeq;
+    const sala = this.mpClient?.getState().room;
+    if (!sala) return;
+    this.cinematicFade = 1;
+    this.subtitle = null;
+    this.subtitleTimer = 0;
+    this.acecho = null;
+    try {
+      await this.level1Scene.loadIntroAssets(this.settings.quality, this.renderer.capabilities.getMaxAnisotropy());
+      if (!this.prologueStage.isLoaded) await this.prologueStage.load(this.renderer.capabilities.getMaxAnisotropy());
+    } catch {
+      // Sin los modelos de la casa igual se ve el patio con la piscina
+    }
+    if (seq !== this.regresoSeq || this.disposed || !this.labActive) return;
+    this.dejarCamaraLab();
+    this.labStage?.setVisible(false);
+    this.monsterView.clear();
+    this.remotePlayers.clear();
+    if (this.armasVista) { this.armasVista.dispose(); this.armasVista = null; }
+    this.flashlight.intensity = 0;
+    this.flashlightBeamCone.visible = false;
+    this.setIntroSceneMode('pool_day');
+    this.level1Scene.setCastVisible(false);
+    this.level1Scene.setDemonVisible(false);
+    this.level1Scene.setAbyssStain(0, 0);
+    this.level1Scene.setWaterStill(true);
+    this.applyPrologueSkyAndWater(0);
+    this.moonLight.shadow.autoUpdate = true;
+    this.scene.environmentIntensity = 0.3;
+    if (this.prologueStage.isLoaded) {
+      this.level1Scene.setOldShackMeshesVisible(false);
+      this.level1Scene.setHouseDoorsOpenForPrologue(true);
+      this.prologueStage.reset();
+      this.prologueStage.setVisible(true);
+    }
+    const gatos = sala.players.slice(0, 5).map((p) =>
+      this.library.createCatRig(p.catId, this.textures.contactShadow, { withBat: false, showFlashlight: false }),
+    );
+    this.regreso = new RegresoCasa(gatos);
+    this.scene.add(this.regreso.grupo);
+    this.audio.setMode('title');
+    this.audio.setCicadasActive(true, false, 0.045);
+    this.emitHud();
+  }
+
+  private actualizarRegreso(dt: number): void {
+    const r = this.regreso;
+    if (!r) return;
+    this.cinematicFade = Math.max(0, this.cinematicFade - dt / 1.2);
+    this.level1Scene.updateWater(this.elapsed, 0);
+    const antes = r.listo;
+    r.update(dt, this.elapsed, this.reducedMotion, this.camera, (s, i) => {
+      if (s === 'sale') this.audio.playProloguePortalCross();
+      else if (s === 'cierra') this.audio.playPolePowerDown();
+      else this.audio.playCatMeow(this.mpClient?.getState().room?.players[i]?.catId ?? this.selectedCatId, 'relief');
+    });
+    if (antes !== r.listo) this.emitHud();
+  }
+
+  private cerrarRegreso(): void {
+    this.regresoSeq++;
+    if (!this.regreso) return;
+    this.regreso.dispose();
+    this.regreso = null;
+    this.prologueStage.reset();
+    this.prologueStage.setVisible(false);
+    this.level1Scene.setCastVisible(true);
+    this.level1Scene.setOldShackMeshesVisible(true);
+    this.level1Scene.setHouseDoorsOpenForPrologue(false);
+    this.level1Scene.setWaterStill(false);
+    this.audio.stopIntroSummerAudio();
+    this.introDaylightActive = false;
+    this.level1Scene.setDaylight(false);
+  }
+
   private cerrarLaboratorio(): void {
+    this.cerrarRegreso();
     this.labActive = false;
     this.labEstado = null;
     this.labUltimoInicio = null;
@@ -4059,10 +4182,11 @@ export class GameEngine {
   /** Deja de mirar por una camara de seguridad y devuelve la camara del juego a la normalidad. */
   private dejarCamaraLab(): void {
     this.labCamara = null;
-    if (this.labMarcoClave === '') return;
-    this.labMarcoClave = '';
-    soltarCamaraLab(this.camera);
+    if (!this.labCabina) return;
+    this.labCabina.dispose();
+    this.labCabina = null;
     this.applyResolutionSize();
+    this.camera.aspect = (this.container.clientWidth || window.innerWidth) / Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.updateProjectionMatrix();
   }
 
@@ -4318,8 +4442,9 @@ export class GameEngine {
     this.mpClient.sendLabCamara(id);
     this.remotePlayers.clear();
     this.monsterView.clear();
+    this.labCabina?.ponerCamara(id);
     if (id === null) {
-      this.dejarCamaraLab();
+      this.labCamara = null;
     } else {
       const vista = this.labStage.vistaCamara(id);
       if (!vista) return;
@@ -4333,8 +4458,56 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public ponerMarcoLab(marco: HTMLElement | null): void {
-    this.labMarco = marco;
+  private abrirCabinaLab(): LabCabina {
+    if (this.labCabina) return this.labCabina;
+    const c = new LabCabina(this.activeQuality, {
+      accion: (a) => this.mpClient?.sendLabAccion(a),
+      camara: (id) => this.elegirCamaraLab(id),
+      nota: (n, larga) => this.audio.playMaullidoNota(n, larga),
+      telefono: () => this.onTelefonoLab?.(),
+      tono: (t) => this.audio.playSirena(t, undefined, 0.22, 0.42),
+      sonido: (s) => {
+        if (s === 'palanca') this.audio.playPowerCutClick();
+        else if (s === 'cinta') this.audio.playCrtBootStatic();
+        else if (s === 'nada') this.audio.playMapBoxError();
+        else this.audio.playSelectTick();
+      },
+    });
+    this.labCabina = c;
+    if (this.labEstado) c.aplicarEstado(this.labEstado);
+    this.elegirCamaraLab(this.labCamara ?? 'camara_p1_recepcion');
+    return c;
+  }
+
+  /** Lo que hace el capturado con el dedo, el mouse o el teclado. x, y de toque entre -1 y 1. */
+  public cabinaLab(o: { girar?: [number, number]; tocar?: [number, number]; voltear?: number; zona?: ZonaCabina | null }): void {
+    const c = this.labCabina;
+    if (!c || !this.labActive) return;
+    this.audio.unlock();
+    if (o.girar) c.girar(o.girar[0], o.girar[1]);
+    if (o.tocar) c.tocar(o.tocar[0], o.tocar[1]);
+    if (o.voltear) c.voltear(o.voltear);
+    if (o.zona !== undefined) c.irA(o.zona);
+    if (!o.girar) this.emitHud();
+  }
+
+  /** La camara de seguridad va al monitor, unas veces por segundo; el cuarto, a toda la pantalla. */
+  private dibujarCabinaLab(): void {
+    const c = this.labCabina;
+    if (!c) return;
+    const cada = this.activeQuality === 'low' ? 1 / 12 : 1 / 24;
+    if (this.labCamara !== null && this.elapsed - this.labMonitorEn >= cada) {
+      this.labMonitorEn = this.elapsed;
+      if (Math.abs(this.camera.aspect - 16 / 9) > 0.001) {
+        this.camera.aspect = 16 / 9;
+        this.camera.updateProjectionMatrix();
+      }
+      this.renderer.setRenderTarget(c.pantalla);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+    }
+    this.renderer.render(c.escena, c.camara);
   }
 
   public accionLab(accion: AccionLab): void {
@@ -4369,13 +4542,10 @@ export class GameEngine {
   }
 
   private actualizarLabCapturado(dt: number): void {
-    if (this.labCamara === null || !this.labStage?.isLoaded || !this.mpClient) return;
-    const marco = this.labMarco?.getBoundingClientRect();
-    const lienzo = this.renderer.domElement.getBoundingClientRect();
-    if (marco) {
-      const clave = [marco.left, marco.top, marco.width, marco.height, lienzo.width, lienzo.height].map(Math.round).join();
-      if (clave !== this.labMarcoClave && encuadrarCamaraLab(this.camera, marco, lienzo)) this.labMarcoClave = clave;
-    }
+    if (!this.labStage?.isLoaded || !this.mpClient) return;
+    const lienzo = this.renderer.domElement;
+    this.abrirCabinaLab().update(dt, this.elapsed, this.reducedMotion, lienzo.clientWidth / Math.max(1, lienzo.clientHeight));
+    if (this.labCamara === null) return;
     const ahora = this.mpClient.getEstimatedServerTime();
     this.remotePlayers.update(dt, this.elapsed, ahora, this.camera.position, this.labStage.world, this.audio);
     this.monsterView.update(dt, ahora, this.camera.position, this.audio);
@@ -4394,11 +4564,23 @@ export class GameEngine {
     );
     const yo = this.mpClient?.getState().playerId ?? null;
     const estado = this.labEstado;
-    const objetivo = estado && yo ? objetivoLab(estado, this.playerPos, yo) : null;
+    let mira: MiraLab | undefined;
+    if (estado?.etapa === 'subestacion') {
+      const d = this.camera.getWorldDirection(this._camForwardDir);
+      mira = { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z, dx: d.x, dz: d.z };
+    }
+    const objetivo = estado && yo ? objetivoLab(estado, this.playerPos, yo, mira) : null;
+    this.labStage?.resaltarCuchilla(objetivo?.cuchilla ?? null);
+    // Cada bocina suelta su maullido cuando alguien se acerca: asi se sabe cual es cual
+    const bocina = objetivo?.modo === 'bocina' ? objetivo.id : '';
+    if (bocina && bocina !== this.labBocinaOida) this.audio.playMaullidoNota(objetivo!.nota ?? 0, false, BOCINAS[objetivo!.nota ?? 0], 0.6);
+    this.labBocinaOida = bocina;
     const antes = this.activeInteractPrompt;
     this.labObjetivo = objetivo;
     this.activeInteractTarget = null;
-    this.activeInteractPrompt = this.labPanel ? null : (objetivo?.texto ?? null);
+    const arma = objetivo || this.labPanel ? null : this.objetivoArma();
+    this.activeInteractPrompt = this.labPanel ? null : (objetivo?.texto ?? arma?.texto ?? null);
+    if (arma && oprimio) this.mpClient?.sendArmaAccion(arma.accion);
     if (antes !== this.activeInteractPrompt) this.emitHud();
 
     if (this.labPanel && objetivo?.panel !== this.labPanel) this.cerrarPanelLab();
@@ -4446,7 +4628,6 @@ export class GameEngine {
       this.mpClient?.sendLabAccion({ accion: 'soltar_turbina' });
       return;
     }
-    this.audio.playCatMeow(this.selectedCatId, 'relief');
     this.mpClient?.sendLabAccion({
       accion: 'maullar_bocina',
       nota: s.nota,
@@ -4464,7 +4645,8 @@ export class GameEngine {
     const yo = this.mpClient?.getState().playerId;
     switch (ev.tipo) {
       case 'l_chispa':
-        this.audio.playPowerCutClick();
+        this.labStage?.saltoCuchillas(this.elapsed);
+        this.audio.playValveErrorSlam(SUBESTACION);
         break;
       case 'l_entrada':
         this.audio.playRadioPowerUp();
@@ -4500,7 +4682,7 @@ export class GameEngine {
         this.audio.playItemPickup();
         break;
       case 'l_nota':
-        this.audio.playMapChime(ev.nota, BOCINAS[ev.nota]);
+        this.audio.playMaullidoNota(ev.nota, ev.larga, BOCINAS[ev.nota]);
         break;
       case 'l_eco':
         this.audio.playMonsterGrowl(BOCINAS[ev.nota]);
@@ -4515,7 +4697,7 @@ export class GameEngine {
         break;
       case 'l_control_abierto':
         this.audio.playPrologueDoorOpen();
-        decir('El Guardián cayó. Suban a la sala de control, en el piso 3.', 'ally', 5.5);
+        decir('¡El Guardián cayó! El anillo quedó abierto: por ahí se vuelve a casa.', 'ally', 6);
         break;
       case 'l_palancas':
         decir('Suban las tres palancas para abrir el portal.');
@@ -4533,6 +4715,19 @@ export class GameEngine {
         break;
       case 'l_ultimo':
         decir(ev.jugadorId === yo ? '¡Solo faltas tú! Suelta todo y corre al portal.' : `Solo falta ${nombre(ev.jugadorId)}.`, 'warning');
+        break;
+      case 'l_sirena':
+        if (this.labCabina) this.audio.playSirena(ev.tono, undefined, 0.5);
+        else this.audio.playSirena(ev.tono, { x: ev.x, y: ev.y + 2, z: ev.z });
+        break;
+      case 'l_portal_cerrado':
+        this.audio.playPolePowerDown();
+        decir('Se cerró un portal.');
+        break;
+      case 'g_fase':
+        this.audio.playDemonRevealThump();
+        if (ev.fase === 2) decir('El Guardián se protegió y abrió portales. ¡Acaben con lo que salga!', 'warning', 5.5);
+        else decir('¡Creció! Luz a los núcleos y agua encima.', 'warning', 5.5);
         break;
       case 'l_telefono':
         this.audio.playClockChimes({ x: ev.x, y: ev.y, z: ev.z });
@@ -8251,6 +8446,8 @@ export class GameEngine {
     this.virtualSprintHeld = false;
     this.pendingJump = false;
     this.virtualFocusHeld = false;
+    this.armaTocada = false;
+    this.armaMouse = false;
     this.mouseFocusHeld = false;
     this.isMouseDragging = false;
     this.pendingPointerLockDrag = false;
@@ -9180,10 +9377,12 @@ export class GameEngine {
       }
     } else if (e.button === 2) {
       this.pendingAttack = true;
+      this.armaMouse = true;
     }
   };
 
   private readonly onMouseUp = (e: MouseEvent) => {
+    if (e.button === 2) this.armaMouse = false;
     if (e.button === 0) {
       this.mouseFocusHeld = false;
       this.isMouseDragging = false;
@@ -9640,6 +9839,11 @@ export class GameEngine {
       return;
     }
 
+    if (this.regreso) {
+      this.actualizarRegreso(dt);
+      return;
+    }
+
     // In multiplayer prologue, pause overlay never halts remote players or network sync
     if (
       this.screen === 'paused' &&
@@ -9976,7 +10180,10 @@ export class GameEngine {
 
     // In 3P: only focused beam or active bat swing locks body facing to camera (cat faces movement otherwise).
     // In 1P: body aligns with look direction so the player's ground shadow matches their view.
-    const isCombatAiming = this.flashlightFocused || this.batSwingTimer > 0;
+    this.usandoArma =
+      this.armas.mia !== null && this.armas.mia.carga > 0 && !isHiding && !lockMovementForPanel && this.postura !== 'acostado' &&
+      (this.armaTocada || this.armaMouse || this.keys.has('KeyE')) && (this.isInTown() || this.isInLab());
+    const isCombatAiming = this.flashlightFocused || this.batSwingTimer > 0 || this.usandoArma;
     const lockBodyToCamera = isCombatAiming || (inFirstPerson && !isHiding);
     let walkBackward = false;
 
@@ -10645,6 +10852,11 @@ export class GameEngine {
           }
         }
 
+        const arma = nextTarget ? null : this.objetivoArma();
+        if (arma) {
+          nextPrompt = arma.texto;
+          if (input.interactPressed) this.mpClient?.sendArmaAccion(arma.accion);
+        }
         const prevPrompt = this.activeInteractPrompt;
         this.activeInteractPrompt = nextPrompt;
         this.activeInteractTarget = nextTarget;
@@ -11757,11 +11969,81 @@ export class GameEngine {
           aplastado: this.lowCeilingSquish,
           oculto: this.oculto,
           holdingMap: this.zonaNueva() ? false : this.holdingMap,
-          beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
-          beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
+          ...this.hazParaServidor(),
         });
       }
     }
+  }
+
+  /** Con un arma en uso manda hacia donde mira la camara; si no, el haz de la linterna. */
+  private hazParaServidor(): { usaArma: boolean; beamOrigin: [number, number, number]; beamDir: [number, number, number] } {
+    if (this.usandoArma) {
+      const d = this.camera.getWorldDirection(this._armaDir);
+      return { usaArma: true, beamOrigin: [this.playerPos.x, this.playerPos.y + 1, this.playerPos.z], beamDir: [d.x, d.y, d.z] };
+    }
+    return {
+      usaArma: false,
+      beamOrigin: [this._lightOrigin.x, this._lightOrigin.y, this._lightOrigin.z],
+      beamDir: [this._lightDir.x, this._lightDir.y, this._lightDir.z],
+    };
+  }
+
+  /** Lo que se puede recoger o llenar desde aqui. */
+  private objetivoArma(): { texto: string; accion: AccionArma } | null {
+    const cerca = (p: { x: number; y: number; z: number }): number =>
+      Math.abs(p.y - this.playerPos.y) < 1.6 ? Math.hypot(p.x - this.playerPos.x, p.z - this.playerPos.z) : Infinity;
+    const mia = this.armas.mia;
+    if (mia && mia.carga < 90 && (this.isInTown() ? HIDRANTES : LAVAMANOS).some((p) => cerca(p) < 1.95)) {
+      return { texto: 'Llenar la pistola de agua', accion: { accion: 'recargar' } };
+    }
+    if (mia) return null;
+    let mejor: ArmasEstado['sueltas'][number] | null = null;
+    let menor = 1.95;
+    for (const a of this.armas.sueltas) {
+      const d = cerca(a);
+      if (d < menor) { menor = d; mejor = a; }
+    }
+    if (!mejor) return null;
+    return { texto: `Tomar la ${ARMAS[mejor.tipo].nombre}`, accion: { accion: 'tomar', id: mejor.id } };
+  }
+
+  public setVirtualArma(si: boolean): void {
+    this.armaTocada = si;
+  }
+
+  /** Dibuja las armas del piso, las de cada gato y sus efectos. */
+  private actualizarArmas(dt: number): void {
+    const activa = !this.regreso && this.isMultiplayer && (this.isInTown() || this.isInLab()) && !this.townTransitioning;
+    if (!activa) {
+      this.usandoArma = false;
+      if (this.armasVista) { this.armasVista.dispose(); this.armasVista = null; }
+      return;
+    }
+    if (!this.armasVista) { this.armasVista = new ArmasVista(); this.scene.add(this.armasVista.grupo); }
+    const v = this.armasVista;
+    v.ponerSueltas(this.armas.sueltas);
+    const capturado = this.mpClient?.getState().myRole === 'capturado';
+    const poner = (id: string, tipo: ArmasEstado['sueltas'][number]['tipo'], usando: boolean, x: number, y: number, z: number, yaw: number, pitch: number, primera = false): void => {
+      const s = Math.sin(yaw), c = Math.cos(yaw);
+      this._armaDir.set(s * Math.cos(pitch), Math.sin(pitch), c * Math.cos(pitch));
+      if (primera) this._armaMano.copy(this.camera.position).addScaledVector(this._armaDir, 1.0).add(this._toInteractTarget.set(-c * 0.42, -0.42, s * 0.42));
+      else this._armaMano.set(x + s * 0.3 - c * 0.52, y + (this.postura === 'agachado' && id === this.mpClient?.getState().playerId ? 0.55 : 0.92), z + c * 0.3 + s * 0.52);
+      v.portar(id, tipo, usando, this._armaMano, this._armaDir);
+      if (usando && this.elapsed >= this.sigSoplo) {
+        this.sigSoplo = this.elapsed + 0.16;
+        this.audio.playChorro(id === this.mpClient?.getState().playerId ? undefined : { x, y: y + 1, z });
+      }
+    };
+    const mia = this.armas.mia;
+    if (mia && !capturado && this.playerRig.root.visible) {
+      const d = this.camera.getWorldDirection(this._toEnemy);
+      const primera = this.viewBlend > 0.52;
+      const mira = primera || this.usandoArma;
+      poner(this.mpClient?.getState().playerId ?? 'yo', mia.tipo, this.usandoArma && this.screen === 'playing', this.playerPos.x, this.playerPos.y + this.jumpY, this.playerPos.z, mira ? Math.atan2(d.x, d.z) : this.playerYaw, mira ? Math.asin(THREE.MathUtils.clamp(d.y, -0.9, 0.9)) : 0, primera);
+    }
+    this.remotePlayers.conArmas((id, tipo, usando, pos, yaw, pitch) => poner(id, tipo, usando, pos.x, pos.y, pos.z, yaw, -pitch * 0.5));
+    v.update(dt, this.elapsed, this.reducedMotion);
+    if (this.acecho && this.elapsed > this.acecho.hasta) { this.acecho = null; this.emitHud(); }
   }
 
   private computeMultiplayerObjectiveText(pState: PublicPuzzleState | null): string {
@@ -12122,6 +12404,8 @@ export class GameEngine {
           difficulty: st.room.difficulty,
         };
       })(),
+      arma: this.armas.mia && (isTown || isLab) && this.mpClient?.getState().myRole !== 'capturado' ? { ...this.armas.mia, usando: this.usandoArma } : null,
+      acecho: this.acecho && this.elapsed < this.acecho.hasta ? { texto: this.acecho.texto, mio: this.acecho.mio } : null,
       labHud: (() => {
         if (!this.isMultiplayer || !isLab || !this.labEstado || !this.mpClient) return null;
         const st = this.mpClient.getState();
@@ -12131,9 +12415,11 @@ export class GameEngine {
           rol: st.myRole ?? 'rescatador',
           camara: this.labCamara,
           panel: this.labPanel,
+          cabina: this.labCabina ? { zona: this.labCabina.zona, texto: this.labCabina.leer() } : null,
           piso: pisoDe(this.playerPos.y + 0.5),
           aviso: this.labAviso !== null && this.elapsed < this.labAvisoHasta ? this.labAviso : null,
           cruzo: this.yaCruceLab(),
+          enCasa: this.regreso?.listo ?? false,
           fin: st.victory
             ? {
                 atrapado: atrapado === null ? null : (st.room?.players.find((q) => q.id === atrapado)?.name ?? 'Alguien'),
@@ -12327,6 +12613,7 @@ export class GameEngine {
 
     if (!this.isWarmingShaders) {
       this.updateFrame(dt);
+      this.actualizarArmas(dt);
       this.audio.updateListener(this.camera);
       if (this.mpClient) {
         const st = this.mpClient.getState();
@@ -12365,14 +12652,14 @@ export class GameEngine {
             activeWorld ? !activeWorld.hasLineOfSight(a.x, a.y, a.z, b.x, b.y, b.z) : false,
         });
       }
-      if (this.labActive && this.labCamara === null && this.mpClient?.getState().myRole === 'capturado') {
-        // El panel del capturado tapa toda la pantalla: sin camara elegida no hay nada que dibujar
+      if (this.labCabina && this.labActive) {
+        this.dibujarCabinaLab();
       } else if (this.postProcess?.isEnabled()) {
         this.postProcess.render(
           this.elapsed,
           this.dangerLevel,
           this.reducedMotion,
-          this.introDaylightActive && (this.screen === 'cinematic_pool' || this.prologoActive),
+          this.introDaylightActive && (this.screen === 'cinematic_pool' || this.prologoActive || this.regreso !== null),
         );
       } else {
         this.renderer.render(this.scene, this.camera);

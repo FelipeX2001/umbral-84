@@ -1,3 +1,4 @@
+import type { ArmaId } from '../../shared/armas';
 import * as THREE from 'three';
 import {
   animateCatRig,
@@ -341,6 +342,14 @@ export class RemotePlayerManager {
     setCharacterRigCameraFade(actor.rig, 1.0, snap.connected ? 1.0 : 0.4);
     (actor.nameplate.material as THREE.SpriteMaterial).opacity = snap.connected ? 0.94 : 0.55;
     return actor;
+  }
+
+  /** Los companeros que llevan un arma de juguete, con lo que hace falta para dibujarla. */
+  public conArmas(cb: (id: string, tipo: ArmaId, usando: boolean, pos: THREE.Vector3, yaw: number, pitch: number) => void): void {
+    for (const a of this.actors.values()) {
+      const d = a.samples[a.samples.length - 1]?.data;
+      if (d?.arma && a.connected) cb(a.id, d.arma, Boolean(d.armaViva), a.pos, a.yaw, a.pitch);
+    }
   }
 
   public getHeadWorldPosition(id: string): { x: number; y: number; z: number } | null {

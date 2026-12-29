@@ -101,6 +101,10 @@ export interface GameSettings {
   cameraSensitivity: number; // 0.5 to 2.0
   cameraShake: boolean;
   cameraView: CameraViewMode;
+  /** Controles tactiles: tamano 0.75 a 1.3, opacidad 0.35 a 1 */
+  controlSize: number;
+  controlOpacity: number;
+  controlsLeftHanded: boolean;
 }
 
 export interface DebugStats {

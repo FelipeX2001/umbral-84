@@ -536,6 +536,10 @@ export class GameEngine {
   private virtualMoveX = 0;
   private virtualMoveY = 0;
   private virtualSprintHeld = false;
+  // Salto: un brinco corto. Los pies de la fisica siguen en el piso, asi que no sirve para trepar ni atravesar nada
+  private jumpY = 0;
+  private jumpVel = 0;
+  private pendingJump = false;
   private virtualFocusHeld = false;
   private mouseFocusHeld = false;
   private pendingLookX = 0;
@@ -6215,6 +6219,8 @@ export class GameEngine {
       }
     }
 
+    this.actualizarSalto(dt, world, !this.prologoSinking && !this.prologoCrossed);
+
     // Automatic low-ceiling squeeze while prone under ceilings < 0.66 m
     const targetSquish =
       this.postura === 'acostado' &&
@@ -6247,6 +6253,7 @@ export class GameEngine {
 
     // Update cat rig & footsteps
     this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.position.y += this.jumpY;
     this.playerRig.root.rotation.set(0, this.playerYaw, 0);
     if (movedHorizDist > 0.0005) {
       const phasePerMeter = isSprinting
@@ -6406,7 +6413,7 @@ export class GameEngine {
         this.mpSendAccum = this.mpSendAccum % sendInterval;
         this.mpClient.sendPlayerState({
           x: this.playerPos.x,
-          y: this.playerPos.y,
+          y: this.playerPos.y + this.jumpY,
           z: this.playerPos.z,
           yaw: this.playerYaw,
           pitch: 0,
@@ -8242,6 +8249,7 @@ export class GameEngine {
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
     this.virtualSprintHeld = false;
+    this.pendingJump = false;
     this.virtualFocusHeld = false;
     this.mouseFocusHeld = false;
     this.isMouseDragging = false;
@@ -8545,6 +8553,39 @@ export class GameEngine {
     this.pendingFlashlightToggle = true;
   }
 
+  public triggerJump(): void {
+    this.audio.unlock();
+    this.pendingJump = true;
+  }
+
+  private actualizarSalto(dt: number, world: WorldAdapter, puede: boolean): void {
+    if (this.pendingJump) {
+      this.pendingJump = false;
+      if (puede && this.jumpY <= 0 && this.playerVelY === 0) {
+        if (this.postura !== 'de_pie') {
+          // Agachado o acostado, el primer salto solo lo pone de pie
+          if (this.puedeCambiarA('de_pie')) this.postura = 'de_pie';
+        } else if (
+          !this.exhausted &&
+          world.fitsHeight(this.playerPos.x, this.playerPos.z, this.playerPos.y, PLAYER_BALANCE.actorRadius, 1.95)
+        ) {
+          this.jumpVel = 4;
+          this.stamina = Math.max(0, this.stamina - 5);
+          this.audio.playCatFootstep('sprint');
+        }
+      }
+    }
+    if (this.jumpVel === 0 && this.jumpY <= 0) return;
+    // Misma altura con cualquier cantidad de cuadros por segundo
+    this.jumpY += (this.jumpVel - 7.5 * dt) * dt;
+    this.jumpVel -= 15 * dt;
+    if (this.jumpY <= 0 || !puede) {
+      this.jumpY = 0;
+      this.jumpVel = 0;
+      if (puede) this.audio.playCatFootstep('walk');
+    }
+  }
+
   public triggerToggleCrouch(): void {
     this.audio.unlock();
     this.pendingCrouchToggle = true;
@@ -8840,7 +8881,9 @@ export class GameEngine {
       this.pendingViewToggle = true;
     }
     if (e.code === 'Space') {
-      this.pendingAttack = true;
+      // Con el bate en la mano, Espacio golpea; sin bate, salta
+      if (this.hasBat && !this.prologoActive) this.pendingAttack = true;
+      else if (!e.repeat) this.pendingJump = true;
     }
     if (e.code === 'KeyE') {
       this.pendingDistract = true;
@@ -10621,6 +10664,8 @@ export class GameEngine {
       this.activeInteractTarget = null;
     }
 
+    this.actualizarSalto(dt, activeWorld, !isHiding && !lockMovementForPanel);
+
     // Upper-body / flashlight twist in 3P: tracks camera up to 70 deg, then smoothly returns to cat's front
     let targetTwist = 0;
     let targetAimPitch = 0.14;
@@ -10677,7 +10722,7 @@ export class GameEngine {
 
     this.playerRig.root.position.set(
       this.playerPos.x - Math.sin(this.playerYaw) * this.visualWallPullback,
-      this.playerPos.y,
+      this.playerPos.y + this.jumpY,
       this.playerPos.z - Math.cos(this.playerYaw) * this.visualWallPullback,
     );
     this.playerRig.root.rotation.y = this.playerYaw;
@@ -10929,6 +10974,8 @@ export class GameEngine {
       this._fpLook,
       this._fpForward,
     );
+    this._fpPos.y += this.jumpY;
+    this._fpLook.y += this.jumpY;
     const wardrobeDoor = forcedWardrobeFp ? this.activeHidingSpot?.wardrobeDoor ?? null : null;
     if (wardrobeDoor && this.activeHidingSpot) {
       const spot = this.activeHidingSpot;
@@ -11696,7 +11743,7 @@ export class GameEngine {
         this.mpSendAccum = this.mpSendAccum % sendInterval;
         this.mpClient.sendPlayerState({
           x: this.playerPos.x,
-          y: this.playerPos.y,
+          y: this.playerPos.y + this.jumpY,
           z: this.playerPos.z,
           yaw: this.playerYaw,
           pitch: this.currentAimPitch,

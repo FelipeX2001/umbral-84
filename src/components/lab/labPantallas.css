@@ -14,8 +14,14 @@
   .lab-arriba { flex-wrap: wrap; row-gap: 6px; }
   .lab-extras .lab-boton { padding: 6px 9px; font-size: 13px; }
 }
-/* Con controles tactiles los subtitulos van arriba: la barra del jefe y la cuenta bajan */
-.lab-en-juego.tactil .lab-jefe { top: 136px; }
-.lab-en-juego.tactil .lab-cuenta { top: 132px; }
+/* Con controles tactiles: debajo de la fila de botones de arriba */
+.lab-en-juego.tactil .lab-jefe { top: 62px; }
+.lab-en-juego.tactil .lab-cuenta { top: 60px; }
 .lab-en-juego.tactil .lab-cuenta b { font-size: 44px; }
-.lab-en-juego.tactil .lab-manos { left: 12px; right: auto; bottom: auto; top: 140px; }
+.lab-en-juego.tactil .lab-manos { left: 12px; right: auto; bottom: auto; top: 150px; }
+.lab-en-juego.tactil .lab-hud-izq { top: 100px; }
+@media (orientation: portrait) {
+  .lab-en-juego.tactil .lab-jefe, .lab-en-juego.tactil .lab-cuenta { top: 150px; }
+  .lab-en-juego.tactil .lab-hud-izq { top: 128px; }
+  .lab-en-juego.tactil .lab-manos { top: 190px; }
+}

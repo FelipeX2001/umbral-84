@@ -108,6 +108,9 @@ interface OptionsDialogProps {
   onClose: () => void;
 }
 
+const isTouchDevice =
+  typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+
 const OptionsDialog: React.FC<OptionsDialogProps> = ({
   settings,
   reducedMotion,
@@ -318,6 +321,54 @@ const OptionsDialog: React.FC<OptionsDialogProps> = ({
               className="w-full accent-sky-400 cursor-pointer"
             />
           </div>
+
+          {/* Controles de celular */}
+          {isTouchDevice && (
+            <div className="space-y-3 pt-1">
+              <p className="text-xs font-semibold text-slate-200">Controles en pantalla</p>
+              {(
+                [
+                  ['controlSize', 'Tamaño', 0.75, 1.3],
+                  ['controlOpacity', 'Opacidad', 0.35, 1],
+                ] as const
+              ).map(([clave, nombre, min, max]) => (
+                <div key={clave} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor={`opt-${clave}`} className="font-medium text-slate-300">
+                      {nombre}
+                    </label>
+                    <span className="font-mono-tabular text-slate-200">{Math.round(settings[clave] * 100)}%</span>
+                  </div>
+                  <input
+                    id={`opt-${clave}`}
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={0.05}
+                    value={settings[clave]}
+                    onChange={(e) => onUpdateSettings({ [clave]: Number(e.target.value) })}
+                    className="w-full accent-sky-400 cursor-pointer"
+                  />
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-xs font-medium text-slate-300">Soy zurdo: palanca a la derecha</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.controlsLeftHanded}
+                  onClick={() => onUpdateSettings({ controlsLeftHanded: !settings.controlsLeftHanded })}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    settings.controlsLeftHanded
+                      ? 'bg-sky-500/20 border-sky-400/80 text-sky-200'
+                      : 'bg-slate-900/80 border-slate-700/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {settings.controlsLeftHanded ? 'Sí' : 'No'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Sacudida de cámara */}
           <div className="pt-1 border-t border-slate-800/80 space-y-1.5">

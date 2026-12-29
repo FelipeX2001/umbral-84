@@ -390,7 +390,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               {mpIntro ? (
                 <>
                   <span>
-                    Saltar ({mpIntro.introSkipVotes} de {Math.max(1, mpIntro.introSkipEligible)})
+                    Omitir ({mpIntro.introSkipVotes} de {Math.max(1, mpIntro.introSkipEligible)})
                   </span>
                   {mpIntro.hasVotedSkipIntro ? (
                     <Check className="w-4 h-4 text-emerald-300" />
@@ -558,7 +558,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }`}
               >
                 <span>
-                  Saltar ({skipVotes} de {Math.max(1, skipEligible)})
+                  Omitir ({skipVotes} de {Math.max(1, skipEligible)})
                 </span>
                 {hasVotedSkip ? (
                   <Check className="w-3.5 h-3.5 text-emerald-300" />
@@ -1101,7 +1101,11 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Slim Top Status Bar (<= 12% mobile height, zero clutter) */}
       <header
         data-ui-control="true"
-        className="pointer-events-auto fixed top-0 inset-x-0 px-3 sm:px-5 py-2.5 bg-[#050912]/88 border-b border-slate-800/80 flex items-center justify-between gap-2 sm:gap-3"
+        className={`fixed top-0 inset-x-0 px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 ${
+          showTouchControls
+            ? 'hud-tactil py-1.5 pointer-events-none bg-gradient-to-b from-[#050912]/85 to-transparent'
+            : 'pointer-events-auto py-2.5 bg-[#050912]/88 border-b border-slate-800/80'
+        }`}
       >
         {/* Left: Health, Stamina & Flashlight Battery (health & battery hidden during prologue) */}
         <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
@@ -1182,6 +1186,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* Current Posture Icon + Oculto badge */}
           <div
             className={`h-8 px-2 rounded-md border flex items-center gap-1.5 shrink-0 transition-colors ${
+              showTouchControls && !hud.oculto ? 'hidden' : ''
+            } ${
               hud.oculto
                 ? 'bg-indigo-950/85 border-indigo-400/70 text-indigo-200'
                 : hud.postura === 'acostado'
@@ -1321,7 +1327,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               }`}
             >
               <span>
-                Saltar ({hud.multiplayer.prologoSkipVotes} de{' '}
+                Omitir ({hud.multiplayer.prologoSkipVotes} de{' '}
                 {Math.max(1, hud.multiplayer.prologoSkipEligible)})
               </span>
               {hud.multiplayer.hasVotedSkipPrologo ? (
@@ -1331,7 +1337,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </button>
           )}
-          {hud.multiplayer?.voiceMicActive && (
+          {hud.multiplayer?.voiceMicActive && !(showTouchControls && hud.settings.voiceMode === 'ptt') && (
             <span
               className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
                 hud.multiplayer.voiceSpeakingLocal || hud.multiplayer.voiceTransmitting
@@ -1354,10 +1360,11 @@ export const GameHud: React.FC<GameHudProps> = ({
               {hud.portalDistance}m
             </span>
           )}
+          {/* En celular solo queda Pausa: el sonido esta en Opciones */}
           <button
             type="button"
             onClick={onToggleTouchControls}
-            className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors ${
+            className={`${hud.isTouchDevice ? 'hidden' : ''} w-9 h-9 rounded-lg border flex items-center justify-center transition-colors ${
               showTouchControls
                 ? 'bg-sky-950/90 border-sky-500/60 text-sky-300'
                 : 'bg-slate-900/90 border-slate-700/70 text-slate-300 hover:bg-slate-800'
@@ -1370,7 +1377,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             onClick={onToggleMute}
-            className="w-9 h-9 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors"
+            className={`${showTouchControls ? 'hidden' : ''} w-9 h-9 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors`}
             aria-label={hud.muted ? 'Activar sonido' : 'Silenciar sonido'}
           >
             {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1378,7 +1385,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             onClick={onPause}
-            className="w-9 h-9 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors"
+            className="pointer-events-auto w-10 h-10 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 hover:bg-slate-800 flex items-center justify-center transition-colors"
             aria-label="Pausar juego"
           >
             <Pause className="w-4 h-4" />
@@ -1388,7 +1395,11 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* Rescuer Objective & Carried Item Strip (Multiplayer only, no minimap, no secrets) */}
       {hud.multiplayer && !matchVictory && (
-        <div className="fixed top-14 left-3 sm:left-5 z-20 flex flex-col items-start gap-1.5 max-w-[min(420px,88vw)] pointer-events-none">
+        <div
+          className={`fixed left-3 sm:left-5 z-20 flex flex-col items-start gap-1.5 pointer-events-none ${
+            showTouchControls ? 'top-[54px] max-w-[min(300px,calc(100vw-222px))]' : 'top-14 max-w-[min(420px,88vw)]'
+          }`}
+        >
           <div className="px-3 py-1.5 rounded-md bg-[#050a14]/86 border border-slate-700/70 text-xs text-slate-200 leading-snug">
             <span className="text-[10px] uppercase tracking-wider text-sky-400 font-semibold mr-2">
               Objetivo
@@ -1529,8 +1540,12 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.multiplayer && canUseChat && !matchVictory && !prologoWaitingOthers && !townWaitingOthers && (
         <div
           data-ui-control="true"
-          className={`pointer-events-auto fixed left-3 sm:left-5 z-20 ${
-            showTouchControls ? 'bottom-40 w-[min(300px,84vw)]' : 'bottom-24 w-[min(330px,88vw)]'
+          className={`pointer-events-auto fixed ${
+            !showTouchControls
+              ? 'left-3 sm:left-5 z-20 bottom-24 w-[min(330px,88vw)]'
+              : chatExpanded
+                ? 'left-3 z-[26] top-[108px] w-[min(300px,84vw)]'
+                : 'z-[22] top-[61px] right-[calc(57px+env(safe-area-inset-right))]'
           }`}
         >
           {!chatExpanded ? (
@@ -1542,7 +1557,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }
                 setChatExpanded(true);
               }}
-              className="px-3 py-2 rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-lg transition-colors"
+              aria-label="Abrir chat"
+              className={`rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center shadow-lg transition-colors ${
+                showTouchControls ? 'hud-chat-icono relative w-[42px] h-[42px] justify-center' : 'px-3 py-2 gap-2'
+              }`}
             >
               {isPrologo ? (
                 <Tv className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1551,7 +1569,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               ) : (
                 <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               )}
-              <span>
+              <span className={showTouchControls ? 'hidden' : ''}>
                 {isPrologo
                   ? 'Chat (Tele)'
                   : hud.multiplayer.hasWalkie
@@ -1563,7 +1581,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                       : 'Chat (Teléfono)'}
               </span>
               {chatMessages.length > 0 && (
-                <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100">
+                <span
+                  className={`font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100 ${
+                    showTouchControls ? 'absolute -top-1.5 -right-1.5' : ''
+                  }`}
+                >
                   {chatMessages.length}
                 </span>
               )}
@@ -1774,7 +1796,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.subtitle && (showTouchControls || prologoWaitingOthers) && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-20 w-[min(560px,92vw)] px-4 py-2.5 rounded-lg bg-[#060b16]/90 border border-slate-700/70 text-center transition-opacity duration-200 ${
-            showTouchControls ? 'top-16' : 'bottom-6'
+            showTouchControls ? 'hud-subtitulo-tactil' : 'bottom-6'
           }`}
         >
           <p

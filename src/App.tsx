@@ -668,6 +668,7 @@ export default function App() {
             onSprintChange={(sprinting) => engineRef.current?.setVirtualSprint(sprinting)}
             onLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
             onFocusChange={(held) => engineRef.current?.setVirtualFocus(held)}
+            onJump={() => engineRef.current?.triggerJump()}
             onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
             onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
             onToggleProne={() => engineRef.current?.triggerToggleProne()}

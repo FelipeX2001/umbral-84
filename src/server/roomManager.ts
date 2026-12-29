@@ -819,6 +819,8 @@ export class RoomManager {
     const capturado = Array.from(room.players.values()).find((p) => p.role === 'capturado');
     const gatoInicial: CatModelId = capturado?.catId ?? CAT_ROSTER[0].id;
     const semilla = room.matchSeed ?? 1;
+    // Con 2 jugadores hay un solo rescatador. Se cuenta al entrar a cada mapa
+    const extras = Math.max(0, Array.from(room.players.values()).filter((p) => p.connected).length - 2);
     if (room.zona === 'pueblo') {
       return new MonsterDirector(
         room.collision,
@@ -834,6 +836,7 @@ export class RoomManager {
           zonaSegura: (x, z) => zonaSeguraPueblo(x, z),
           limites: LIMITES,
         },
+        extras,
       );
     }
     if (room.zona === 'laboratorio') {
@@ -852,6 +855,7 @@ export class RoomManager {
           limites: LIMITES_LAB,
           conLuz: () => room.lab?.conEnergia() ?? false,
         },
+        extras,
       );
     }
     return new MonsterDirector(
@@ -875,6 +879,8 @@ export class RoomManager {
         }
         return doors;
       },
+      undefined,
+      extras,
     );
   }
 

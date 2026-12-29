@@ -96,6 +96,17 @@ const BOSQUE: MundoMonstruos = {
   lugaresImitador: LUGARES_IMITADOR, terreno: terrenoBosque, zonaSegura, limites: MAPA,
 };
 
+/**
+ * Monstruos de mas para grupos grandes. Primero entran los que el mapa guarda para dificultades mas altas;
+ * si ya salieron todos, llega una pareja que hace una ruta conocida empezando por otro punto. Nunca un demonio de mas.
+ */
+function refuerzos(todos: MundoMonstruos['enemigos'], salen: MundoMonstruos['enemigos'], cuantos: number): MundoMonstruos['enemigos'] {
+  const suave = (e: { tipo: string }): boolean => e.tipo !== 'stalker';
+  const reserva = todos.filter((e) => suave(e) && !salen.includes(e)).sort((a, b) => (a.nivel ?? 0) - (b.nivel ?? 0));
+  const parejas = salen.filter(suave).map((e) => { const m = Math.ceil(e.ruta.length / 2); return { ...e, id: `${e.id}_par`, ruta: [...e.ruta.slice(m), ...e.ruta.slice(0, m)] }; });
+  return [...reserva, ...parejas].slice(0, Math.max(0, cuantos));
+}
+
 const VISION_COS = Math.cos((72 * Math.PI) / 180);
 const LUZ_ALCANCE = 14, LUZ_COS = Math.cos((15 * Math.PI) / 180);
 const APAGON = 'demonio_casa';
@@ -151,6 +162,7 @@ export class MonsterDirector {
 
   /**
    * @param w colisiones de ESTA sala
+   * @param extras uno por cada rescatador despues del primero
    * @param gatoInicial gato del capturado: el Imitador usa su voz hasta que alguien maulle
    */
   constructor(
@@ -161,16 +173,16 @@ export class MonsterDirector {
     gatoInicial: CatModelId,
     private readonly puertas: () => PuertaMonstruo[] = () => [],
     private readonly mundo: MundoMonstruos = BOSQUE,
+    extras = 0,
   ) {
     this.dificultad = dificultad;
     this.nivel = NIVEL[dificultad];
     this.s = semilla >>> 0 || 1;
     this.ultimoGato = gatoInicial;
     for (const p of vegetacion.plantas) if (p.prop === 'pasto_alto') this.pasto.add(this.celda(p.x, p.z));
-    for (const e of mundo.enemigos) {
-      if ((e.nivel ?? 0) > (dificultad === 'normal' ? 0 : dificultad === 'hard' ? 1 : 2)) continue;
-      this.crear(e.id, MODELO_DE[e.tipo], e.ruta.map(([x, z]) => ({ x, z })), e.y);
-    }
+    const tope = dificultad === 'normal' ? 0 : dificultad === 'hard' ? 1 : 2;
+    const salen = mundo.enemigos.filter((e) => (e.nivel ?? 0) <= tope);
+    for (const e of [...salen, ...refuerzos(mundo.enemigos, salen, extras)]) this.crear(e.id, MODELO_DE[e.tipo], e.ruta.map(([x, z]) => ({ x, z })), e.y);
     const im = this.crear('imitador', 'imitador', [{ x: 0, z: -355 }]);
     this.pon(im, 'ido', 'disfraz');
     im.reloj = 20;

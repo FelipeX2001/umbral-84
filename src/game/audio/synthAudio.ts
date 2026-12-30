@@ -11,11 +11,11 @@ export interface AudioPos {
 }
 
 const CAT_MEOW_BASE_HZ: Record<CatModelId, number> = {
-  gato_gris: 330, // Ares — lowest voice
-  gato_atigrado: 390, // Trueno — sturdy mid-low voice
-  gato_naranja: 440, // Mono — medium voice
+  gato_atigrado: 330, // Trueno — lowest voice
+  gato_naranja: 420, // Mono — medium-low voice
   gato_crema: 515, // Canela — warm mid-high voice
-  gato_blanco: 610, // Kira — highest voice
+  gato_gris: 640, // Ares — high voice
+  gato_blanco: 800, // Kira — highest voice
 };
 
 /**
@@ -1121,7 +1121,7 @@ export class RetroSynthAudio {
   }
 
   /**
-   * Expressive short procedural cat meow with distinct pitch per cat (Ares lowest -> Kira highest).
+   * Expressive short procedural cat meow with distinct pitch per cat (Trueno lowest -> Kira highest).
    */
   /** Chorrito de agua, en pedacitos: se llama mientras se usa. */
   public playChorro(pos?: AudioPos): void {

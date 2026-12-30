@@ -20,7 +20,7 @@ import {
   decibeles,
   guardarCalibracion,
 } from './vozNivel';
-import { Reproductor, capturar } from './relevoVoz';
+import { Compuerta, Reproductor, capturar } from './relevoVoz';
 
 /** Single place to configure ICE servers (ready to append TURN entries later). */
 export const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -61,8 +61,6 @@ export interface VoiceFrameContext {
   docHidden: boolean;
   isWakeIntro: boolean;
   isPrologoWaiting: boolean;
-  controlRoomFallback: boolean;
-  controlRoomStation: string | null;
   listenerPos: Vec3Like | null;
   getRemoteHeadPos: (peerId: string) => Vec3Like | null;
   isWallBetween: (a: Vec3Like, b: Vec3Like) => boolean;
@@ -173,6 +171,7 @@ export class VoiceChatManager {
   private readonly onUiChange?: (snapshot: VoiceUiSnapshot) => void;
   private readonly sendRuido?: (nivel: 1 | 2 | 3) => void;
   private readonly sendRelevo?: (para: string[]) => void;
+  private piden = new Set<string>();
   private readonly sendAudio?: (audio: Uint8Array<ArrayBuffer>) => void;
   private soltarCaptura: (() => void) | null = null;
   private relevoPara = '';
@@ -1082,6 +1081,11 @@ export class VoiceChatManager {
     }
   }
 
+  /** A estos no les llega nuestra voz directa, aunque aqui parezca que si. */
+  public pidenRelevo(de: string[]): void {
+    this.piden = new Set(de);
+  }
+
   /** Voz de un companero que llego por el servidor. */
   public recibirRelevo(de: string, audio: Uint8Array): void {
     const entry = this.peers.get(de);
@@ -1100,11 +1104,13 @@ export class VoiceChatManager {
       this.sendRelevo?.(para);
       this.emitIfChanged(true);
     }
-    const hace = para.length > 0 && this.micActive && this.localCompressor !== null && this.localCtx !== null;
+    const piden = [...this.piden].some((id) => this.peers.has(id));
+    const hace = (para.length > 0 || piden) && this.micActive && this.localCompressor !== null && this.localCtx !== null;
     if (hace && !this.soltarCaptura) {
+      const compuerta = new Compuerta();
       this.soltarCaptura = capturar(this.localCtx!, this.localCompressor!, (c) => {
         if (!this.transmitting) { this.previos.length = 0; return; }
-        if (!this.speakingLocal) {
+        if (!compuerta.pasa(c, performance.now())) {
           this.previos.push(c);
           if (this.previos.length > CUADROS_PREVIOS) this.previos.shift();
           return;
@@ -1204,15 +1210,9 @@ export class VoiceChatManager {
     const phase = room?.phase ?? null;
     const silencedPhase =
       phase === null || phase === 'intro' || frame.isWakeIntro || frame.isPrologoWaiting;
-    const capturadoBlocked =
-      phase === 'playing' &&
-      frame.myRole === 'capturado' &&
-      !frame.controlRoomFallback &&
-      frame.controlRoomStation !== 'phone';
     const canTransmitNow =
       this.micActive &&
       !silencedPhase &&
-      !capturadoBlocked &&
       frame.windowFocused &&
       !frame.docHidden;
     const wantsTransmit = frame.voiceMode === 'open' || frame.pttHeld;

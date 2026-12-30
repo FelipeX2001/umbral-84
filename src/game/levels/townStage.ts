@@ -922,6 +922,13 @@ export class TownStage {
     placements: ObjetoPueblo[],
   ): void {
     sceneRoot.updateMatrixWorld(true);
+    // Las hojas de la iglesia abrian hacia adentro y tapaban el arranque de la escalera: ahora abren hacia el atrio
+    if (piece === 'iglesia') {
+      for (const [hoja, grados] of [['puerta_frente_1_a', -95], ['puerta_frente_1_b', 95]] as const) {
+        findNodeInRoot(sceneRoot, hoja)?.rotation.set(0, THREE.MathUtils.degToRad(grados), 0);
+      }
+      sceneRoot.updateMatrixWorld(true);
+    }
     const rootInv = new THREE.Matrix4().copy(sceneRoot.matrixWorld).invert();
 
     // Determine which node names must be excluded from static merging for this piece

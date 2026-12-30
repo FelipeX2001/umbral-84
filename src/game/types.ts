@@ -135,7 +135,9 @@ export interface MultiplayerHudInfo {
   hasWalkie: boolean;
   hasKey: boolean;
   nearPhonePost: boolean;
-  canUseChat: boolean;
+  /** el capturado lo oye y el oye al capturado */
+  enRadio: boolean;
+  hablaCapturado: boolean;
   radioPowered: boolean;
   lakeDrained: boolean;
   clocksSolved: boolean;

@@ -48,7 +48,6 @@ export const MAX_VOICE_SIGNAL_BYTES = 16384;
 export const MAX_VOICE_ICE_CANDIDATES = 32;
 export const MAX_VOICE_SDP_LENGTH = 12000;
 export const MAX_VOICE_CANDIDATE_LENGTH = 1024;
-export const MAX_CHAT_LENGTH = 80;
 export const MAP_MARK_COOLDOWN_MS = 5_000;
 
 export type DifficultyId = 'normal' | 'hard' | 'nightmare';
@@ -135,15 +134,6 @@ export interface PublicPuzzleState {
 export interface CapturedSecrets {
   ordenValvulas: Signo[];
   horaCorrecta: Record<ClockId, Hora>;
-}
-
-export interface ChatMessage {
-  id: string;
-  senderId: string;
-  senderName: string;
-  senderRole: PlayerRole;
-  text: string;
-  ts: number;
 }
 
 export type PuzzleActionPayload =
@@ -251,8 +241,7 @@ export type ServerErrorCode =
   | 'HIDING_TOO_FAR'
   | 'ACTION_TOO_FAR'
   | 'ACTION_INVALID'
-  | 'WRONG_ROLE'
-  | 'CHAT_OUT_OF_RANGE';
+  | 'WRONG_ROLE';
 
 export interface RoomPlayerInfo {
   id: string;
@@ -406,7 +395,6 @@ export type ClientMessage =
   /** capturado: la camara que esta mirando, o null. Decide que monstruos se le envian */
   | { type: 'laboratorio_camara'; id: string | null }
   | { type: 'zona_lista'; zona: ZonaPartida }
-  | { type: 'send_chat'; text: string }
   | { type: 'player_sound'; kind: PlayerSoundKind; on?: boolean }
   | { type: 'voz_estado'; activa: boolean }
   | { type: 'voz_ruido'; nivel: 1 | 2 | 3 }
@@ -429,7 +417,6 @@ export type ServerMessage =
       puzzleState?: PublicPuzzleState;
       tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
-      chatHistory?: ChatMessage[];
       serverTime: number;
     }
   | { type: 'room_state'; room: RoomSnapshot; serverTime: number }
@@ -441,7 +428,6 @@ export type ServerMessage =
       puzzleState?: PublicPuzzleState;
       tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
-      chatHistory?: ChatMessage[];
       serverTime: number;
     }
   | {
@@ -486,7 +472,6 @@ export type ServerMessage =
       puzzleState?: PublicPuzzleState;
       tornMap?: PublicTornMapState;
       capturedSecrets?: CapturedSecrets | null;
-      chatHistory?: ChatMessage[];
       remainingSec: number;
       serverTime: number;
     }
@@ -629,10 +614,6 @@ export type ServerMessage =
       serverTime: number;
     }
   | {
-      type: 'chat_message';
-      message: ChatMessage;
-    }
-  | {
       type: 'pos_correction';
       x: number;
       y: number;
@@ -667,6 +648,11 @@ export type ServerMessage =
       datos: VoiceSignalData;
     }
   | {
+      /** a estos companeros no les llega la voz directa de quien recibe el mensaje: mandarsela por el servidor */
+      type: 'voz_pide';
+      de: string[];
+    }
+  | {
       type: 'voz_canales';
       radio: string[];
     }
@@ -675,7 +661,6 @@ export type ServerMessage =
       room: RoomSnapshot;
       role: PlayerRole;
       capturedSecrets?: CapturedSecrets | null;
-      chatHistory?: ChatMessage[];
       serverTime: number;
     }
   | { type: 'tiempos'; tiempos: TiemposPartida }
@@ -740,15 +725,6 @@ export function sanitizePlayerName(raw: unknown): string {
     .trim()
     .slice(0, 16);
   return cleaned.length > 0 ? cleaned : 'Gato';
-}
-
-export function sanitizeChatText(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_CHAT_LENGTH);
 }
 
 export function normalizeRoomCode(raw: unknown): string | null {
@@ -1296,14 +1272,6 @@ export function parseClientMessage(
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona de partida inválida.' };
       }
       return { ok: true, msg: { type: 'zona_lista', zona: obj.zona } };
-    }
-
-    case 'send_chat': {
-      const text = sanitizeChatText(obj.text);
-      if (!text) {
-        return { ok: false, code: 'INVALID_MESSAGE', message: 'Mensaje de chat vacío.' };
-      }
-      return { ok: true, msg: { type: 'send_chat', text } };
     }
 
     case 'player_sound': {

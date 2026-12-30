@@ -15,6 +15,9 @@ const ANIMAR_HASTA = 55;
 const MODELOS: MonsterModel[] = ['demonio', 'lobo', 'fantasma', 'imitador'];
 const VOZ_ALERTA: Record<MonsterModel, VozMonstruo> = { demonio: 'demonioRuge', lobo: 'loboGrune', fantasma: 'fantasmaGrita', imitador: 'imitador' };
 const VOZ_CERCA: Partial<Record<MonsterModel, VozMonstruo>> = { demonio: 'demonioRespira', lobo: 'loboGrune', fantasma: 'fantasmaGime' };
+/** cuando lo aturden: cada uno se queja con su propia voz */
+const VOZ_GOLPE: Record<MonsterModel, VozMonstruo> = { demonio: 'demonioRuge', lobo: 'loboGolpe', fantasma: 'fantasmaGrita', imitador: 'herido' };
+const TONO_GOLPE: Record<MonsterModel, number> = { demonio: 1.3, lobo: 1, fantasma: 0.8, imitador: 1 };
 const ARQUETIPO: Record<MonsterModel, EnemyArchetype> = { demonio: 'slow_heavy', lobo: 'fast_weak', fantasma: 'phantom', imitador: 'boss_portal' };
 /** opacidad del Ahogado segun su estado: tranquilo, sospecha, caza, aturdido */
 const OPACIDAD = [0.16, 0.6, 0.85, 1];
@@ -127,10 +130,10 @@ export class MonsterView {
       case 'aullido': if (!audio.playVozMonstruo('loboAulla', pos, { fuerza: 1.2 })) { audio.playEnemyAlert('fast_weak', pos); audio.playDistantGrowl(pos); } break;
       case 'maullido': audio.playCatMeow(e.catId, 'maullido', pos, { raro: true }); break;
       case 'revelado': if (!audio.playVozMonstruo('imitador', pos, { fuerza: 1.2 })) audio.playEnemyAlert('boss_portal', pos); break;
-      case 'aturdido': if (!audio.playVozMonstruo('herido', pos)) audio.playMonsterStun(pos); break;
+      case 'aturdido': if (!audio.playVozMonstruo(VOZ_GOLPE[e.m], pos, { tono: TONO_GOLPE[e.m] })) audio.playMonsterStun(pos); break;
       case 'acecha': if (!audio.playVozMonstruo(VOZ_CERCA[e.m] ?? 'imitador', pos)) audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
-      case 'huye': if (!audio.playVozMonstruo('herido', pos, { tono: 1.1 })) audio.playMonsterStun(pos); break;
-      case 'vencido': audio.playMonsterStun(pos); audio.playItemPickup(); break;
+      case 'huye': if (!audio.playVozMonstruo(e.m === 'lobo' ? 'loboHuye' : VOZ_GOLPE[e.m], pos, { tono: TONO_GOLPE[e.m] * 1.1 })) audio.playMonsterStun(pos); break;
+      case 'vencido': if (e.m !== 'lobo' || !audio.playVozMonstruo('loboHuye', pos, { fuerza: 1.1, tono: 0.9 })) audio.playMonsterStun(pos); audio.playItemPickup(); break;
       case 'golpea_puerta': audio.playDoorSound(true, false, pos); break;
       default: break;
     }

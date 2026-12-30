@@ -65,12 +65,13 @@
 .hud-tactil > * { pointer-events: auto; }
 .hud-tactil .w-16 { width: clamp(38px, 11vw, 84px); }
 .hud-tactil .w-16 > div:first-child { display: none; }
-.hud-chat-icono svg { width: 20px; height: 20px; }
+.hud-radio { position: fixed; z-index: 22; left: 20px; bottom: 144px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid rgba(52, 211, 153, .6); border-radius: 8px; background: rgba(5, 18, 13, .92); color: #6ee7b7; font-size: 12px; font-weight: 600; pointer-events: none; }
+.hud-radio svg { width: 18px; height: 18px; flex: none; }
+.hud-radio.tactil { left: auto; bottom: auto; top: 61px; right: calc(57px + env(safe-area-inset-right)); width: 42px; height: 42px; padding: 0; justify-content: center; }
+.hud-radio.habla { background: #0d5c40; border-color: #a7f3d0; color: #ecfdf5; box-shadow: 0 0 0 3px rgba(52, 211, 153, .35); }
+.hud-radio.habla:not(.quieto) svg { animation: hud-radio 1s ease-in-out infinite; }
+@keyframes hud-radio { 50% { transform: scale(1.18); } }
 /* Los subtitulos van entre los dos pulgares; en vertical, encima de los botones */
 .hud-subtitulo-tactil { bottom: 10px; width: min(400px, calc(100vw - 400px)); padding: 6px 12px; pointer-events: none; }
 @media (orientation: portrait) { .hud-subtitulo-tactil { bottom: 280px; width: min(420px, 92vw); } }
 
-/* Un mensaje nuevo se asoma junto al boton del chat */
-.hud-mensaje { width: max-content; max-width: min(300px, 80vw); margin: 0 0 6px; padding: 7px 12px; border-radius: 8px; background: rgba(4, 13, 10, .9); border: 1px solid rgba(52, 211, 153, .5); color: #e4f5ec; font-size: 13px; line-height: 1.3; overflow-wrap: anywhere; }
-.hud-mensaje b { color: #6ee7b7; }
-.hud-mensaje.tactil { position: absolute; right: 50px; top: 0; max-width: min(230px, 46vw); font-size: 12px; pointer-events: none; }

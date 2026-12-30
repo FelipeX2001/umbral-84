@@ -132,6 +132,8 @@ export interface HidingSpotController {
   worldPos: THREE.Vector3;
   outwardYaw: number;
   wardrobeDoor: DoorController | null;
+  /** casillero o ropero sin puerta propia: se mira por las rendijas */
+  cerrado?: boolean;
 }
 
 export interface LadderController {

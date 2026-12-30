@@ -17,7 +17,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { RadioChat } from './RadioChat';
 import { TownMap, sortTownFuseLocations } from './TownMap';
 import { MAPA_PROPORCION } from '../game/assets/forest3d/forestMap';
 import { Signo } from '../game/assets/forest3d/forestPuzzles';
@@ -34,7 +33,6 @@ import {
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import {
   CapturedSecrets,
-  ChatMessage,
   ClockId,
   EstadoPueblo,
   formatClockMMSS,
@@ -164,15 +162,12 @@ interface CapturedConsoleProps {
   puzzleState: PublicPuzzleState | null;
   tornMap: PublicTornMapState | null;
   capturedSecrets: CapturedSecrets | null;
-  chatMessages: ChatMessage[];
-  myPlayerId: string | null;
   isHost: boolean;
   victory: MultiplayerVictoryInfo | null;
   muted: boolean;
   reducedMotion: boolean;
   onToggleMineLamp: () => void;
   onSetMapMark: (u: number, v: number) => void;
-  onSendChat: (text: string) => void;
   onToggleMute: () => void;
   onPause: () => void;
   onReturnToLobby: () => void;
@@ -199,15 +194,12 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
   puzzleState,
   tornMap,
   capturedSecrets,
-  chatMessages,
-  myPlayerId,
   isHost,
   victory,
   muted,
   reducedMotion,
   onToggleMineLamp,
   onSetMapMark,
-  onSendChat,
   onToggleMute,
   onPause,
   onReturnToLobby,
@@ -268,7 +260,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
     return () => window.clearInterval(t);
   }, [cooldownActive]);
 
-  // Allow closing with R or Escape when used as overlay inside the 3D control room (not while typing in chat for R)
+  // Allow closing with R or Escape when used as overlay inside the 3D control room
   useEffect(() => {
     if (!inControlRoom || !onClose) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -499,7 +491,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
       </header>
 
       {/* Main Split Workspace */}
-      <div className="relative z-20 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1.28fr_1fr] gap-4 p-4 sm:p-6 overflow-y-auto lg:overflow-hidden">
+      <div className="relative z-20 flex-1 min-h-0 grid grid-cols-1 gap-4 p-4 sm:p-6 overflow-y-auto lg:overflow-hidden">
         {/* LEFT: Signal / Puzzle Codes & Map Tab */}
         <section className="relative rounded-lg border border-emerald-500/40 bg-[#031108] flex flex-col min-h-[340px] lg:min-h-0 overflow-hidden shadow-[inset_0_0_40px_rgba(16,185,129,0.08)]">
           {/* Tab Strip */}
@@ -722,10 +714,10 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                   <span>SEÑAL DE LA CASA</span>
                 </div>
                 <p className="text-base sm:text-lg font-bold text-emerald-200 leading-relaxed">
-                  {prologoHint ?? 'Ayuda a tus amigos por el teléfono.'}
+                  {prologoHint ?? 'Ayuda a tus amigos con tu voz.'}
                 </p>
                 <p className="text-xs text-emerald-400/85 pt-2 border-t border-emerald-500/25">
-                  Usa el chat de la derecha para avisarles dónde buscar.
+                  Háblales: te oyen por la tele de la sala.
                 </p>
               </div>
             </div>
@@ -745,7 +737,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                     ANTENA: {placedPieces}/3 PIEZAS INSTALADAS
                   </p>
                   <p className="text-[11px] text-emerald-500/75">
-                    El chat sigue activo para coordinarte cuando usen un teléfono o el walkie.
+                    Te oyen cuando están junto a un teléfono o cuando llevan el radio.
                   </p>
                 </div>
               </div>
@@ -761,7 +753,7 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
                 <span className="text-[11px] text-emerald-400/80">
                   {puzzleState?.mainBarrierDown
                     ? 'BARRERA PRINCIPAL ABIERTA · PORTAL ACTIVO'
-                    : 'GUÍA A TUS AMIGOS POR CHAT'}
+                    : 'GUÍA A TUS AMIGOS CON TU VOZ'}
                 </span>
               </div>
 
@@ -904,17 +896,6 @@ export const CapturedConsole: React.FC<CapturedConsoleProps> = ({
           )}
         </section>
 
-        {/* RIGHT: Shared 80-char Short Text Chat */}
-        <RadioChat
-          messages={chatMessages}
-          myPlayerId={myPlayerId}
-          reducedMotion={reducedMotion}
-          onSendChat={onSendChat}
-          onClose={inControlRoom ? onClose : undefined}
-          closeLabel="Volver"
-          variant="console"
-          className="min-h-[280px] lg:min-h-0"
-        />
       </div>
 
       {/* Victory Overlay */}

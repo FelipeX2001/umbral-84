@@ -31,6 +31,20 @@ export class Empacador {
   }
 }
 
+/** Decide que pedazos vale la pena mandar. Aprende el ruido de fondo de cada microfono: uno que suena bajito tambien pasa. */
+export class Compuerta {
+  private piso = 0.004; private hasta = 0;
+  pasa(mu: Uint8Array, ahora: number): boolean {
+    let s = 0;
+    for (let i = 0; i < mu.length; i++) s += TABLA[mu[i]] * TABLA[mu[i]];
+    const nivel = Math.sqrt(s / Math.max(1, mu.length));
+    // Baja rapido con el silencio y sube muy despacio mientras alguien habla
+    this.piso = nivel < this.piso ? this.piso + (nivel - this.piso) * 0.3 : Math.min(0.02, this.piso * 1.004 + 1e-6);
+    if (nivel > Math.max(0.0015, this.piso * 1.9)) this.hasta = ahora + 900;
+    return ahora < this.hasta;
+  }
+}
+
 const CODIGO = `registerProcessor('no-maulles-voz',class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(1024);this.n=0}
 process(e){const c=e[0]&&e[0][0];if(c)for(let i=0;i<c.length;i++){this.b[this.n++]=c[i];if(this.n===1024){this.port.postMessage(this.b.slice());this.n=0}}return true}});`;
 const cargados = new WeakMap<AudioContext, Promise<boolean>>();

@@ -45,7 +45,7 @@ import {
 } from './assets/walkieModel';
 import { abrirPorton, INICIOS_PUEBLO, PUNTO_CAMPANA, PUNTO_PLANTA } from './assets/town3d/townLayout';
 import { LARGA_MS, objetivoLab, type MiraLab, type ObjetivoLab } from './assets/lab3d/labInteraccion';
-import { BOCINAS, INICIOS_LAB, LAVAMANOS, PARLANTES, SUBESTACION, TELEFONOS, TURBINAS, pisoDe } from './assets/lab3d/labLayout';
+import { BOCINAS, INICIOS_LAB, LAVAMANOS, PARLANTES, SUBESTACION, TELEFONOS, TURBINAS, enPozo, pisoDe } from './assets/lab3d/labLayout';
 import type { AccionLab, EstadoLab } from './assets/lab3d/labMision';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
@@ -76,6 +76,7 @@ import {
   ControlRoomLevel,
 } from './levels/controlRoom';
 import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
+import { ESCONDITES, posturaDe, salidaDe, textoEscondite, type Escondite } from './escondites';
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
 import { PrologueStage } from './levels/prologueStage';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
@@ -278,7 +279,6 @@ export class GameEngine {
   private readonly mundoLibre = new ForestTerrainWorldAdapter([]);
   private readonly mando = new Mando({
     enMenu: () => this.mandoEnMenu(),
-    escribiendo: () => this.chatInputFocused,
     accion: (a) => this.accionMando(a),
     usar: (si) => this.usarMando(si),
     maullar: () => {
@@ -289,7 +289,6 @@ export class GameEngine {
     },
   });
   private windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
-  private chatInputFocused = false;
   private voiceUiListener: ((snap: VoiceUiSnapshot) => void) | null = null;
   private isMultiplayer = false;
   private mpLoadSeq = 0;
@@ -416,7 +415,6 @@ export class GameEngine {
     label: string;
   } | null = null;
   private prologoNearTv = false;
-  private prologoLatestCapturedMsg: string | null = null;
   private prologoSinking = false;
   private prologoSinkTimer = 0;
   private prologoSinkStartX = 0;
@@ -483,8 +481,6 @@ export class GameEngine {
   private readonly _armaDir = new THREE.Vector3();
   private labMonitorEn = 0;
   private labBocinaOida = '';
-  /** Lo pone la interfaz: abrir el chat al levantar el telefono del escritorio */
-  public onTelefonoLab: (() => void) | null = null;
   private labPanel: 'montacargas' | null = null;
   private labObjetivo: ObjetivoLab | null = null;
   private labSostiene: { modo: 'mantener' | 'bocina'; id: string; nota: number; desde: number } | null = null;
@@ -2217,10 +2213,12 @@ export class GameEngine {
     // Prevent 1P camera from clipping into ceilings, tables, or bed frames in enclosed spaces
     if (this.isInOtherSide() || this.isInTown() || this.isInLab()) {
       const world = this.getActiveWorld();
-      const maxCheck = eyeHeight + 0.14;
+      // Se mide desde lo alto de un escalon: un escombro o una raiz que se pisa no es un techo
+      const desde = 0.42;
+      const maxCheck = Math.max(0.1, eyeHeight + 0.22 - desde);
       const ceilClear = world.raycastDistance(
         playerPos.x,
-        playerPos.y + 0.08,
+        playerPos.y + desde,
         playerPos.z,
         0,
         1,
@@ -2228,7 +2226,7 @@ export class GameEngine {
         maxCheck,
         0.12,
       );
-      const maxSafeEye = Math.max(0.15, ceilClear + 0.08 - 0.11);
+      const maxSafeEye = Math.max(0.15, ceilClear + desde - 0.11);
       eyeHeight = Math.min(eyeHeight, maxSafeEye);
 
       // Also check thin horizontal colliders (tabletops, bed frames) via fitsHeight
@@ -2296,6 +2294,7 @@ export class GameEngine {
     this.mpOnReturnToLobby = onReturnToLobby;
 
     this.mpUnsubEvents = client.addEventListener({
+      onVozPide: (de) => this.voiceChat.pidenRelevo(de),
       onVozAudio: ({ de, audio }) => this.voiceChat.recibirRelevo(de, audio),
       onVozSenal: ({ de, datos }) => {
         void this.voiceChat.handleSignal(de, datos);
@@ -3006,33 +3005,6 @@ export class GameEngine {
         }
       },
 
-      onChatMessage: (message) => {
-        if (!this.isMultiplayer) return;
-        if (message.senderRole === 'capturado') {
-          this.prologoLatestCapturedMsg = message.text;
-        }
-        const st = client.getState();
-        if (message.senderId !== st.playerId) {
-          this.walkieSignalTimer = WALKIE_SIGNAL_DURATION_SEC;
-        }
-        if (st.myRole !== 'capturado') return;
-        if (message.senderId === st.playerId) return;
-        if (this.labActive) this.audio.playWalkieCue();
-        if (this.controlRoomActive && this.controlRoomStation !== 'phone') {
-          this.audio.playWalkieCue();
-          this.controlRoom?.triggerPhoneIncoming();
-          this.showSubtitle(
-            {
-              speaker: 'Teléfono',
-              text: `Mensaje de ${message.senderName}`,
-              tone: 'ally',
-            },
-            3.8,
-          );
-          this.emitHud();
-        }
-      },
-
       onRoleChanged: ({ room, role }) => {
         if (role === 'capturado') {
           if (room.phase === 'loading') {
@@ -3089,11 +3061,6 @@ export class GameEngine {
           }
           this.showSubtitle({ speaker: 'Escondite', text: message, tone: 'system' }, 2.2);
           this.emitHud();
-        } else if (code === 'CHAT_OUT_OF_RANGE') {
-          if (this.prologoActive) {
-            this.showSubtitle({ speaker: 'Tele', text: message, tone: 'system' }, 3.2);
-            this.emitHud();
-          }
         } else if (code === 'RECONNECT_EXPIRED' || code === 'ROOM_NOT_FOUND') {
           this.exitMultiplayerMatch(true);
           this.showSubtitle({ speaker: 'Conexión', text: message, tone: 'warning' }, 4.5);
@@ -3139,7 +3106,7 @@ export class GameEngine {
       this.showSubtitle({ speaker: 'Progreso', text: 'Puerta trasera destrabada. El bosque está abierto.', tone: 'ally' }, 3.2);
     } else if (event === 'walkie_collected') {
       if (isLocalActor) this.audio.playItemPickup();
-      this.showSubtitle({ speaker: 'Progreso', text: 'Walkie recogido: comunicación directa disponible.', tone: 'ally' }, 3.2);
+      this.showSubtitle({ speaker: 'Progreso', text: 'Encontraron el radio. Desde ahora oyen a su amigo capturado, y él a ustedes.', tone: 'ally' }, 3.2);
     } else if (event.startsWith('piece_picked:')) {
       if (isLocalActor) this.audio.playItemPickup();
     } else if (event.startsWith('piece_placed:')) {
@@ -3398,8 +3365,10 @@ export class GameEngine {
     if (this.walkieSignalTimer > 0) {
       this.walkieSignalTimer = Math.max(0, this.walkieSignalTimer - dt);
     }
-    const signalVisible = this.walkieSignalTimer > 0;
     const st = this.mpClient?.getState();
+    // La luz del radio se enciende mientras habla el capturado
+    if (this.voiceUi.speakingIds.some((id) => st?.room?.players.find((p) => p.id === id)?.role === 'capturado')) this.walkieSignalTimer = WALKIE_SIGNAL_DURATION_SEC;
+    const signalVisible = this.walkieSignalTimer > 0;
     const holderId = st?.puzzleState?.walkieHolderId ?? null;
     const myId = st?.playerId ?? null;
 
@@ -3838,7 +3807,6 @@ export class GameEngine {
       accion: (a) => this.mpClient?.sendLabAccion(a),
       camara: (id) => this.elegirCamaraLab(id),
       nota: (n, larga) => this.audio.playMaullidoNota(n, larga),
-      telefono: () => this.onTelefonoLab?.(),
       tono: (t) => this.audio.playSirena(t, undefined, 0.22, 0.42),
       sonido: (s) => {
         if (s === 'palanca') this.audio.playPowerCutClick();
@@ -3854,15 +3822,18 @@ export class GameEngine {
   }
 
   /** Lo que hace el capturado con el dedo, el mouse o el teclado. x, y de toque entre -1 y 1. */
-  public cabinaLab(o: { girar?: [number, number]; tocar?: [number, number]; voltear?: number; zona?: ZonaCabina | null }): void {
+  public cabinaLab(o: { girar?: [number, number]; tocar?: [number, number]; voltear?: number; zona?: ZonaCabina | null; caminar?: [number, number]; camara?: number }): void {
     const c = this.labCabina;
     if (!c || !this.labActive) return;
     this.audio.unlock();
     if (o.girar) c.girar(o.girar[0], o.girar[1]);
     if (o.tocar) c.tocar(o.tocar[0], o.tocar[1]);
     if (o.voltear) c.voltear(o.voltear);
+    if (o.camara) c.saltarCamara(o.camara);
+    const antes = c.zona;
+    if (o.caminar) c.caminar(o.caminar[0], o.caminar[1]);
     if (o.zona !== undefined) c.irA(o.zona);
-    if (!o.girar) this.emitHud();
+    if ((!o.girar && !o.caminar) || c.zona !== antes) this.emitHud();
   }
 
   /** La camara de seguridad va al monitor, unas veces por segundo; el cuarto, a toda la pantalla. */
@@ -3953,7 +3924,9 @@ export class GameEngine {
     this.labObjetivo = objetivo;
     this.activeInteractTarget = null;
     const arma = objetivo || this.labPanel ? null : this.objetivoArma();
-    this.activeInteractPrompt = this.labPanel ? null : (objetivo?.texto ?? arma?.texto ?? null);
+    const escondite = objetivo || arma || this.labPanel || enPozo(this.playerPos) ? null : this.esconditeCerca();
+    this.activeInteractPrompt = this.labPanel ? null : (objetivo?.texto ?? arma?.texto ?? (escondite ? textoEscondite(escondite.clase) : null));
+    if (escondite && oprimio) this.esconderseEn(escondite);
     if (arma && oprimio) this.mpClient?.sendArmaAccion(arma.accion);
     if (antes !== this.activeInteractPrompt) this.emitHud();
 
@@ -4962,7 +4935,7 @@ export class GameEngine {
     const text =
       estado.corriente === false
         ? 'Se cortó la señal. Ya casi llegan'
-        : (estado.pistaCapturado ?? 'Ayuda a tus amigos por el teléfono.');
+        : (estado.pistaCapturado ?? 'Ayuda a tus amigos con tu voz.');
     this.controlRoom.setMainScreenText(text);
   }
 
@@ -5234,16 +5207,6 @@ export class GameEngine {
     this.audio.setSilence(false);
     this.audio.setUnderwaterFilter(false);
 
-    // Restore latest captured player chat message for TV (supports reconnect)
-    const msgs = st?.chatMessages ?? [];
-    this.prologoLatestCapturedMsg = null;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].senderRole === 'capturado') {
-        this.prologoLatestCapturedMsg = msgs[i].text;
-        break;
-      }
-    }
-
     // Captured player plays the prologue inside the 3D control room (or CRT fallback)
     if (role === 'capturado') {
       const alreadyInControlRoom =
@@ -5449,7 +5412,7 @@ export class GameEngine {
       this.prologoInterpVaciado,
       this.camera.position,
       this.getPrologueCapturedCatId(),
-      this.prologoLatestCapturedMsg,
+      null,
       this.reducedMotion,
     );
 
@@ -5492,7 +5455,6 @@ export class GameEngine {
     this.prologoPortalLightIntensity = 0;
     this.prologoInteractTarget = null;
     this.prologoNearTv = false;
-    this.prologoLatestCapturedMsg = null;
     this.prologoSinking = false;
     this.prologoSinkTimer = 0;
     this.prologoCrossed = false;
@@ -5607,7 +5569,7 @@ export class GameEngine {
       this.prologoInterpVaciado,
       this.camera.position,
       this.getPrologueCapturedCatId(),
-      this.prologoLatestCapturedMsg,
+      null,
       this.reducedMotion,
     );
 
@@ -5875,7 +5837,7 @@ export class GameEngine {
       aimPitch: 0,
     });
 
-    // Recompute nearest interaction prompt & TV chat reach; emit HUD only on change
+    // Recompute nearest interaction prompt & TV reach; emit HUD only on change
     const nextTarget = this.computePrologueInteractTarget();
     const prevTarget = this.prologoInteractTarget;
     const targetChanged =
@@ -6905,7 +6867,7 @@ export class GameEngine {
     if (this.pasoSala < 0) return;
     const paso = PASOS_SALA[this.pasoSala], abierta = this.controlRoomStation;
     this.pasoSalaT += dt;
-    const llego = paso.estacion !== null && ((paso.estacion === 'telefono' && abierta === 'phone') || (paso.estacion === 'consola_centro' && abierta === 'console') || (paso.estacion === 'mesa' && abierta === 'table'));
+    const llego = paso.estacion !== null && ((paso.estacion === 'consola_centro' && abierta === 'console') || (paso.estacion === 'mesa' && abierta === 'table'));
     // Si los demas ya van para el portal, el recorrido termina: ahora importa guiarlos
     const portal = this.mpClient?.getState().prologoState?.portal === true;
     if (llego || portal || !this.prologoActive || (!abierta && this.pasoSalaT > paso.segundos)) {
@@ -7038,10 +7000,6 @@ export class GameEngine {
     this.controlRoomStation = null;
     this.clearInputs();
     this.emitHud();
-  }
-
-  public triggerControlRoomChatSent(): void {
-    this.controlRoom?.triggerPhoneDialSpin();
   }
 
   /** Deja la camara como la esperan las cinematicas: tercera persona y el gato visible. */
@@ -7476,8 +7434,36 @@ export class GameEngine {
     this.oculto = false;
   }
 
+  /** Escondites de Valdeluna y del laboratorio: el mas centrado de los que alcanza. */
+  private esconditeCerca(): Escondite | null {
+    const zona = this.isInLab() ? 'laboratorio' : 'pueblo';
+    const yo = this.mpClient?.getState().playerId ?? null, cam = this.camera.position, d = this.camera.getWorldDirection(this._camForwardDir);
+    let mejor: Escondite | null = null, menor = Infinity;
+    for (const e of ESCONDITES) {
+      if (e.zona !== zona || Math.abs(e.y - this.playerPos.y) > 1.1) continue;
+      const lejos = Math.hypot(e.x - this.playerPos.x, e.z - this.playerPos.z);
+      if (lejos > 1.7) continue;
+      const quien = this.mpHidingOccupancy.get(e.id);
+      if (quien && quien !== yo) continue;
+      const v = this._toInteractTarget.set(e.x - cam.x, e.y + (e.clase === 'escondite' ? 0.85 : 0.35) - cam.y, e.z - cam.z);
+      const dot = v.dot(d) / Math.max(0.01, v.length());
+      if (dot < (lejos < 0.7 ? -1 : lejos < 1.1 ? 0 : 0.35)) continue;
+      const nota = (1 - dot) * 2.4 + lejos * 0.42;
+      if (nota < menor) { menor = nota; mejor = e; }
+    }
+    return mejor;
+  }
+
+  private esconderseEn(e: Escondite): void {
+    const w = this.isInLab() ? this.labStage?.collision : this.townStage?.collision;
+    if (!w) return;
+    this.startEnteringHidingSpot({
+      id: e.id, objectId: e.objeto, pointName: e.clase, kind: e.clase, postura: posturaDe(e.clase), actionLabel: textoEscondite(e.clase),
+      worldPos: new THREE.Vector3(e.x, e.y, e.z), outwardYaw: this.isInLab() && (e.clase === 'escondite' || e.objeto.startsWith('escritorio')) ? e.yaw : salidaDe(e, w), wardrobeDoor: null, cerrado: e.cerrado,
+    });
+  }
+
   private startEnteringHidingSpot(spot: HidingSpotController): void {
-    if (!this.level2OtherSide) return;
     if (this.isMultiplayer && this.mpClient) {
       const myId = this.mpClient.getState().playerId;
       const occupant = this.mpHidingOccupancy.get(spot.id);
@@ -7502,7 +7488,7 @@ export class GameEngine {
     this.hidingExitHoldTimer = 0;
     this.visualWallPullback = 0;
     this.postura = spot.postura;
-    this.hidingCameraMode = spot.wardrobeDoor
+    this.hidingCameraMode = spot.wardrobeDoor || spot.cerrado
       ? 'wardrobe'
       : spot.kind === 'acostado' || spot.kind === 'agachado'
         ? 'under'
@@ -7510,10 +7496,10 @@ export class GameEngine {
 
     // Face outward through the wardrobe slats or out from under the bed/table
     this.cameraYaw = normalizeAngle(spot.outwardYaw - Math.PI);
-    this.cameraPitch = spot.wardrobeDoor ? 0.02 : 0.05;
+    this.cameraPitch = spot.wardrobeDoor || spot.cerrado ? 0.02 : 0.05;
     this.oculto = !(this.flashlightOn && this.battery > 0.5);
 
-    if (!this.isMultiplayer && spot.wardrobeDoor) {
+    if (!this.isMultiplayer && spot.wardrobeDoor && this.level2OtherSide) {
       const changed = this.level2OtherSide.setDoorClosed(spot.wardrobeDoor, true);
       if (changed) {
         this.audio.playDoorSound(true, true, {
@@ -8096,14 +8082,6 @@ export class GameEngine {
     }
   }
 
-  public notifyChatFocus(focused: boolean): void {
-    this.chatInputFocused = focused;
-    if (focused) {
-      this.voicePttKeyHeld = false;
-      this.clearInputs();
-    }
-  }
-
   public async enableVoiceMic(): Promise<boolean> {
     this.audio.unlock();
     return this.voiceChat.enableMic();
@@ -8198,7 +8176,7 @@ export class GameEngine {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
-    // Ignore game hotkeys whenever typing in chat/lobby inputs or operating the captured console
+    // Ignore game hotkeys whenever typing in lobby inputs or operating the captured console
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl &&
@@ -8210,7 +8188,7 @@ export class GameEngine {
       return;
     }
     // Push-to-talk (hold G) works across lobby, prologue, match, control room, and pause menu
-    if (e.code === 'KeyG' && !this.chatInputFocused && this.mpClient?.getState().room) {
+    if (e.code === 'KeyG' && this.mpClient?.getState().room) {
       if (!e.repeat) {
         this.audio.unlock();
         this.voicePttKeyHeld = true;
@@ -8613,7 +8591,6 @@ export class GameEngine {
       this.labPanel !== null ||
       this.tornMapOpenZona !== null ||
       this.controlRoomConsoleOpen ||
-      this.chatInputFocused ||
       Boolean(st?.victory || st?.cierre) ||
       (this.labActive && st?.myRole === 'capturado')
     );
@@ -8626,9 +8603,7 @@ export class GameEngine {
       return;
     }
     if (a === 'cerrar') {
-      const campo = document.activeElement;
-      if (this.chatInputFocused && campo instanceof HTMLInputElement) campo.blur();
-      else if (this.screen === 'playing' && this.labPanel) this.cerrarPanelLab();
+      if (this.screen === 'playing' && this.labPanel) this.cerrarPanelLab();
       else if (this.screen === 'playing' && this.tornMapOpenZona) this.closeTornMapPanel();
       else if (this.screen === 'playing' && this.controlRoomConsoleOpen) this.closeControlRoomConsole();
       else if (this.screen !== 'playing') document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
@@ -9104,6 +9079,7 @@ export class GameEngine {
 
       // Exit hiding on R OR holding movement for 0.3 s
       if (input.interactPressed) {
+        input.interactPressed = false; // la misma pulsada no lo vuelve a meter
         this.exitHidingSpot();
       } else if (rawMoveMag > 0.25) {
         this.hidingExitHoldTimer += dt;
@@ -9636,6 +9612,11 @@ export class GameEngine {
           }
         }
       }
+      } else if (this.hidingState !== 'none') {
+        const cambio = this.activeInteractPrompt !== 'Salir';
+        this.activeInteractPrompt = 'Salir';
+        this.activeInteractTarget = { kind: 'exit_hiding' };
+        if (cambio) this.emitHud();
       } else if (isLab) {
         this.interactuarLab(input.interactPressed);
       } else {
@@ -9733,6 +9714,8 @@ export class GameEngine {
           nextPrompt = arma.texto;
           if (input.interactPressed) this.mpClient?.sendArmaAccion(arma.accion);
         }
+        const escondite = nextTarget || arma ? null : this.esconditeCerca();
+        if (escondite) nextPrompt = textoEscondite(escondite.clase);
         const prevPrompt = this.activeInteractPrompt;
         this.activeInteractPrompt = nextPrompt;
         this.activeInteractTarget = nextTarget;
@@ -9740,6 +9723,7 @@ export class GameEngine {
           this.emitHud();
         }
 
+        if (input.interactPressed && escondite) this.esconderseEn(escondite);
         if (input.interactPressed && nextTarget) {
           const t = nextTarget as { kind: 'pueblo'; accion: AccionPueblo; key: string };
           this.sendTownActionRateLimited(t.accion, t.key);
@@ -9968,6 +9952,11 @@ export class GameEngine {
         spot.worldPos.y + 1.12,
         doorCenter.z + outZ * 0.09,
       );
+      this._fpLook.copy(this._fpPos).addScaledVector(this._fpForward, 10);
+    } else if (forcedWardrobeFp && isLab && this.activeHidingSpot) {
+      // El casillero del laboratorio es macizo: se mira desde la puerta
+      const { worldPos: c, outwardYaw: y } = this.activeHidingSpot;
+      this._fpPos.set(c.x + Math.sin(y) * 0.34, c.y + 1.12, c.z + Math.cos(y) * 0.34);
       this._fpLook.copy(this._fpPos).addScaledVector(this._fpForward, 10);
     }
 
@@ -10579,7 +10568,7 @@ export class GameEngine {
           : isOtherSide || isTown || isLab
             ? this.activeInteractPrompt
             : null,
-      hidingMode: isOtherSide && !this.controlRoomActive ? this.hidingCameraMode : 'none',
+      hidingMode: (isOtherSide || isTown || isLab) && !this.controlRoomActive ? this.hidingCameraMode : 'none',
       oculto: this.oculto,
       debugStats:
         this.showDebugStats &&
@@ -10643,7 +10632,7 @@ export class GameEngine {
           isPrologo && st.myRole === 'capturado'
             ? prologoState?.corriente === false
               ? 'Se cortó la señal. Ya casi llegan'
-              : (prologoState?.pistaCapturado ?? 'Ayuda a tus amigos por el teléfono.')
+              : (prologoState?.pistaCapturado ?? 'Ayuda a tus amigos con tu voz.')
             : null;
         const activeRescuerCount = room.players.filter(
           (p) =>
@@ -10684,11 +10673,11 @@ export class GameEngine {
         const prologoClosingSec = isPrologo ? (prologoState?.cierre ?? null) : null;
         // El laboratorio tampoco tiene corazones, piezas ni mapa roto: en el HUD va como pueblo, con isLab
         const isPueblo = this.townActive || room.zona !== 'bosque';
-        const canUseChat = isPrologo
+        const enRadio = isPrologo
           ? st.myRole === 'capturado'
             ? Boolean(prologoState?.corriente ?? true)
             : this.prologoNearTv && Boolean(prologoState?.corriente)
-          : st.myRole === 'capturado' || hasWalkie || this.mpNearPhonePost;
+          : st.myRole !== 'capturado' && Boolean(st.playerId && st.voiceRadioIds.includes(st.playerId));
 
         return {
           roomCode: room.code,
@@ -10705,7 +10694,8 @@ export class GameEngine {
           hasWalkie,
           hasKey: Boolean(ps?.keyCollected),
           nearPhonePost: this.mpNearPhonePost,
-          canUseChat,
+          enRadio,
+          hablaCapturado: this.voiceUi.speakingIds.some((id) => room.players.find((p) => p.id === id)?.role === 'capturado'),
           radioPowered: Boolean(ps?.radioPowered),
           lakeDrained: Boolean(ps?.lakeDrained),
           clocksSolved: Boolean(ps?.clocksSolved),
@@ -10760,9 +10750,6 @@ export class GameEngine {
               return hasAnyFragment(st.tornMap)
                 ? 'Toca un fragmento encontrado para marcar'
                 : 'Tus amigos no han encontrado el mapa';
-            }
-            if (this.controlRoomStation === 'phone') {
-              return 'Teléfono';
             }
             return this.controlRoom.getClockTargetLabel(
               this.controlRoomStation,
@@ -11087,12 +11074,11 @@ export class GameEngine {
           radioIds: st.voiceRadioIds,
           voiceMode: this.settings.voiceMode,
           pttHeld: this.voicePttKeyHeld || this.voicePttTouchHeld || this.voicePttMandoHeld,
-          windowFocused: this.windowFocused,
+          // En celular la pagina puede no tener el foco aunque se este jugando
+          windowFocused: this.windowFocused || this.isTouchDevice,
           docHidden: typeof document !== 'undefined' ? document.hidden : false,
           isWakeIntro: Boolean(st.room?.phase === 'intro' && !this.mpIntroIsPoolPhase),
           isPrologoWaiting: Boolean(this.prologoActive && this.prologoCrossed),
-          controlRoomFallback: this.controlRoomFallback || (this.labActive && st.myRole === 'capturado'),
-          controlRoomStation: this.controlRoomStation,
           listenerPos:
             this.camera.position
               ? {

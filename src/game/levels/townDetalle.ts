@@ -79,6 +79,11 @@ const VEHICULO = new Set(['sedan', 'taxi', 'van', 'bus', 'ambulancia', 'camion',
 const tablasDe = (p: string): number => /^(granero|refugio_base|torre_vigia|cerca)$/.test(p) ? 2 : /^(casa|casa_angosta|casa_baja|panaderia|barberia|quiosco|motel|ferreteria)$/.test(p) ? 1 : 0;
 /** Donde puede haber alguien con una vela: no en las tiendas a las que se entra a buscar fusibles */
 export const conVelas = (p: string): boolean => /^(casa|casa_angosta|casa_baja|biblioteca|cine)$/.test(p);
+/** El rojo exacto del ladrillo de cada pieza. Lo demas que sea rojo (carros, puertas, bancas, sofas) no es ladrillo. */
+const LADRILLO: Record<string, readonly [number, number, number]> = {
+  muro_ladrillo: [0.4, 0.12, 0.07], tienda: [0.55, 0.26, 0.15], colegio: [0.49, 0.14, 0.08], estacion_bomberos: [0.46, 0.06, 0.04],
+  panaderia: [0.49, 0.14, 0.08], casa: [0.39, 0.16, 0.1], casa_baja: [0.49, 0.14, 0.08], casa_angosta: [0.49, 0.14, 0.08],
+};
 /** 0 objeto, 1 edificio, 2 calle, 3 lata */
 function tipoDe(pieza: string): number {
   if (pieza.startsWith('calle_')) return 2;
@@ -96,8 +101,9 @@ const FRAG_COLOR = /* glsl */ `
   float dLum = dot(dBase, vec3(0.3, 0.6, 0.1));
   vec4 dMugre = texture2D(uMugre, dUv * 0.085 + vDetS);
   vec4 dDet = texture2D(uDetalle, dUv * 0.5);
-  bool dMadera = dBase.r > dBase.g * 1.25 && dBase.g > dBase.b * 1.25 && dLum < 0.3;
-  bool dRojo = dBase.r > dBase.g * 2.1 && dBase.r > dBase.b * 1.7 && dBase.g < dBase.b * 2.6;
+  bool dLadrillo = uLadrillo.r > 0.0 && distance(dBase, uLadrillo) < 0.03;
+  bool dVivo = dBase.r > dBase.g * 3.4 && dBase.r > 0.3;
+  bool dMadera = dBase.r > dBase.g * 1.25 && dBase.g > dBase.b * 1.25 && dLum < 0.3 && !(dVivo && uTablas < 1.5);
   bool dHoja = dBase.g > dBase.r * 1.35 && dBase.g > dBase.b * 1.35 && dLum < 0.12;
   float dH = 0.0, dMancha = 1.0;
   float dPie = 1.0;
@@ -116,19 +122,19 @@ const FRAG_COLOR = /* glsl */ `
     dH = -ox * 0.004;
   } else {
     float muro = uTipo > 0.5 ? 1.0 : 0.0;
-    if (muro > 0.5 && !dArriba && dRojo && dN.y < 0.35 && uTablas < 1.5) {
+    if (muro > 0.5 && !dArriba && dLadrillo && dN.y < 0.35 && uTablas < 1.5) {
       // ladrillo: la junta es clara y hundida
       float l = dDet.g;
       float junta = 1.0 - smoothstep(0.02, 0.22, l);
       dBase = mix(dBase * (0.42 + l * 1.15), vec3(0.17, 0.145, 0.125), junta * 0.75);
       dH = l * 0.02;
-    } else if (muro > 0.5 && dN.y > 0.25 && dN.y < 0.97 && vDetP.y > 2.0) {
+    } else if (muro > 0.5 && dN.y > 0.25 && dN.y < 0.97 && vDetP.y > 2.0 && !dVivo) {
       // teja
       vec2 tu = dN.x > dN.z ? vDetP.zx : vDetP.xz;
       float l = texture2D(uDetalle, tu * vec2(0.42, 0.26)).g;
       dBase *= 0.45 + l * 1.05;
       dH = l * 0.03;
-    } else if (dMadera || (uTablas > 0.5 && !dArriba && !dHoja && dLum > (uTablas > 1.5 ? 0.02 : 0.09))) {
+    } else if (dMadera || (uTablas > 0.5 && !dArriba && !dHoja && !(dVivo && uTablas < 1.5) && dLum > (uTablas > 1.5 ? 0.02 : 0.09))) {
       vec2 tu = !dArriba && (uTablas > 1.5 || (dMadera && uTablas < 0.5)) ? dUv.yx : dUv;
       float l = texture2D(uDetalle, tu * 0.5).b;
       dBase *= 0.38 + l * 1.18;
@@ -183,10 +189,10 @@ export class DetallePueblo {
 
   /** Material "pueblo" de una pieza. */
   aplicar(mat: THREE.Material, pieza: PiezaPueblo | string): void {
-    const u = this.uniformes, tipo = { value: tipoDe(pieza) }, tablas = { value: tablasDe(pieza) };
+    const u = this.uniformes, tipo = { value: tipoDe(pieza) }, tablas = { value: tablasDe(pieza) }, ladrillo = { value: new THREE.Vector3(...(LADRILLO[pieza] ?? [0, 0, 0])) };
     if (this.relieve) mat.defines = { ...(mat.defines ?? {}), RELIEVE: '' };
     mat.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uDetalle: u.uDetalle, uMugre: u.uMugre, uTipo: tipo, uTablas: tablas });
+      Object.assign(s.uniforms, { uDetalle: u.uDetalle, uMugre: u.uMugre, uTipo: tipo, uTablas: tablas, uLadrillo: ladrillo });
       s.vertexShader = s.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vDetP;\nvarying vec3 vDetN;\nvarying float vDetS;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -195,7 +201,7 @@ export class DetallePueblo {
   vDetS = fract(instanceMatrix[3].x * 0.137 + instanceMatrix[3].z * 0.231);
   #endif`);
       s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetalle;\nuniform sampler2D uMugre;\nuniform float uTipo;\nuniform float uTablas;\nvarying vec3 vDetP;\nvarying vec3 vDetN;\nvarying float vDetS;')
+        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetalle;\nuniform sampler2D uMugre;\nuniform float uTipo;\nuniform float uTablas;\nuniform vec3 uLadrillo;\nvarying vec3 vDetP;\nvarying vec3 vDetN;\nvarying float vDetS;')
         .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAG_COLOR}`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${FRAG_RELIEVE}`);
     };

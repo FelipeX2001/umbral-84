@@ -106,7 +106,7 @@ export class LlegadaSala {
 export interface PasoSala { estacion: string | null; texto: string; segundos: number }
 export const PASOS_SALA: readonly PasoSala[] = [
   { estacion: null, texto: 'Te encerraron en esta sala\nTus amigos vienen por ti, pero no conocen el camino. Tú los vas a guiar con tu voz', segundos: 9 },
-  { estacion: 'telefono', texto: 'Ve al teléfono: búscalo por la luz verde, a tu izquierda\nEn el bosque tu voz solo les llega si lo estás usando. También puedes escribirles', segundos: 45 },
+  { estacion: null, texto: 'Ellos no te ven: solo te oyen\nEn el bosque tu voz les llega junto a los teléfonos y, cuando encuentren el radio, en todas partes', segundos: 9 },
   { estacion: 'consola_centro', texto: 'Ahora la consola del centro\nAhí saldrán las respuestas que ellos no ven: válvulas, relojes y corazones. Prende cuando armen la torre de radio', segundos: 45 },
   { estacion: 'mesa', texto: 'Mira la mesa\nAhí aparece el mapa que ellos encuentren. Toca un punto y a ellos les sale marcado', segundos: 45 },
   { estacion: null, texto: 'Listo, ya conoces la sala\nLa palanca prende la luz de la mina y los relojes dan las horas correctas. Los vas a necesitar en el bosque', segundos: 9 },

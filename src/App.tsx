@@ -5,7 +5,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { CapturedConsole, CrtStaticCanvas } from './components/CapturedConsole';
-import { RadioChat } from './components/RadioChat';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
@@ -263,8 +262,6 @@ export default function App() {
   // Estables: el panel del capturado los usa como efectos
   const oirGato = useCallback((g: CatModelId) => engineRef.current?.oirGato(g), []);
   const cabinaLab = useCallback((o: Parameters<GameEngine['cabinaLab']>[0]) => engineRef.current?.cabinaLab(o), []);
-  const telefonoLab = useCallback((f: (() => void) | null) => { if (engineRef.current) engineRef.current.onTelefonoLab = f; }, []);
-  const escribiendoLab = useCallback((si: boolean) => engineRef.current?.notifyChatFocus(si), []);
   const hablarLab = useCallback((si: boolean) => engineRef.current?.setVoiceTouchHold(si), []);
   const cerrarPanelLab = useCallback(() => engineRef.current?.cerrarPanelLab(), []);
 
@@ -540,15 +537,12 @@ export default function App() {
             puzzleState={mpState.puzzleState}
             tornMap={mpState.tornMap}
             capturedSecrets={mpState.capturedSecrets}
-            chatMessages={mpState.chatMessages}
-            myPlayerId={mpState.playerId}
             isHost={isMultiplayerHost}
             victory={mpState.victory}
             muted={hud.muted}
             reducedMotion={hud.reducedMotion}
             onToggleMineLamp={() => mpClient.sendPuzzleAction({ action: 'toggle_mine_lamp' })}
             onSetMapMark={(u, v) => mpClient.sendMapSetMark(u, v)}
-            onSendChat={(text) => mpClient.sendChat(text)}
             onToggleMute={() => engineRef.current?.toggleMute()}
             onPause={() => engineRef.current?.setPaused(true)}
             onReturnToLobby={() => mpClient.returnToLobby()}
@@ -561,29 +555,6 @@ export default function App() {
             prologoSkipEligible={hud.multiplayer.prologoSkipEligible}
             hasVotedSkipPrologo={hud.multiplayer.hasVotedSkipPrologo}
             onSkipPrologo={() => engineRef.current?.skipIntro()}
-          />
-        )}
-
-      {/* Side-docked Phone Chat inside 3D Control Room (keeps the room visible) */}
-      {loadState.status === 'ready' &&
-        isCapturedRole &&
-        hud.screen === 'playing' &&
-        hud.multiplayer?.controlRoomActive &&
-        hud.multiplayer.controlRoomStation === 'phone' && (
-          <RadioChat
-            messages={mpState.chatMessages}
-            myPlayerId={mpState.playerId}
-            reducedMotion={hud.reducedMotion}
-            onSendChat={(text) => {
-              mpClient.sendChat(text);
-              engineRef.current?.triggerControlRoomChatSent();
-            }}
-            onClose={() => engineRef.current?.closeControlRoomConsole()}
-            closeLabel="Colgar"
-            title="Teléfono · Radio"
-            autoFocusInput
-            variant="side"
-            className="fixed z-20 right-2 bottom-2 sm:right-4 sm:top-14 sm:bottom-3 w-[min(340px,92vw)] sm:w-[min(340px,46vw)] md:w-[340px] max-h-[54dvh] sm:max-h-none"
           />
         )}
 
@@ -600,18 +571,13 @@ export default function App() {
             tiempos={mpState.tiempos}
             nombres={(mpState.room?.players ?? []).map((q) => q.name)}
             pista={hud.pista}
-            mensajes={mpState.chatMessages}
-            miId={mpState.playerId}
             reducedMotion={hud.reducedMotion}
             microfono={voiceUi.micActive}
             modoVoz={hud.settings.voiceMode}
             hablando={voiceUi.transmitting}
             onAccion={(a) => engineRef.current?.accionLab(a)}
             onCabina={cabinaLab}
-            onTelefono={telefonoLab}
             onCerrarPanel={cerrarPanelLab}
-            onChat={(texto) => mpClient.sendChat(texto)}
-            onEscribiendo={escribiendoLab}
             onMicrofono={() => {
               if (voiceUi.micActive) engineRef.current?.disableVoiceMic();
               else void engineRef.current?.enableVoiceMic();
@@ -634,8 +600,6 @@ export default function App() {
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onInteract={() => engineRef.current?.triggerInteract()}
           onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
-          chatMessages={mpState.chatMessages}
-          myPlayerId={mpState.playerId}
           multiplayerPlayers={mpState.room?.players ?? []}
           isMultiplayerHost={isMultiplayerHost}
           victory={mpState.victory}

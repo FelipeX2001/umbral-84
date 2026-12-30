@@ -5,6 +5,7 @@ import { ALCANCE_MAULLIDO, PAUSA_MAULLIDO, RUIDO_MAULLIDO } from '../shared/maul
 import { ubicarHilos } from '../shared/guia';
 import { avanceTotal, type CierrePartida } from '../shared/cierre';
 import { ArmasSala } from './armasSala';
+import { ESCONDITES } from '../game/escondites';
 import { ARMAS_LAB, ARMAS_POZO, LAVAMANOS, PARLANTES, REAPARECE_POZO } from '../game/assets/lab3d/labLayout';
 import { ARMAS_PUEBLO, HIDRANTES } from '../game/assets/town3d/townLayout';
 import crypto from 'crypto';
@@ -108,7 +109,6 @@ import {
 import {
   CapturedMapMark,
   CapturedSecrets,
-  ChatMessage,
   ClientMessage,
   ClockId,
   CREATE_ROOM_COOLDOWN_MS,
@@ -166,14 +166,13 @@ const DOOR_BLOCK_MARGIN = 0.42;
 const ACTION_MAX_HORIZ_DIST = 3.2;
 const ACTION_MAX_VERT_DIST = 2;
 const HIDING_MAX_HORIZ_DIST = 2.6;
-const PHONE_CHAT_RADIUS = 3.0;
+const RADIO_TELEFONO = 3.0;
+const RADIO_PARLANTE = 8;
 const HEART_BURN_MAX_DIST = 9.0;
 const HEART_BURN_DURATION_SEC = 2.0;
 const HEART_SEVE_STOP_MARGIN = 0.9;
 const HEART_AIM_COS_THRESHOLD = Math.cos((19 * Math.PI) / 180);
 const PORTAL_EXTRACT_RADIUS = 4.0;
-const MAX_CHAT_HISTORY = 60;
-const CHAT_COOLDOWN_MS = 350;
 /** Las demas acciones del laboratorio son de quien camina. */
 const ACCIONES_CAPTURADO_LAB: ReadonlySet<AccionLab['accion']> = new Set<AccionLab['accion']>([
   'cegar',
@@ -221,6 +220,7 @@ interface DoorRecord {
 
 interface HidingSpotRecord {
   id: string;
+  zona: ZonaPartida;
   objectId: string;
   pointName: string;
   x: number;
@@ -255,7 +255,6 @@ interface ServerPlayer {
   sink: ConnectionSink | null;
   lastSeq: number;
   lastStateServerMs: number;
-  lastChatMs: number;
   lastMeowMs: number;
   lastVozRuidoMs: number;
   hidingSpotId: string | null;
@@ -324,7 +323,6 @@ interface Room {
   matchSeed: number | null;
   puzzle: PublicPuzzleState | null;
   heartBurnSec: Record<HeartId, number>;
-  chatHistory: ChatMessage[];
   monsterDirector: MonsterDirector | null;
   idsMapaAnterior: string[];
   mapa: MapaPartida | null;
@@ -652,6 +650,7 @@ function extractHidingSpotsFromLayout(
       const id = `${obj.id}:${pointName}`;
       spots.set(id, {
         id,
+        zona: 'bosque',
         objectId: obj.id,
         pointName,
         x: wp.x,
@@ -660,6 +659,9 @@ function extractHidingSpotsFromLayout(
         wardrobeDoorKey,
       });
     }
+  }
+  for (const e of ESCONDITES) {
+    spots.set(e.id, { id: e.id, zona: e.zona, objectId: e.objeto, pointName: e.clase, x: e.x, y: e.y, z: e.z, wardrobeDoorKey: null });
   }
   return spots;
 }
@@ -1597,7 +1599,6 @@ export class RoomManager {
       room: serializedRoom,
       role: 'capturado',
       ...(secrets ? { capturedSecrets: secrets } : {}),
-      chatHistory: [...room.chatHistory],
       serverTime: now,
     });
     if (secrets) {
@@ -1839,7 +1840,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
-        lastChatMs: 0, lastMeowMs: 0,
+        lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false, relevoVoz: [],
@@ -1897,7 +1898,6 @@ export class RoomManager {
         matchSeed: null,
         puzzle: null,
         heartBurnSec: { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 },
-        chatHistory: [],
         monsterDirector: null,
         idsMapaAnterior: [],
         mapa: null,
@@ -1978,7 +1978,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
-        lastChatMs: 0, lastMeowMs: 0,
+        lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false, relevoVoz: [],
@@ -1999,7 +1999,6 @@ export class RoomManager {
       this.updateInsufficientPlayersMarker(room, now);
       this.connectionToMembership.set(sink.id, { roomCode: room.code, playerId });
 
-      // Rescuers joining late NEVER receive old chat history
       sink.send({
         type: 'room_joined',
         version: PROTOCOL_VERSION,
@@ -2089,7 +2088,7 @@ export class RoomManager {
               sink,
               lastSeq: 0,
               lastStateServerMs: now,
-              lastChatMs: 0, lastMeowMs: 0,
+              lastMeowMs: 0,
               lastVozRuidoMs: 0,
               hidingSpotId: null,
               vozActiva: false, relevoVoz: [],
@@ -2171,7 +2170,6 @@ export class RoomManager {
       const prologoPose =
         isPrologo && found.role !== 'capturado' ? this.ensurePrologoPlayerState(room, found) : null;
 
-      // Only the capturado recovers chat history on reconnect
       sink.send({
         type: 'room_joined',
         version: PROTOCOL_VERSION,
@@ -2203,9 +2201,6 @@ export class RoomManager {
           ? { tornMap: this.serializePublicTornMap(room) }
           : {}),
         ...(secrets ? { capturedSecrets: secrets } : {}),
-        ...(found.role === 'capturado' && room.chatHistory.length > 0
-          ? { chatHistory: [...room.chatHistory] }
-          : {}),
         serverTime: now,
       });
 
@@ -2465,9 +2460,6 @@ export class RoomManager {
             ...(room.puzzle ? { puzzleState: clonePublicPuzzleState(room.puzzle) } : {}),
             ...(room.mapa && room.tornMap ? { tornMap: this.serializePublicTornMap(room) } : {}),
             ...(secrets ? { capturedSecrets: secrets } : {}),
-            ...(player.role === 'capturado' && room.chatHistory.length > 0
-              ? { chatHistory: [...room.chatHistory] }
-              : {}),
             remainingSec: Math.ceil(room.remainingSec),
             serverTime: now,
           });
@@ -2570,12 +2562,6 @@ export class RoomManager {
         return;
       }
 
-      case 'send_chat': {
-        if ((room.phase !== 'playing' && room.phase !== 'prologo') || !player.loaded) return;
-        this.handleSendChat(room, player, msg.text, now);
-        return;
-      }
-
       case 'player_sound': {
         // En la casa de la piscina no hay monstruos: sirve para aprenderse las voces
         const enPrologo = room.phase === 'prologo';
@@ -2609,7 +2595,12 @@ export class RoomManager {
       }
 
       case 'voz_relevo': {
+        const antes = player.relevoVoz;
         player.relevoVoz = msg.para.filter((id) => id !== player.id);
+        // Si entre dos no hay camino directo, no lo hay en ningun sentido: el otro tambien tiene que mandar por aqui
+        for (const id of new Set([...antes, ...player.relevoVoz])) {
+          room.players.get(id)?.sink?.send({ type: 'voz_pide', de: this.pidenVozDe(room, id) });
+        }
         return;
       }
 
@@ -2797,7 +2788,6 @@ export class RoomManager {
     room.mapa = null;
     room.tornMap = null;
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
-    room.chatHistory = [];
     const hadVoiceChannels = room.lastVoiceChannelsKey.length > 0;
     room.lastVoiceChannelsKey = '';
     room.lastVoiceChannelsCheckMs = 0;
@@ -2839,14 +2829,13 @@ export class RoomManager {
     room.replacedCapturados.clear();
     room.remainingSec = DIFFICULTY_PRESETS[room.difficulty].durationSec;
 
-    // Fresh per-room world state (lake, collisions, doors, puzzles, chat)
+    // Fresh per-room world state (lake, collisions, doors, puzzles)
     room.lago = { bajo: false };
     room.monsterDirector = null;
     room.collision = this.createRoomCollision(room.lago);
     room.doors = buildDoorRecordsFromLayout(this.glbNodePosCache);
     room.hidingOccupancy.clear();
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
-    room.chatHistory = [];
     room.lastVoiceChannelsKey = '';
     room.lastVoiceChannelsCheckMs = 0;
 
@@ -2905,7 +2894,6 @@ export class RoomManager {
         doors: serializedDoors,
         puzzleState: publicPuzzle,
         ...(publicTornMap ? { tornMap: publicTornMap } : {}),
-        chatHistory: [],
         serverTime: now,
       });
     }
@@ -3495,7 +3483,6 @@ export class RoomManager {
           ...(publicPuzzle ? { puzzleState: publicPuzzle } : {}),
           ...(publicTornMap ? { tornMap: publicTornMap } : {}),
           ...(secrets ? { capturedSecrets: secrets } : {}),
-          ...(p.role === 'capturado' ? { chatHistory: [...room.chatHistory] } : {}),
           remainingSec: Math.ceil(room.remainingSec),
           serverTime: now,
         });
@@ -3532,7 +3519,6 @@ export class RoomManager {
     room.doors.clear();
     room.hidingOccupancy.clear();
     room.heartBurnSec = { corazon_lago: 0, corazon_cabana: 0, corazon_mina: 0 };
-    room.chatHistory = [];
     room.mapa = null;
     room.tornMap = null;
     room.lastVoiceChannelsKey = '';
@@ -3699,7 +3685,7 @@ export class RoomManager {
     for (const p of room.players.values()) {
       if (!p.connected || !p.loaded || p.role !== 'rescatador' || !room.zonaListos.has(p.id)) continue;
       if (room.lab?.yaCruzo(p.id)) continue;
-      list.push({ ...aJugadorVisto(p.id, p.state, false), arma: room.armas?.dispara(p.id) ? room.armas.de(p.id) : null });
+      list.push({ ...aJugadorVisto(p.id, p.state, p.hidingSpotId !== null), arma: room.armas?.dispara(p.id) ? room.armas.de(p.id) : null });
     }
     return list;
   }
@@ -3849,7 +3835,7 @@ export class RoomManager {
   private isNearLabPhone(player: ServerPlayer): boolean {
     return TELEFONOS.some(
       (t) =>
-        Math.hypot(player.state.x - t.x, player.state.z - t.z) < PHONE_CHAT_RADIUS &&
+        Math.hypot(player.state.x - t.x, player.state.z - t.z) < RADIO_TELEFONO &&
         Math.abs(player.state.y - t.y) <= 2.2,
     );
   }
@@ -4152,7 +4138,7 @@ export class RoomManager {
       Boolean(next.holdingMap);
     const sanitizedNext: PlayerStateSample = {
       ...next,
-      ...(room.zona !== 'bosque' ? { oculto: false } : {}),
+      ...(player.hidingSpotId === null ? { oculto: false } : {}),
       holdingMap: holdingMapAllowed,
       ...(holdingMapAllowed ? { flashlightFocused: false } : {}),
     };
@@ -4713,7 +4699,7 @@ export class RoomManager {
     for (const phone of this.phonePosts) {
       const horiz = Math.hypot(player.state.x - phone.x, player.state.z - phone.z);
       const vert = Math.abs(player.state.y - phone.y);
-      if (horiz < PHONE_CHAT_RADIUS && vert <= 2.2) {
+      if (horiz < RADIO_TELEFONO && vert <= 2.2) {
         return true;
       }
     }
@@ -4724,7 +4710,7 @@ export class RoomManager {
     for (const cabina of CABINAS) {
       const horiz = Math.hypot(player.state.x - cabina.x, player.state.z - cabina.z);
       const vert = Math.abs(player.state.y - cabina.y);
-      if (horiz < PHONE_CHAT_RADIUS && vert <= 2.2) {
+      if (horiz < RADIO_TELEFONO && vert <= 2.2) {
         return true;
       }
     }
@@ -4733,8 +4719,21 @@ export class RoomManager {
 
   /**
    * Single source of truth for whether a rescuer currently has radio/TV/phone/booth
-   * contact with the capturado, shared by handleSendChat and computeVoiceRadioChannels.
+   * contact with the capturado, used by computeVoiceRadioChannels.
    */
+  /** Quien lleva el radio y los que van a su lado: por el parlante lo oyen todos, y a todos los oye el capturado. */
+  private oyeElRadio(room: Room, player: ServerPlayer): boolean {
+    const id = room.puzzle?.walkieHolderId;
+    if (!id) return false;
+    if (id === player.id) return true;
+    const lleva = room.players.get(id);
+    return Boolean(
+      lleva?.connected &&
+        Math.hypot(lleva.state.x - player.state.x, lleva.state.z - player.state.z) < RADIO_PARLANTE &&
+        Math.abs(lleva.state.y - player.state.y) < 2.5,
+    );
+  }
+
   private rescuerHasCapturadoContact(room: Room, player: ServerPlayer): boolean {
     if (!player.connected || player.role !== 'rescatador') return false;
     if (room.phase === 'prologo') {
@@ -4746,14 +4745,14 @@ export class RoomManager {
     if (room.phase === 'playing') {
       if (room.zona === 'pueblo') {
         if (!room.zonaActiva) return false;
-        return room.puzzle?.walkieHolderId === player.id || this.isNearAnyCabina(player);
+        return this.oyeElRadio(room, player) || this.isNearAnyCabina(player);
       }
       if (room.zona === 'laboratorio') {
         if (!room.zonaActiva || room.labCapturadoLibre) return false;
-        return room.puzzle?.walkieHolderId === player.id || this.isNearLabPhone(player);
+        return this.oyeElRadio(room, player) || this.isNearLabPhone(player);
       }
       if (room.zona === 'bosque') {
-        return room.puzzle?.walkieHolderId === player.id || this.isNearAnyPhonePost(player);
+        return this.oyeElRadio(room, player) || this.isNearAnyPhonePost(player);
       }
     }
     return false;
@@ -4783,46 +4782,9 @@ export class RoomManager {
     this.broadcastToRoom(room, { type: 'voz_canales', radio });
   }
 
-  private handleSendChat(room: Room, actor: ServerPlayer, text: string, now: number): void {
-    // Solo escribe el capturado: los exploradores contestan con maullidos
-    if (actor.role !== 'capturado') return;
-    if (now - actor.lastChatMs < CHAT_COOLDOWN_MS) return;
-
-    if (room.phase === 'prologo') {
-      if (!room.prologo?.teleEncendida()) {
-        if (actor.sink) this.sendError(actor.sink, 'CHAT_OUT_OF_RANGE', 'La tele está apagada');
-        return;
-      }
-    } else if (room.phase !== 'playing' || (room.zona !== 'bosque' && !room.zonaActiva)) return;
-
-    actor.lastChatMs = now;
-    const message: ChatMessage = {
-      id: `m_${crypto.randomBytes(5).toString('hex')}`,
-      senderId: actor.id,
-      senderName: actor.name,
-      senderRole: actor.role ?? 'rescatador',
-      text,
-      ts: now,
-    };
-    room.chatHistory.push(message);
-    if (room.chatHistory.length > MAX_CHAT_HISTORY) {
-      room.chatHistory.splice(0, room.chatHistory.length - MAX_CHAT_HISTORY);
-    }
-
-    // Deliver strictly to: sender, capturado, and rescuers with active contact in the current phase/zone
-    for (const recipient of room.players.values()) {
-      if (!recipient.connected || !recipient.sink) continue;
-      const isSender = recipient.id === actor.id;
-      const isCaptured = recipient.role === 'capturado';
-      if (isSender || isCaptured || this.rescuerHasCapturadoContact(room, recipient)) {
-        recipient.sink.send({ type: 'chat_message', message });
-      }
-    }
-  }
-
   private handleEnterHiding(room: Room, actor: ServerPlayer, spotId: string): void {
     const spot = this.hidingSpots.get(spotId);
-    if (!spot) return;
+    if (!spot || spot.zona !== room.zona || actor.role !== 'rescatador') return;
 
     const currentOccupant = room.hidingOccupancy.get(spotId);
     if (currentOccupant && currentOccupant !== actor.id) {
@@ -4913,12 +4875,18 @@ export class RoomManager {
   }
 
   /** Reenvia un pedazo de voz a los companeros que no lograron conexion directa. Va el id de quien habla y luego el audio. */
+  private pidenVozDe(room: Room, id: string): string[] {
+    return Array.from(room.players.values()).filter((p) => p.connected && p.id !== id && p.relevoVoz.includes(id)).map((p) => p.id);
+  }
+
   public relevarVoz(sink: ConnectionSink, audio: Buffer): void {
     const m = this.connectionToMembership.get(sink.id);
     const room = m && this.rooms.get(m.roomCode), player = m && room?.players.get(m.playerId);
-    if (!room || !player || !player.vozActiva || player.relevoVoz.length === 0) return;
+    if (!room || !player || !player.vozActiva) return;
+    const destinos = new Set([...player.relevoVoz, ...this.pidenVozDe(room, player.id)]);
+    if (destinos.size === 0) return;
     const id = Buffer.from(player.id, 'utf8'), datos = Buffer.concat([Buffer.from([id.length]), id, audio]);
-    for (const para of player.relevoVoz) {
+    for (const para of destinos) {
       const p = room.players.get(para);
       if (p?.connected) p.sink?.sendAudio?.(datos);
     }
@@ -5329,7 +5297,7 @@ export class RoomManager {
                   !(room.zona === 'laboratorio' && room.lab?.yaCruzo(p.id))
                 ) {
                   jugadores.push({
-                    ...aJugadorVisto(p.id, p.state, false),
+                    ...aJugadorVisto(p.id, p.state, p.hidingSpotId !== null),
                     arma: room.armas?.dispara(p.id) ? room.armas.de(p.id) : null,
                     ocupado: room.zona === 'laboratorio' && Boolean(room.lab?.estaOcupado({ ...p.state, id: p.id })),
                   });

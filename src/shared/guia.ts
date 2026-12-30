@@ -68,7 +68,7 @@ export const NOTA_PLANO = 'Abran el mapa de Valdeluna y ubíquense\nMuestra los 
 
 // ---------- las notas del capturado: el tiene las respuestas ----------
 export function capturadoPrologo(e: EstadoPrologo | null | undefined): string {
-  if (!e) return 'Ayuda a tus amigos por el teléfono\nEllos no saben dónde estás. Tú ves lo que ellos no ven';
+  if (!e) return 'Ayuda a tus amigos con tu voz\nEllos no saben dónde estás. Tú ves lo que ellos no ven';
   if (e.portal) return 'Diles que bajen por los escalones y entren al portal\nEs el mismo por el que te trajeron: así llegan a tu lado';
   if (e.vaciado > 0) return 'La piscina se está vaciando\nEn el fondo está el portal por el que te llevaron';
   if (!e.llave) return `${e.pistaCapturado ?? 'Tú sabes dónde está la llave.'} Díselo a tus amigos\nAbre la caseta de bombas, para vaciar la piscina y encontrar el portal`;
@@ -76,7 +76,7 @@ export function capturadoPrologo(e: EstadoPrologo | null | undefined): string {
   return e.corriente ? 'Que corten la corriente en la cocina\nCon la bomba prendida, las válvulas no giran' : 'Que giren las dos válvulas a la vez\nAsí se vacía la piscina y aparece el portal';
 }
 export function capturadoBosque(p: PublicPuzzleState | null): string {
-  if (!p || p.matchVictory) return 'Ayuda a tus amigos por el teléfono\nTú tienes las respuestas y ellos las manos';
+  if (!p || p.matchVictory) return 'Ayuda a tus amigos con tu voz\nTe oyen junto a un teléfono, o siempre que lleven el radio';
   if (p.mainBarrierDown) return 'Se abrió la salida. Mándalos al portal del norte\nTienen que cruzar todos juntos';
   if (!p.radioPowered) return 'Tu consola no tiene señal todavía\nVuelve cuando ellos armen la torre de radio. Mientras tanto, mira qué hay en la sala';
   const h = hilosAbiertos(p), sabe: string[] = [];
@@ -90,7 +90,7 @@ export function capturadoBosque(p: PublicPuzzleState | null): string {
   return 'Que quemen los corazones que faltan\nSus raíces tapan el portal';
 }
 export function capturadoPueblo(e: EstadoPueblo | null | undefined): string {
-  if (!e) return 'Ayuda a tus amigos por el teléfono';
+  if (!e) return 'Ayuda a tus amigos con tu voz\nTe oyen siempre que lleven el radio';
   if (e.porton >= 1) return 'Mándalos al portón del norte\nDetrás está el laboratorio donde te tienen';
   if (e.luz) return 'El portón se está abriendo. Que aguanten\nTarda, y el ruido llama a los monstruos';
   if (e.puestos >= e.total) return 'Que bajen la palanca de la planta eléctrica, al norte\nCon luz se abre el portón';

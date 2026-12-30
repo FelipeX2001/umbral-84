@@ -14,5 +14,6 @@ export const VOLUMEN_TEMA: Record<Tema, number> = { casa: 0.3, bosque: 0.34, pue
 export const VOCES_MONSTRUO = {
   loboGrune: [0.12, 1.695], loboAulla: [1.935, 2.554], fantasmaGime: [4.609, 2.4], fantasmaGrita: [7.129, 0.882],
   demonioRespira: [8.132, 2.415], demonioRuge: [10.666, 1.811], herido: [12.598, 0.859], imitador: [13.577, 1.045],
+  loboGolpe: [15, 0.95], loboHuye: [16.1, 0.95],
 } as const satisfies Record<string, readonly [number, number]>;
 export type VozMonstruo = keyof typeof VOCES_MONSTRUO;

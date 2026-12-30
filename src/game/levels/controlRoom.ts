@@ -674,8 +674,6 @@ export class ControlRoomLevel {
     const [mx, , mz] = SALA_INFO.puntos.mesa;
     this.stationAnchors.push({ id: 'mesa', kind: 'table', station: 'table', prompt: 'Ver mapa', x: mx, z: mz });
 
-    const [tx, , tz] = SALA_INFO.puntos.telefono;
-    this.stationAnchors.push({ id: 'telefono', kind: 'phone', station: 'phone', prompt: 'Usar teléfono', x: tx, z: tz });
 
     const [px, , pz] = SALA_INFO.puntos.puerta;
     this.stationAnchors.push({ id: 'puerta', kind: 'cell_door', station: null, prompt: 'Probar puerta', x: px, z: pz });
@@ -873,7 +871,7 @@ export class ControlRoomLevel {
     this.lastMainRenderKey = '__dirty__';
   }
 
-  /** Triggers one full turn (360° on local Y axis) on `disco_telefono` when sending a chat message. */
+  /** Triggers one full turn (360° on local Y axis) on `disco_telefono`. */
   public triggerPhoneDialSpin(): void {
     this.phoneDialSpinTimer = PHONE_DIAL_SPIN_SEC;
   }

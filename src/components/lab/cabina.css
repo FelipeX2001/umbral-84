@@ -16,3 +16,11 @@
 .cabina-volver { position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: 12px; padding: 10px 20px; border: 2px solid var(--crema); border-radius: 8px; background: rgba(8, 13, 14, .78); color: var(--crema); font-weight: 700 !important; }
 .cabina-aviso { position: absolute; left: 50%; top: 64px; transform: translateX(-50%); width: max-content; max-width: min(460px, 90vw); padding: 9px 16px !important; border-radius: 6px; background: var(--crema); color: #241a1c; font-weight: 700; text-align: center; }
 @media (orientation: portrait) { .cabina-lado { top: auto; bottom: 90px; } .cabina-objetivo { max-width: 74vw; } .cabina-arriba { flex-wrap: wrap; } }
+.cabina-camaras { position: absolute; right: calc(12px + env(safe-area-inset-right)); bottom: 12px; display: flex; gap: 10px; }
+.cabina-camaras button { width: 68px; height: 56px; display: grid; place-items: center; border: 2px solid var(--crema); border-radius: 8px; background: rgba(8, 13, 14, .78); color: var(--crema); }
+.cabina-camaras button:active { background: var(--crema); color: #241a1c; }
+.cabina-camaras svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+.cabina-palanca { position: absolute; left: calc(18px + env(safe-area-inset-left)); bottom: 18px; width: 112px; height: 112px; border: 2px solid rgba(246, 235, 207, .4); border-radius: 50%; background: rgba(8, 13, 14, .45); pointer-events: auto; touch-action: none; }
+.cabina-palanca span { position: absolute; inset: 31px; border-radius: 50%; background: rgba(246, 235, 207, .7); }
+.cabina:has(.cabina-palanca) .cabina-objetivo { bottom: auto; top: 58px; }
+.cabina:has(.cabina-palanca) .cabina-lado { top: auto; bottom: 150px; }

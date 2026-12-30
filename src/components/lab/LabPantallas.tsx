@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import type { AccionLab } from '../../game/assets/lab3d/labMision';
 import type { LabHudState, VoiceMode } from '../../game/types';
-import type { ChatMessage } from '../../shared/protocol';
 import { NotaObjetivo, NotaPista } from '../NotaObjetivo';
 import { capturadoLab } from '../../shared/guia';
-import { RadioChat } from '../RadioChat';
+import { Palanca } from './Palanca';
 import type { ZonaCabina } from '../../game/levels/labCabina';
 import type { TiemposPartida } from '../../shared/tiempos';
 import { FinalLab, HudLab, PanelMontacargasLab } from './PantallasLab';
@@ -23,19 +22,13 @@ export interface LabPantallasProps {
   nombres: string[];
   /** nota de ayuda si el grupo se traba */
   pista: string | null;
-  mensajes: ChatMessage[];
-  miId: string | null;
   reducedMotion: boolean;
   microfono: boolean;
   modoVoz: VoiceMode;
   hablando: boolean;
   onAccion: (a: AccionLab) => void;
-  onCabina: (o: { girar?: [number, number]; tocar?: [number, number]; voltear?: number; zona?: ZonaCabina | null }) => void;
-  /** guarda que hacer cuando se toca el telefono del escritorio */
-  onTelefono: (f: (() => void) | null) => void;
+  onCabina: (o: { girar?: [number, number]; tocar?: [number, number]; voltear?: number; zona?: ZonaCabina | null; caminar?: [number, number]; camara?: number }) => void;
   onCerrarPanel: () => void;
-  onChat: (texto: string) => void;
-  onEscribiendo: (si: boolean) => void;
   onMicrofono: () => void;
   onHablar: (si: boolean) => void;
   onPausa: () => void;
@@ -67,37 +60,50 @@ const SITIOS: [ZonaCabina, string][] = [['corcho', 'Corcho'], ['monitor', 'Monit
 
 /** El capturado juega en un cuarto 3D (labCabina.ts). Aqui solo van los toques, la bateria, el tiempo y la voz. */
 const Capturado: React.FC<LabPantallasProps> = (p) => {
-  const [chat, setChat] = useState(false);
-  const [leidos, setLeidos] = useState(p.mensajes.length);
-  const { onEscribiendo, onHablar, onCabina, onTelefono, pausado } = p;
-  const dedo = useRef<{ id: number; x: number; y: number; x0: number; y0: number; movio: boolean } | null>(null);
+  const { onHablar, onCabina, pausado } = p;
+  const dedo = useRef<{ id: number; x: number; y: number; x0: number; y0: number; desde: number; movio: boolean } | null>(null);
   const zona = p.lab.cabina?.zona ?? null;
+  const zonaRef = useRef(zona);
+  zonaRef.current = zona;
   const bateria = p.lab.estado.capturado?.bateria ?? 0;
   const sitios = p.lab.estado.capturado?.haySirena ? SITIOS : SITIOS.slice(0, 6);
-  useEffect(() => { if (chat) setLeidos(p.mensajes.length); }, [chat, p.mensajes.length]);
-  useEffect(() => { onEscribiendo(chat); return () => onEscribiendo(false); }, [chat, onEscribiendo]);
   useEffect(() => () => onHablar(false), [onHablar]);
-  useEffect(() => { onTelefono(() => setChat(true)); return () => onTelefono(null); }, [onTelefono]);
   useEffect(() => {
-    if (chat || pausado) return;
+    if (pausado) return;
+    const teclas = new Set<string>();
+    const caminar = (): void => {
+      const v = (a: string, b: string): number => (teclas.has(a) ? 1 : 0) - (teclas.has(b) ? 1 : 0);
+      onCabina({ caminar: [v('KeyD', 'KeyA'), v('KeyW', 'KeyS')] });
+    };
     const tecla = (ev: KeyboardEvent): void => {
       if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
       const n = '12345678'.indexOf(ev.key);
       if (ev.key && n >= 0) onCabina({ zona: SITIOS[n][0] });
-      else if (ev.code === 'KeyA' || ev.code === 'ArrowLeft') onCabina({ voltear: -1 });
-      else if (ev.code === 'KeyD' || ev.code === 'ArrowRight') onCabina({ voltear: 1 });
-      else if (ev.code === 'KeyS' || ev.code === 'ArrowDown') onCabina({ zona: null });
+      else if (/^Key[WASD]$/.test(ev.code)) { if (!ev.repeat) { teclas.add(ev.code); caminar(); } }
+      else if (ev.code === 'ArrowLeft') onCabina(zonaRef.current === 'monitor' ? { camara: -1 } : { voltear: -1 });
+      else if (ev.code === 'ArrowRight') onCabina(zonaRef.current === 'monitor' ? { camara: 1 } : { voltear: 1 });
+      else if (ev.code === 'ArrowDown') onCabina({ zona: null });
     };
+    const suelta = (ev: KeyboardEvent): void => { if (teclas.delete(ev.code)) caminar(); };
+    const nada = (): void => { teclas.clear(); onCabina({ caminar: [0, 0] }); };
     window.addEventListener('keydown', tecla);
-    return () => window.removeEventListener('keydown', tecla);
-  }, [chat, pausado, onCabina]);
-  const nuevos = Math.max(0, p.mensajes.length - leidos);
-  const cerrar = useCallback(() => setChat(false), []);
+    window.addEventListener('keyup', suelta);
+    window.addEventListener('blur', nada);
+    return () => {
+      window.removeEventListener('keydown', tecla);
+      window.removeEventListener('keyup', suelta);
+      window.removeEventListener('blur', nada);
+      nada();
+    };
+  }, [pausado, onCabina]);
+  const mover = useCallback((x: number, y: number) => onCabina({ caminar: [x, y] }), [onCabina]);
   const soltar = (ev: React.PointerEvent<HTMLDivElement>): void => {
     const d = dedo.current;
     if (!d || d.id !== ev.pointerId) return;
     dedo.current = null;
-    if (d.movio || ev.type !== 'pointerup') return;
+    // Un toque corto con el dedo siempre se corre un poco: sigue siendo un toque
+    const corrido = Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0);
+    if (ev.type !== 'pointerup' || (d.movio && (corrido > 30 || performance.now() - d.desde > 350))) return;
     const r = ev.currentTarget.getBoundingClientRect();
     onCabina({ tocar: [((ev.clientX - r.left) / r.width) * 2 - 1, 1 - ((ev.clientY - r.top) / r.height) * 2] });
   };
@@ -108,13 +114,13 @@ const Capturado: React.FC<LabPantallasProps> = (p) => {
         aria-hidden="true"
         onPointerDown={(ev) => {
           if (dedo.current) return;
-          dedo.current = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, movio: false };
+          dedo.current = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, desde: performance.now(), movio: false };
           ev.currentTarget.setPointerCapture?.(ev.pointerId);
         }}
         onPointerMove={(ev) => {
           const d = dedo.current;
           if (!d || d.id !== ev.pointerId) return;
-          if (Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) > 10) d.movio = true;
+          if (Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) > (ev.pointerType === 'mouse' ? 8 : 16)) d.movio = true;
           if (d.movio) onCabina({ girar: [(ev.clientX - d.x) * 0.0046, (ev.clientY - d.y) * 0.0036] });
           d.x = ev.clientX;
           d.y = ev.clientY;
@@ -128,9 +134,6 @@ const Capturado: React.FC<LabPantallasProps> = (p) => {
         </div>
         <time>{reloj(p.remainingSec)}</time>
         <div className="lab-extras">
-          <button type="button" className="lab-boton" aria-pressed={chat} onClick={() => setChat((v) => !v)}>
-            Chat{nuevos > 0 && <b>{nuevos}</b>}
-          </button>
           {p.microfono && p.modoVoz === 'ptt' ? (
             <button
               type="button"
@@ -155,9 +158,18 @@ const Capturado: React.FC<LabPantallasProps> = (p) => {
         </div>
       )}
       {!pausado && (zona ? (
-        <button type="button" className="cabina-volver" onClick={() => onCabina({ zona: null })}>Alejarse</button>
+        <>
+          <button type="button" className="cabina-volver" onClick={() => onCabina({ zona: null })}>Alejarse</button>
+          {zona === 'monitor' && (
+            <div className="cabina-camaras" role="group" aria-label="Cambiar de cámara">
+              <button type="button" aria-label="Cámara anterior" onClick={() => onCabina({ camara: -1 })}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5L8 12L15 19" /></svg></button>
+              <button type="button" aria-label="Cámara siguiente" onClick={() => onCabina({ camara: 1 })}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5L16 12L9 19" /></svg></button>
+            </div>
+          )}
+        </>
       ) : (
         <>
+          {p.tactil && <Palanca onMover={mover} />}
           <button type="button" className="cabina-lado izq" aria-label="Mirar a la izquierda" onClick={() => onCabina({ voltear: -1 })}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5L8 12L15 19" /></svg></button>
           <button type="button" className="cabina-lado der" aria-label="Mirar a la derecha" onClick={() => onCabina({ voltear: 1 })}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5L16 12L9 19" /></svg></button>
         </>
@@ -167,20 +179,6 @@ const Capturado: React.FC<LabPantallasProps> = (p) => {
         {sitios.map(([z, t]) => <button key={z} type="button" tabIndex={-1} onClick={() => onCabina({ zona: z })}>{t}</button>)}
       </nav>
       <p className="sr-only" aria-live="polite">{p.lab.cabina?.texto}</p>
-      {chat && (
-        <RadioChat
-          messages={p.mensajes}
-          myPlayerId={p.miId}
-          reducedMotion={p.reducedMotion}
-          onSendChat={p.onChat}
-          onClose={cerrar}
-          closeLabel="Cerrar"
-          title="Radio"
-          autoFocusInput
-          variant="side"
-          className="fixed z-30 right-3 top-16 w-[min(340px,92vw)] max-h-[60dvh]"
-        />
-      )}
     </div>
   );
 };

@@ -13,7 +13,6 @@ import {
   Heart,
   KeyRound,
   LogOut,
-  MessageSquare,
   Mic,
   MicOff,
   Package,
@@ -34,7 +33,7 @@ import { CrtStaticCanvas } from './CapturedConsole';
 import { TownMap, sortTownFuseLocations } from './TownMap';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
-import { ChatMessage, RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
+import { RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
 
 const POSTURE_LABELS: Record<Postura, string> = {
   de_pie: 'De pie',
@@ -115,8 +114,6 @@ interface GameHudProps {
   onSkipIntro: () => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
-  chatMessages?: ChatMessage[];
-  myPlayerId?: string | null;
   multiplayerPlayers?: RoomPlayerInfo[];
   isMultiplayerHost?: boolean;
   victory?: MultiplayerVictoryInfo | null;
@@ -133,8 +130,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSkipIntro,
   onInteract,
   onInteractHoldChange,
-  chatMessages = [],
-  myPlayerId = null,
   multiplayerPlayers = [],
   isMultiplayerHost = false,
   victory = null,
@@ -143,13 +138,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCloseControlRoomStation,
 }) => {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
-  const [chatExpanded, setChatExpanded] = useState(false);
-  const [leidos, setLeidos] = useState(chatMessages.length);
-  const [ultimoMensaje, setUltimoMensaje] = useState<ChatMessage | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const holdInteractPointerIdRef = useRef<number | null>(null);
 
-  const canUseChat = Boolean(hud.multiplayer?.canUseChat);
+  const enRadio = Boolean(hud.multiplayer?.enRadio);
   const matchVictory = Boolean(hud.multiplayer?.matchVictory || victory);
   const isPrologoHoldInteract = Boolean(hud.multiplayer?.prologoInteractIsHold);
   const speakingNames = (hud.multiplayer?.voiceSpeakingIds ?? [])
@@ -163,23 +154,6 @@ export const GameHud: React.FC<GameHudProps> = ({
       onInteractHoldChange?.(false);
     }
   }, [isPrologoHoldInteract, onInteractHoldChange]);
-
-  useEffect(() => {
-    if (chatExpanded && canUseChat) {
-      chatEndRef.current?.scrollIntoView({ behavior: hud.reducedMotion ? 'auto' : 'smooth' });
-    }
-  }, [chatMessages.length, chatExpanded, canUseChat, hud.reducedMotion]);
-
-  // El chat empieza cerrado: un mensaje nuevo se asoma unos segundos y queda contado en el boton
-  const ultimo: ChatMessage | undefined = chatMessages[chatMessages.length - 1];
-  useEffect(() => { if (chatExpanded) setLeidos(chatMessages.length); }, [chatExpanded, chatMessages.length]);
-  useEffect(() => {
-    if (!ultimo || ultimo.senderId === myPlayerId) return;
-    setUltimoMensaje(ultimo);
-    const id = window.setTimeout(() => setUltimoMensaje(null), 7000);
-    return () => window.clearTimeout(id);
-  }, [ultimo?.id, myPlayerId]);
-  const sinLeer = Math.max(0, chatMessages.length - leidos);
 
   // La lista de teclas se muestra al empezar y se guarda sola. H la vuelve a sacar.
   const enPrologo = Boolean(hud.multiplayer?.isPrologo);
@@ -862,7 +836,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-        {/* Subtitle / Chat alert / Door locked message */}
+        {/* Subtitle / Door locked message */}
         {hud.subtitle && (
           <div
             className={`fixed left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-lg bg-[#030b06]/92 border border-emerald-500/45 text-center ${
@@ -1437,7 +1411,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           {!isPrologo &&
             (isPueblo
-              ? hud.multiplayer.hasWalkie && !canUseChat
+              ? hud.multiplayer.hasWalkie && !enRadio
               : hud.multiplayer.carriedPieceLabel ||
                 hud.multiplayer.hasWalkie ||
                 hud.multiplayer.hasKey) && (
@@ -1465,136 +1439,14 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Rescuer Short Text Chat (walkie, forest phone, town booth, or living-room TV in prologue) */}
-      {hud.multiplayer && canUseChat && !matchVictory && !prologoWaitingOthers && !townWaitingOthers && (
+      {/* El radio (o el telefono, la cabina o la tele): encendido cuando el capturado los oye y ellos a el */}
+      {hud.multiplayer && hud.multiplayer.role !== 'capturado' && enRadio && !matchVictory && !prologoWaitingOthers && !townWaitingOthers && (
         <div
-          data-ui-control="true"
-          className={`pointer-events-auto fixed ${
-            !showTouchControls
-              ? 'left-3 sm:left-5 z-20 bottom-36 w-[min(330px,88vw)]'
-              : chatExpanded
-                ? 'left-3 z-[26] top-[108px] w-[min(300px,84vw)]'
-                : 'z-[22] top-[61px] right-[calc(57px+env(safe-area-inset-right))]'
-          }`}
+          role="status"
+          className={`hud-radio ${showTouchControls ? 'tactil' : ''} ${hud.multiplayer.hablaCapturado ? 'habla' : ''} ${hud.reducedMotion ? 'quieto' : ''}`}
         >
-          {!chatExpanded && ultimoMensaje && (
-            <p
-              role="status"
-              className={`hud-mensaje ${showTouchControls ? 'tactil' : ''}`}
-            >
-              <b>{ultimoMensaje.senderRole === 'capturado' ? 'Capturado' : ultimoMensaje.senderName}</b> {ultimoMensaje.text}
-            </p>
-          )}
-          {!chatExpanded ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof document !== 'undefined' && document.pointerLockElement) {
-                  document.exitPointerLock?.();
-                }
-                setChatExpanded(true);
-              }}
-              aria-label="Leer mensajes del capturado"
-              className={`rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center shadow-lg transition-colors ${
-                showTouchControls ? 'hud-chat-icono relative w-[42px] h-[42px] justify-center' : 'px-3 py-2 gap-2'
-              }`}
-            >
-              {isPrologo ? (
-                <Tv className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              ) : hud.multiplayer.hasWalkie ? (
-                <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              ) : (
-                <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              )}
-              <span className={showTouchControls ? 'hidden' : ''}>
-                {isPrologo
-                  ? 'Mensajes de la tele'
-                  : hud.multiplayer.hasWalkie
-                    ? 'Mensajes del radio'
-                    : isPueblo
-                      ? hud.multiplayer.isLab
-                        ? 'Mensajes del teléfono'
-                        : 'Mensajes de la cabina'
-                      : 'Mensajes del teléfono'}
-              </span>
-              {sinLeer > 0 && (
-                <span
-                  className={`font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-100 ${
-                    showTouchControls ? 'absolute -top-1.5 -right-1.5' : ''
-                  }`}
-                >
-                  {sinLeer}
-                </span>
-              )}
-            </button>
-          ) : (
-            <div className="rounded-lg bg-[#040d0a]/92 border border-emerald-500/50 shadow-xl overflow-hidden flex flex-col">
-              <div className="px-3 py-2 bg-[#061811] border-b border-emerald-500/30 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200 truncate">
-                  {isPrologo ? (
-                    <Tv className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  ) : hud.multiplayer.hasWalkie ? (
-                    <Radio className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  ) : (
-                    <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  )}
-                  <span className="truncate">
-                    {isPrologo
-                      ? 'Chat (Tele)'
-                      : hud.multiplayer.hasWalkie
-                        ? 'Canal Walkie'
-                        : isPueblo
-                          ? hud.multiplayer.isLab
-                            ? 'Teléfono de pared'
-                            : 'Cabina telefónica'
-                          : 'Teléfono del bosque'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setChatExpanded(false);
-                  }}
-                  className="text-[11px] text-emerald-400/80 hover:text-emerald-200 flex items-center gap-0.5 shrink-0"
-                  aria-label="Minimizar chat"
-                >
-                  <MessageSquare className="w-3 h-3" />
-                  <span>Ocultar</span>
-                </button>
-              </div>
-
-              <div className="max-h-36 overflow-y-auto px-3 py-2 space-y-1.5 text-xs">
-                {chatMessages.length === 0 ? (
-                  <p className="text-[11px] text-emerald-500/80">
-                    Aquí llega lo que escriba el capturado.
-                  </p>
-                ) : (
-                  chatMessages.slice(-20).map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={`leading-snug break-words ${
-                        msg.senderRole === 'capturado'
-                          ? 'text-emerald-200'
-                          : msg.senderId === myPlayerId
-                            ? 'text-sky-200'
-                            : 'text-slate-200'
-                      }`}
-                    >
-                      <span className="font-semibold text-[11px] mr-1.5">
-                        {msg.senderRole === 'capturado' ? '[CAP]' : msg.senderName}:
-                      </span>
-                      <span>{msg.text}</span>
-                    </div>
-                  ))
-                )}
-                <div ref={chatEndRef} />
-              </div>
-
-              <p className="px-3 py-2 border-t border-emerald-500/25 text-[11px] text-emerald-300/90">
-                Contéstale hablando: por aquí te oye.
-              </p>
-            </div>
-          )}
+          {isPrologo ? <Tv aria-hidden="true" /> : hud.multiplayer.nearPhonePost && !hud.multiplayer.hasWalkie ? <Phone aria-hidden="true" /> : <Radio aria-hidden="true" />}
+          <span className={showTouchControls ? 'sr-only' : ''}>{hud.multiplayer.hablaCapturado ? 'Habla tu amigo' : 'Tu amigo te oye'}</span>
         </div>
       )}
 

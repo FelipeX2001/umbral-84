@@ -13,7 +13,6 @@ export interface SalidaCabina {
   camara: (id: string) => void;
   sonido: (s: 'clic' | 'palanca' | 'cinta' | 'nada') => void;
   nota: (n: number, larga: boolean) => void;
-  telefono: () => void;
   /** un pedacito del tono mientras se gira la perilla */
   tono: (t: number) => void;
 }
@@ -23,7 +22,10 @@ interface Zona { centro: THREE.Vector3; normal: THREE.Vector3; ancho: number; al
 const V = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
 const MANO = "'Patrick Hand', 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'Comic Sans MS', cursive";
 const TINTA = '#2b2320', ROTULO = "'Anton', sans-serif";
-const OJO = V(0, 1.42, 0.5);
+const OJO = V(0, 1.42, 1.15);
+/** Hasta donde camina el capturado: de frente lo para el escritorio */
+const PASEO = { x: 1.42, z0: -0.36, z1: 3.1 } as const;
+const VEL = 1.5;
 const DUR_CORTA = 0.34, DUR_LARGA = 1.05, PAUSA = 0.42;
 const PISOS_TXT = ['Sótano', 'Piso 1', 'Piso 2', 'Piso 3'];
 // Medidas con que se dibujaron los planos (planosLab.ts)
@@ -56,6 +58,8 @@ export class LabCabina {
   readonly pantalla: THREE.WebGLRenderTarget;
   zona: ZonaCabina | null = null;
   private yaw = 0; private pitch = -0.03; private metaYaw = 0; private metaPitch = -0.03;
+  /** donde esta parado cuando no mira nada de cerca */
+  private pie = OJO.clone(); private paseo: [number, number] = [0, 0]; private zancada = 0;
   private pos = OJO.clone(); private quat = new THREE.Quaternion(); private _m = new THREE.Matrix4(); private _p = new THREE.Vector3(); private _q = new THREE.Quaternion(); private _e = new THREE.Euler(0, 0, 0, 'YXZ');
   private toques: Toque[] = []; private rayo = new THREE.Raycaster();
   private geos = new Set<THREE.BufferGeometry>(); private mats = new Set<THREE.Material>(); private lienzos: Lienzo[] = [];
@@ -96,8 +100,14 @@ export class LabCabina {
 
     // ---------- cuarto ----------
     const tabla = (w: number, h: number, m: THREE.Material, x: number, y: number, z: number, ry: number, rx = 0): THREE.Mesh => { const o = pon(new THREE.PlaneGeometry(w, h), m, x, y, z); o.rotation.set(rx, ry, 0, 'YXZ'); o.castShadow = false; return o; };
-    tabla(3.6, 2.7, pared, 0, 1.35, -1.6, 0); tabla(3.4, 2.7, pared, -1.8, 1.35, 0.1, Math.PI / 2); tabla(3.4, 2.7, pared, 1.8, 1.35, 0.1, -Math.PI / 2); tabla(3.6, 2.7, pared, 0, 1.35, 1.8, Math.PI);
-    tabla(3.6, 3.4, piso, 0, 0, 0.1, 0, -Math.PI / 2); tabla(3.6, 3.4, oscuro, 0, 2.7, 0.1, 0, Math.PI / 2);
+    tabla(3.6, 2.7, pared, 0, 1.35, -1.6, 0); tabla(5.2, 2.7, pared, -1.8, 1.35, 1, Math.PI / 2); tabla(5.2, 2.7, pared, 1.8, 1.35, 1, -Math.PI / 2); tabla(3.6, 2.7, pared, 0, 1.35, 3.6, Math.PI);
+    tabla(3.6, 5.2, piso, 0, 0, 1, 0, -Math.PI / 2); tabla(3.6, 5.2, oscuro, 0, 2.7, 1, 0, Math.PI / 2);
+    // Al fondo: la puerta con llave, el colchon donde duerme y su plato
+    pon(caja(1.12, 2.2, 0.06), oscuro, 0.75, 1.1, 3.57); pon(caja(0.96, 2.06, 0.06), metal, 0.75, 1.04, 3.54); pon(caja(0.34, 0.2, 0.02), plana({ color: 0x0b1110 }), 0.75, 1.62, 3.5);
+    for (const x of [0.67, 0.75, 0.83]) pon(caja(0.014, 0.2, 0.014), metal, x, 1.62, 3.485);
+    pon(new THREE.SphereGeometry(0.035, 12, 10), rojo, 1.12, 1.02, 3.48);
+    pon(caja(0.86, 0.14, 1.5), mat({ map: textura('#8a8470', ['#6b6553', '#a39d86', '#544f40'], 600, 5, 1, 1), roughness: 0.95 }), -1.3, 0.07, 2.75); pon(caja(0.62, 0.1, 0.32), mat({ color: 0xb9b29a, roughness: 0.95 }), -1.3, 0.18, 3.28);
+    pon(new THREE.CylinderGeometry(0.11, 0.08, 0.05, 18), mat({ color: 0xb3bab6, roughness: 0.4, metalness: 0.6 }), -0.62, 0.025, 2.3);
     for (const x of [-1.72, 1.42]) pon(new THREE.CylinderGeometry(0.045, 0.045, 2.7, 10), metal, x, 1.35, -1.54);
     pon(new THREE.CylinderGeometry(0.06, 0.06, 3.6, 10).rotateZ(Math.PI / 2), metal, 0, 2.5, -1.5); pon(caja(3.6, 0.12, 0.03), oscuro, 0, 0.06, -1.58);
     // Escritorio
@@ -115,8 +125,10 @@ export class LabCabina {
     this.rotulo = lz(512, 72); const rot = pon(new THREE.PlaneGeometry(0.62, 0.087), plana({ map: this.rotulo.tex }), 0, 1.105, -1.286); rot.castShadow = false;
     const perilla = (x: number, d: number): void => {
       const c = lz(96, 96); c.g.fillStyle = '#efe6cd'; c.g.fillRect(0, 0, 96, 96); c.g.fillStyle = TINTA; c.g.fill(new Path2D(d > 0 ? 'M30 18L74 48L30 78Z' : 'M66 18L22 48L66 78Z')); c.listo();
-      pon(caja(0.15, 0.13, 0.05), metal, x, 1.105, -1.27); const b = pon(caja(0.13, 0.11, 0.04), mat({ map: c.tex, roughness: 0.5, emissive: 0xffffff, emissiveMap: c.tex, emissiveIntensity: 0.25 }), x, 1.105, -1.24);
-      this.toques.push({ malla: b, zona: 'monitor', directo: true, hacer: () => this.saltarCamara(d) });
+      pon(caja(0.15, 0.13, 0.05), metal, x, 1.105, -1.27); pon(caja(0.13, 0.11, 0.04), mat({ map: c.tex, roughness: 0.5, emissive: 0xffffff, emissiveMap: c.tex, emissiveIntensity: 0.25 }), x, 1.105, -1.24);
+      // Se toca una caja mas grande que el boton: con el dedo no se falla
+      const toque = pon(caja(0.36, 0.2, 0.06), plana({ visible: false }), x, 1.1, -1.21); toque.castShadow = false;
+      this.toques.push({ malla: toque, zona: 'monitor', directo: true, hacer: () => this.saltarCamara(d) });
     };
     perilla(-0.52, -1); perilla(0.52, 1);
     this.toques.push({ malla: vidrio, zona: 'monitor', directo: false, hacer: () => undefined });
@@ -187,11 +199,10 @@ export class LabCabina {
     const zb = pon(new THREE.CylinderGeometry(0.11, 0.11, 0.14, 12), plana({ visible: false }), -0.19, 0.12, -0.02, pn), za = pon(caja(0.24, 0.42, 0.34), plana({ visible: false }), 0.18, 0.22, -0.03, pn);
     this.toques.push({ malla: zb, zona: 'botones', directo: true, hacer: () => { this.hundido = 1; this.salida.sonido('palanca'); this.salida.accion({ accion: 'cegar' }); } }, { malla: za, zona: 'botones', directo: true, hacer: () => { this.bajada = 1; this.salida.sonido('palanca'); this.salida.accion({ accion: 'anillo' }); } });
 
-    // ---------- telefono (radio y chat) y cosas del escritorio ----------
+    // ---------- telefono y cosas del escritorio ----------
     const tf = new THREE.Group(); tf.position.set(-1.27, 0.78, -1.12); tf.rotation.y = 0.55; E.add(tf);
     pon(caja(0.24, 0.07, 0.22), rojo, 0, 0.035, 0, tf); pon(new THREE.CylinderGeometry(0.06, 0.07, 0.03, 20), crema, 0, 0.08, 0.03, tf); pon(new THREE.CylinderGeometry(0.02, 0.02, 0.034, 12), oscuro, 0, 0.082, 0.03, tf);
     pon(new THREE.CapsuleGeometry(0.024, 0.2, 4, 10).rotateZ(Math.PI / 2), rojo, 0, 0.115, -0.07, tf); for (const x of [-0.11, 0.11]) pon(new THREE.SphereGeometry(0.036, 12, 10), rojo, x, 0.1, -0.07, tf);
-    const zt = pon(caja(0.3, 0.2, 0.28), plana({ visible: false }), 0, 0.08, 0, tf); this.toques.push({ malla: zt, zona: null, directo: true, hacer: () => { this.salida.sonido('clic'); this.salida.telefono(); } });
     pon(new THREE.CylinderGeometry(0.045, 0.038, 0.1, 18), crema, -0.36, 0.83, -0.83); const asa = pon(new THREE.TorusGeometry(0.028, 0.009, 8, 16), crema, -0.312, 0.83, -0.83); asa.rotation.y = 0.4;
     pon(new THREE.CylinderGeometry(0.039, 0.039, 0.004, 18), mat({ color: 0x3a2114, roughness: 0.3 }), -0.36, 0.884, -0.83);
     const hojas = lz(128, 160); hojas.g.fillStyle = '#e8ddc0'; hojas.g.fillRect(0, 0, 128, 160); hojas.g.strokeStyle = 'rgba(43,35,32,.4)'; for (let i = 0; i < 9; i++) { hojas.g.beginPath(); hojas.g.moveTo(14, 26 + i * 14); hojas.g.lineTo(90 + azar() * 26, 26 + i * 14); hojas.g.stroke(); } hojas.listo();
@@ -222,6 +233,7 @@ export class LabCabina {
     E.add(new THREE.HemisphereLight(0x9fc0b8, 0x2a2018, 0.85));
     this.lampara = new THREE.PointLight(0xffd6a0, 5.2, 7, 1.7); this.lampara.position.set(-0.5, 2.3, 0.35); this.lampara.castShadow = !bajo; this.lampara.shadow.mapSize.set(512, 512); this.lampara.shadow.bias = -0.004; E.add(this.lampara);
     this.brillo = new THREE.PointLight(0x8fd8c8, 0.9, 3.2, 1.8); this.brillo.position.set(0, 1.5, -0.8); E.add(this.brillo);
+    const lf = new THREE.PointLight(0xffd6a0, 2.6, 4.2, 1.6); lf.position.set(0.1, 2.35, 2.5); E.add(lf); pon(caja(0.5, 0.03, 0.12), plana({ color: 0xffe2ae }), 0.1, 2.67, 2.5).castShadow = false;
     const lc = new THREE.PointLight(0xffdca4, 1.5, 2.4, 1.6); lc.position.set(-1.35, 2.05, -0.2); E.add(lc);
     const ld = new THREE.PointLight(0xdfeee0, 1.1, 2.4, 1.6); ld.position.set(1.25, 1.9, -0.1); E.add(ld);
     void import('../../components/lab/planosLab').then((m) => { m.PLANOS_LAB.forEach((s, i) => { const im = new Image(); im.onload = () => { if (!this.dispuesto && i === this.piso) this.pintarPlano(); }; im.src = s; this.imagenes[i] = im; }); });
@@ -267,14 +279,17 @@ export class LabCabina {
   }
 
   // ---------- manejo ----------
-  girar(dx: number, dy: number): void { if (this.zona === 'sirena') { this.ponerTono(this.tono + (dx - dy) * 0.55); return; } if (this.zona) return; this.metaYaw = THREE.MathUtils.clamp(this.metaYaw + dx, -1.8, 1.8); this.metaPitch = THREE.MathUtils.clamp(this.metaPitch + dy, -0.75, 0.55); }
+  girar(dx: number, dy: number): void { if (this.zona === 'sirena') { this.ponerTono(this.tono + (dx - dy) * 0.55); return; } if (this.zona) return; this.metaYaw += dx; this.metaPitch = THREE.MathUtils.clamp(this.metaPitch + dy, -0.75, 0.55); }
   mirarA(i: number): void { this.zona = null; const v = VISTAS[THREE.MathUtils.clamp(i, 0, 2)]; this.metaYaw = v.yaw; this.metaPitch = v.pitch; }
   /** -1 izquierda, 1 derecha */
-  voltear(d: number): void { if (this.zona === 'sirena') { this.ponerTono(this.tono + d * 0.025); return; } const y = this.metaYaw; this.mirarA((y > 0.7 ? 0 : y < -0.7 ? 2 : 1) + d); }
+  voltear(d: number): void { if (this.zona === 'sirena') { this.ponerTono(this.tono + d * 0.025); return; } this.zona = null; this.metaYaw = (Math.round(this.metaYaw / 1.2) - d) * 1.2; this.metaPitch = -0.02; }
+  /** Palanca o teclas, de -1 a 1. Caminar lo aleja de lo que este mirando. */
+  caminar(x: number, y: number): void { this.paseo = [x, y]; if (this.zona && Math.hypot(x, y) > 0.3) this.irA(null); }
+  caminando(): boolean { return Math.hypot(...this.paseo) > 0.12; }
   irA(z: ZonaCabina | null): void {
     if ((z === 'sirena' || z === 'gustos') && !this.haySirena()) return;
     this.zona = z; if (!z) return;
-    const c = ZONAS[z].centro; this.metaYaw = Math.atan2(-(c.x - OJO.x), -(c.z - OJO.z)); this.metaPitch = THREE.MathUtils.clamp(Math.atan2(c.y - OJO.y, Math.hypot(c.x - OJO.x, c.z - OJO.z)), -0.75, 0.55);
+    const c = ZONAS[z].centro, o = this.pie; this.metaYaw = Math.atan2(-(c.x - o.x), -(c.z - o.z)); this.metaPitch = THREE.MathUtils.clamp(Math.atan2(c.y - o.y, Math.hypot(c.x - o.x, c.z - o.z)), -0.75, 0.55);
   }
   /** x, y entre -1 y 1. */
   tocar(x: number, y: number): void {
@@ -289,7 +304,8 @@ export class LabCabina {
   }
   private ponerTono(t: number): void { this.tono = THREE.MathUtils.clamp(t, 0, 1); const a = performance.now(); if (a > this.sigTono) { this.sigTono = a + 260; this.salida.tono(this.tono); } }
   private saltarParlante(d: number): void { this.salida.sonido('clic'); const i = BOCINAS_P.findIndex((p) => p.id === this.parlante); const p = BOCINAS_P[(i + d + BOCINAS_P.length) % BOCINAS_P.length]; this.parlante = p.id; this.piso = p.piso; this.pintarPlano(); }
-  private saltarCamara(d: number): void { this.salida.sonido('clic'); const i = CAMARAS.findIndex((c) => c.id === this.camaraId); this.salida.camara(CAMARAS[i < 0 ? 0 : (i + d + CAMARAS.length) % CAMARAS.length].id); }
+  /** -1 la camara anterior, 1 la siguiente */
+  saltarCamara(d: number): void { this.salida.sonido('clic'); const i = CAMARAS.findIndex((c) => c.id === this.camaraId); this.salida.camara(CAMARAS[i < 0 ? 0 : (i + d + CAMARAS.length) % CAMARAS.length].id); }
   private tocarPlano(x: number, y: number): void {
     const e = this.estado; if (!e) return;
     let mejor: (() => void) | null = null, menor = 62;
@@ -307,11 +323,15 @@ export class LabCabina {
     const cam = this.camara;
     if (Math.abs(cam.aspect - aspecto) > 0.001) { cam.aspect = aspecto; cam.fov = aspecto < 1 ? 74 : aspecto < 1.6 ? 66 : 58; cam.updateProjectionMatrix(); }
     const a = quieto ? 1 : 1 - Math.exp(-dt * 9);
+    // Siempre gira por el lado corto
+    while (this.metaYaw - this.yaw > Math.PI) this.yaw += Math.PI * 2;
+    while (this.metaYaw - this.yaw < -Math.PI) this.yaw -= Math.PI * 2;
+    this.andar(dt);
     this.yaw += (this.metaYaw - this.yaw) * a; this.pitch += (this.metaPitch - this.pitch) * a;
     if (this.zona) {
       const z = ZONAS[this.zona], tan = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), d = Math.max(z.alto / 2 / tan, z.ancho / 2 / (tan * cam.aspect)) * (cam.aspect > 1.2 ? 1.2 : 1.06);
       this._p.copy(z.centro).addScaledVector(z.normal, d); this._m.lookAt(this._p, z.centro, cam.up); this._q.setFromRotationMatrix(this._m);
-    } else { this._p.copy(OJO); if (!quieto) this._p.y += Math.sin(t * 1.3) * 0.004; this._q.setFromEuler(this._e.set(this.pitch, this.yaw, 0)); }
+    } else { this._p.copy(this.pie); if (!quieto) this._p.y += this.caminando() ? Math.sin(this.zancada * 7) * 0.014 : Math.sin(t * 1.3) * 0.004; this._q.setFromEuler(this._e.set(this.pitch, this.yaw, 0)); }
     this.pos.lerp(this._p, a); this.quat.slerp(this._q, a); cam.position.copy(this.pos); cam.quaternion.copy(this.quat);
     // Agujas de presion
     const e = this.estado, c = e?.capturado;
@@ -336,6 +356,13 @@ export class LabCabina {
     } else this.tonoVivo = -1;
     this.nivel.forEach((m, i) => m.color.set(i <= this.tonoVivo ? (i === 3 ? 0xff7a4d : 0x8ff08a) : 0x1f2b22));
     if (!this.camaraId && !quieto && Math.floor(t * 10) !== Math.floor((t - dt) * 10)) this.pintarRuido();
+  }
+  private andar(dt: number): void {
+    if (this.zona || !this.caminando()) return;
+    const [x, y] = this.paseo, s = Math.sin(this.yaw), c = Math.cos(this.yaw), v = VEL * dt, p = this.pie, a = p.x, b = p.z;
+    p.x = THREE.MathUtils.clamp(p.x + (c * x - s * y) * v, -PASEO.x, PASEO.x);
+    p.z = THREE.MathUtils.clamp(p.z + (-s * x - c * y) * v, PASEO.z0, PASEO.z1);
+    this.zancada += Math.hypot(p.x - a, p.z - b);
   }
   private pintarRuido(): void { const { g } = this.ruido, d = g.createImageData(128, 72); for (let i = 0; i < d.data.length; i += 4) { const v = 20 + Math.random() * 90; d.data[i] = v * 0.8; d.data[i + 1] = v; d.data[i + 2] = v * 0.92; d.data[i + 3] = 255; } g.putImageData(d, 0, 0); this.ruido.listo(); }
 

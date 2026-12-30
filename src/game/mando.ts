@@ -5,8 +5,6 @@ export type AccionMando =
 export interface OyenteMando {
   /** true: hay un menu, un panel o la portada en pantalla y la cruceta mueve la seleccion */
   enMenu: () => boolean;
-  /** true: esta escribiendo en el chat. El mando no mueve nada y B sale */
-  escribiendo: () => boolean;
   accion: (a: AccionMando) => void;
   usar: (si: boolean) => void;
   maullar: () => void;
@@ -105,7 +103,6 @@ export class Mando {
       this.soltar();
       return;
     }
-    if (this.o.escribiendo()) { if (nuevo(B.b)) this.o.accion('cerrar'); return; }
     if (nuevo(B.start)) { this.o.accion('pausa'); return; }
 
     const [x, y] = palanca(g.axes[0] ?? 0, g.axes[1] ?? 0, 1);

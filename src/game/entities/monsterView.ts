@@ -122,7 +122,7 @@ export class MonsterView {
     switch (e.tipo) {
       case 'alerta': audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
       case 'aullido': audio.playEnemyAlert('fast_weak', pos); audio.playDistantGrowl(pos); break;
-      case 'maullido': audio.playCatMeow(e.catId, 'relief', pos); break;
+      case 'maullido': audio.playCatMeow(e.catId, e.tono, pos, { raro: true }); break;
       case 'revelado': audio.playEnemyAlert('boss_portal', pos); break;
       case 'aturdido': audio.playMonsterStun(pos); break;
       case 'acecha': audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;

@@ -1,5 +1,6 @@
 import type { SonidoPista } from './guia';
 import type { TiemposPartida } from './tiempos';
+import { esMaullido, type Maullido } from './maullidos';
 import type { CierrePartida } from './cierre';
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
@@ -407,7 +408,7 @@ export type ClientMessage =
   | { type: 'laboratorio_camara'; id: string | null }
   | { type: 'zona_lista'; zona: ZonaPartida }
   | { type: 'send_chat'; text: string }
-  | { type: 'player_sound'; kind: PlayerSoundKind; mood?: 'calm' | 'warn'; on?: boolean }
+  | { type: 'player_sound'; kind: PlayerSoundKind; tono?: Maullido; on?: boolean }
   | { type: 'voz_estado'; activa: boolean }
   | { type: 'voz_ruido'; nivel: 1 | 2 | 3 }
   | { type: 'voz_senal'; para: string; datos: VoiceSignalData }
@@ -655,7 +656,9 @@ export type ServerMessage =
       x: number;
       y: number;
       z: number;
-      mood?: 'calm' | 'warn';
+      tono?: Maullido;
+      /** lo oye el capturado por el telefono */
+      radio?: boolean;
       on?: boolean;
     }
   | {
@@ -1307,11 +1310,11 @@ export function parseClientMessage(
       if (obj.kind !== 'meow' && obj.kind !== 'flashlight') {
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Tipo de sonido inválido.' };
       }
-      const mood = obj.mood === 'calm' || obj.mood === 'warn' ? obj.mood : undefined;
+      const tono = esMaullido(obj.tono) ? obj.tono : undefined;
       const on = typeof obj.on === 'boolean' ? obj.on : undefined;
       return {
         ok: true,
-        msg: { type: 'player_sound', kind: obj.kind, mood, on },
+        msg: { type: 'player_sound', kind: obj.kind, tono, on },
       };
     }
 

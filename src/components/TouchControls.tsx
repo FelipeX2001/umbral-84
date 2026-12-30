@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameHudState } from '../game/types';
 import { TRAZO_ARMA } from './ArmaHud';
 import { ARMAS } from '../shared/armas';
+import { MAULLIDOS, type Maullido } from '../shared/maullidos';
 import './touchControls.css';
 
 /** Iconos propios, todos con el mismo trazo. */
@@ -112,6 +113,76 @@ const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, 
   );
 };
 
+/**
+ * Tocar abre los cuatro maullidos y otro toque escoge. Tambien sirve deslizar sin soltar:
+ * con miedo es mas rapido que tocar dos veces.
+ */
+const BotonMaullar: React.FC<{ onMeow: (t: Maullido) => void }> = ({ onMeow }) => {
+  const [abierto, setAbierto] = useState(false);
+  const [encima, setEncima] = useState<Maullido | null>(null);
+  const dedo = useRef<{ id: number; x: number; y: number; estaba: boolean } | null>(null);
+  const fichas = useRef<Partial<Record<Maullido, HTMLButtonElement | null>>>({});
+  useEffect(() => {
+    if (!abierto) return;
+    const id = window.setTimeout(() => { if (!dedo.current) setAbierto(false); }, 3500);
+    return () => window.clearTimeout(id);
+  }, [abierto, encima]);
+  const cual = (x: number, y: number): Maullido | null => {
+    const d = dedo.current;
+    if (!d || Math.hypot(x - d.x, y - d.y) < 22) return null;
+    for (const m of MAULLIDOS) {
+      const r = fichas.current[m.id]?.getBoundingClientRect();
+      if (r && x > r.left - 4 && x < r.right + 4 && y > r.top - 34 && y < r.bottom + 34) return m.id;
+    }
+    return null;
+  };
+  const mandar = (t: Maullido): void => { vibrar(10); onMeow(t); setAbierto(false); setEncima(null); };
+  return (
+    <>
+      {abierto && MAULLIDOS.map((m, i) => (
+        <button
+          key={m.id}
+          ref={(el) => { fichas.current[m.id] = el; }}
+          type="button"
+          className={`tc-boton tc-maullido ${encima === m.id ? 'activo' : ''} ${m.id === 'peligro' ? 'tc-peligro' : ''}`}
+          style={{ '--x': 98 + i * 58, '--y': 218, '--t': 54 } as React.CSSProperties}
+          onPointerDown={(e) => { e.stopPropagation(); mandar(m.id); }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {m.nombre}
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-label="Maullar"
+        aria-expanded={abierto}
+        className={`tc-boton ${abierto ? 'activo' : ''}`}
+        style={{ '--x': 40, '--y': 218, '--t': 46 } as React.CSSProperties}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (dedo.current) return;
+          dedo.current = { id: e.pointerId, x: e.clientX, y: e.clientY, estaba: abierto };
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          setAbierto(true);
+        }}
+        onPointerMove={(e) => { if (e.pointerId === dedo.current?.id) setEncima(cual(e.clientX, e.clientY)); }}
+        onPointerUp={(e) => {
+          e.stopPropagation();
+          if (e.pointerId !== dedo.current?.id) return;
+          const t = cual(e.clientX, e.clientY), estaba = dedo.current.estaba;
+          dedo.current = null;
+          if (t) mandar(t); else { setEncima(null); if (estaba) setAbierto(false); }
+        }}
+        onPointerCancel={() => { dedo.current = null; setEncima(null); setAbierto(false); }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <Icono id="maullar" />
+        <span className="tc-nombre" aria-hidden="true">Maullar</span>
+      </button>
+    </>
+  );
+};
+
 interface TouchControlsProps {
   hud: GameHudState;
   onMove: (x: number, y: number) => void;
@@ -125,7 +196,7 @@ interface TouchControlsProps {
   onArma: (usar: boolean) => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
-  onMeow?: () => void;
+  onMeow: (tono: Maullido) => void;
   onToggleMap?: () => void;
   onVoiceHoldChange?: (held: boolean) => void;
 }
@@ -348,10 +419,10 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
         <Boton icono="agacharse" nombre="Agacharse" x={sinHerramientas ? 52 : 146} y={sinHerramientas ? 60 : 48} tam={52} activo={hud.postura === 'agachado'} onPulsar={p.onToggleCrouch} />
         {hud.postura !== 'de_pie' && <Boton icono="acostarse" nombre="Acostarse" x={sinHerramientas ? 112 : 204} y={sinHerramientas ? 60 : 42} tam={46} activo={hud.postura === 'acostado'} onPulsar={p.onToggleProne} />}
 
+        {!enSala && <BotonMaullar onMeow={p.onMeow} />}
         {!sinHerramientas && (
           <>
             <Boton icono="linterna" nombre="Linterna" x={100} y={200} tam={46} activo={hud.flashlightOn} onPulsar={p.onToggleFlashlight} />
-            <Boton icono="maullar" nombre="Maullar" x={40} y={218} tam={46} onPulsar={p.onMeow} />
             {hud.arma && hud.postura !== 'acostado' && (
               <Boton key={hud.arma.tipo} icono={hud.arma.tipo} nombre={ARMAS[hud.arma.tipo].nombre} corto="Agua" x={158} y={196} tam={56} tono="arma" activo={hud.arma.usando} apagado={hud.arma.carga < 1} carga={hud.arma.carga} onSostener={p.onArma} onMirar={mirar} />
             )}

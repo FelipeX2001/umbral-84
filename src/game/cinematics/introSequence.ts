@@ -211,14 +211,14 @@ function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           at: 3.75,
           run: (ctx) => {
             const { captured } = getCast(ctx);
-            ctx.audio.playCatMeow(captured.catId, 'relief');
+            ctx.audio.playCatMeow(captured.catId, 'ven');
           },
         },
         {
           at: 5.55,
           run: (ctx) => {
             const { companions } = getCast(ctx);
-            if (companions[0]) ctx.audio.playCatMeow(companions[0].catId, 'relief');
+            if (companions[0]) ctx.audio.playCatMeow(companions[0].catId, 'si');
             ctx.audio.playWaterSplash(false);
           },
         },
@@ -226,7 +226,7 @@ function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           at: 6.1,
           run: (ctx) => {
             const { companions } = getCast(ctx);
-            if (companions[1]) ctx.audio.playCatMeow(companions[1].catId, 'relief');
+            if (companions[1]) ctx.audio.playCatMeow(companions[1].catId, 'si');
           },
         },
       ],
@@ -454,7 +454,7 @@ function createIntroShots(): CinematicShot<IntroCinematicContext>[] {
           at: 2.2,
           run: (ctx) => {
             const { captured } = getCast(ctx);
-            ctx.audio.playCatMeow(captured.catId, 'warn');
+            ctx.audio.playCatMeow(captured.catId, 'peligro');
           },
         },
       ],

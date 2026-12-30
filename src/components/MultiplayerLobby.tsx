@@ -1,4 +1,5 @@
 import './panelMenu.css';
+import { BotonVoces, type OirGato } from './VocesGatos';
 import { VerTiempos } from './TiemposPartida';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -81,6 +82,7 @@ interface MultiplayerLobbyProps {
   onProbarVoz: (alMedir: (m: MedidaVoz) => void) => Promise<ResultadoCalibracion>;
   onCancelarPruebaVoz: () => void;
   zonaInicial?: ZonaInicial;
+  onOir: OirGato;
 }
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
@@ -123,6 +125,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onProbarVoz,
   onCancelarPruebaVoz,
   zonaInicial,
+  onOir,
 }) => {
   const [view, setView] = useState<'menu' | 'join'>(initialMode);
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
@@ -742,7 +745,10 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                       key={cat.id}
                       type="button"
                       disabled={Boolean(takenBy)}
-                      onClick={() => client.selectCat(cat.id)}
+                      onClick={() => {
+                        client.selectCat(cat.id);
+                        onOir(cat.id, 'ven');
+                      }}
                       className={`rounded-lg border p-2.5 text-left transition-colors ${
                         isMine
                           ? 'bg-slate-800/95 border-white/80 text-white'
@@ -766,6 +772,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 })}
               </div>
             </div>
+
+            <BotonVoces
+              onOir={onOir}
+              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
+            />
 
             {isHost && (
               <VerTiempos

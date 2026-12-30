@@ -1,6 +1,7 @@
 import { capturadoBosque, capturadoLab, capturadoPrologo, capturadoPueblo, notaBosque, ubicarHilos } from '../shared/guia';
 import type { SonidoPista } from '../shared/guia';
 import * as THREE from 'three';
+import { MAULLIDOS, PAUSA_MAULLIDO, type Maullido } from '../shared/maullidos';
 import { Mando, type AccionMando } from './mando';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
@@ -49,6 +50,7 @@ import {
   PLAYER_BALANCE,
 } from './balance';
 import {
+  CAT_ROSTER,
   CatModelId,
   getAllyCatId,
   getCatProfile,
@@ -270,6 +272,9 @@ export class GameEngine {
     escribiendo: () => this.chatInputFocused,
     accion: (a) => this.accionMando(a),
     usar: (si) => this.usarMando(si),
+    maullar: (t) => {
+      if (!this.controlRoomActive) this.triggerMeow(t);
+    },
     hablar: (si) => {
       this.voicePttMandoHeld = si;
     },
@@ -291,8 +296,9 @@ export class GameEngine {
   private mpBlackoutCreakDelays: number[] = [];
   private localCarriedPieceId: PieceId | null = null;
   private localCarriedPieceNode: THREE.Object3D | null = null;
-  private pendingMeow = false;
-  private meowCooldown = 0;
+  private pendingMeow: Maullido | null = null;
+  private maullaPortada = 9;
+  private proximoMaullido = 0;
 
   // Multiplayer synchronized intro state
   private mpIntroActive = false;
@@ -2580,7 +2586,7 @@ export class GameEngine {
             this.damageFlash = 1.0;
             this.damageShakeTimer = 0.36;
             this.audio.playPlayerHit();
-            this.audio.playCatMeow(this.selectedCatId, 'hurt');
+            this.audio.playCatMeow(this.selectedCatId, 'dolor');
             if (this.tornMapOpenZona) {
               this.closeTornMapPanel();
             }
@@ -2882,12 +2888,17 @@ export class GameEngine {
         this.playerRig.root.position.copy(this.playerPos);
       },
 
-      onPlayerSound: ({ catId, kind, x, y, z, mood, on }) => {
-        if (!this.isMultiplayer || (!this.isInOtherSide() && !this.isInTown() && !this.isInLab())) return;
+      onPlayerSound: ({ catId, kind, x, y, z, tono, radio, on }) => {
+        if (this.isMultiplayer && radio && kind === 'meow') {
+          this.audio.playCatMeow(catId, tono ?? 'ven', undefined, { radio: true });
+          if (this.controlRoomActive) this.showSubtitle({ speaker: 'Teléfono', text: 'Alguien maúlla.', tone: 'ally' }, 1.6);
+          return;
+        }
+        if (!this.isMultiplayer || (!this.prologoActive && !this.isInOtherSide() && !this.isInTown() && !this.isInLab())) return;
         if (client.getState().myRole === 'capturado') return;
         const pos = { x, y, z };
         if (kind === 'meow') {
-          this.audio.playCatMeow(catId, mood === 'calm' ? 'relief' : 'warn', pos);
+          this.audio.playCatMeow(catId, tono ?? 'ven', pos);
         } else if (kind === 'flashlight') {
           this.audio.playFlashlightClick(Boolean(on), pos);
         }
@@ -3399,7 +3410,7 @@ export class GameEngine {
     r.update(dt, this.elapsed, this.reducedMotion, this.camera, (s, i) => {
       if (s === 'sale') this.audio.playProloguePortalCross();
       else if (s === 'cierra') this.audio.playPolePowerDown();
-      else this.audio.playCatMeow(this.mpClient?.getState().room?.players[i]?.catId ?? this.selectedCatId, 'relief');
+      else this.audio.playCatMeow(this.mpClient?.getState().room?.players[i]?.catId ?? this.selectedCatId, 'ven');
     });
     if (antes !== r.listo) this.emitHud();
   }
@@ -5526,6 +5537,7 @@ export class GameEngine {
 
     const canControl = !pausedOverlay && !this.prologoSinking && !this.prologoCrossed;
     const isTurningValve = this.prologoActiveValve !== null;
+    if (canControl && this.mpClient?.getState().myRole !== 'capturado') this.actualizarMaullido();
     const input = canControl ? this.collectInput(dt) : null;
 
     let moveMag = 0;
@@ -7507,6 +7519,7 @@ export class GameEngine {
     this.virtualMoveY = 0;
     this.virtualSprintHeld = false;
     this.pendingJump = false;
+    this.pendingMeow = null;
     this.virtualFocusHeld = false;
     this.armaTocada = false;
     this.armaMouse = false;
@@ -7934,9 +7947,26 @@ export class GameEngine {
     }
   }
 
-  public triggerMeow(): void {
+  public triggerMeow(tono: Maullido = 'ven'): void {
     this.audio.unlock();
-    this.pendingMeow = true;
+    this.pendingMeow = tono;
+  }
+
+  /** Para aprenderse las voces en los menús, y para que la portada también maúlle. */
+  public oirGato(catId: CatModelId, tono: Maullido): void {
+    this.audio.unlock();
+    this.audio.playCatMeow(catId, tono);
+  }
+
+  private actualizarMaullido(): void {
+    const tono = this.pendingMeow;
+    this.pendingMeow = null;
+    // Con la hora real: en un celular lento la pausa no puede alargarse
+    const ahora = performance.now();
+    if (!tono || ahora < this.proximoMaullido) return;
+    this.proximoMaullido = ahora + PAUSA_MAULLIDO * 1000;
+    this.audio.playCatMeow(this.selectedCatId, tono);
+    this.mpClient?.sendPlayerSound('meow', { tono });
   }
 
   private showSubtitle(cue: SubtitleCue, duration = 4.2): void {
@@ -8073,6 +8103,7 @@ export class GameEngine {
       if (e.code === 'KeyX' && !e.repeat) {
         this.pendingProneToggle = true;
       }
+      if (!e.repeat) this.teclaMaullido(e.code);
       if (e.code === 'KeyR' && !e.repeat) {
         this.prologoInteractHoldKey = true;
         this.handlePrologueInteractStart();
@@ -8099,9 +8130,7 @@ export class GameEngine {
       this.pendingInteract = true;
       this.labOprimioEn = performance.now();
     }
-    if (e.code === 'KeyM' && !e.repeat) {
-      this.pendingMeow = true;
-    }
+    if (!e.repeat) this.teclaMaullido(e.code);
     if (e.code === 'KeyN' && !e.repeat) {
       this.triggerToggleMap();
     }
@@ -8114,6 +8143,11 @@ export class GameEngine {
       }
     }
   };
+
+  private teclaMaullido(code: string): void {
+    const n = code === 'KeyM' ? 0 : ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(code);
+    if (n >= 0) this.pendingMeow = MAULLIDOS[n].id;
+  }
 
   private readonly onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code);
@@ -8403,7 +8437,6 @@ export class GameEngine {
     if (a === 'saltar') this.triggerJump();
     if (this.prologoActive) return;
     if (a === 'linterna') this.triggerToggleFlashlight();
-    else if (a === 'maullar') this.triggerMeow();
     else if (a === 'mapa') this.triggerToggleMap();
     else if (a === 'vista') this.triggerToggleView();
   }
@@ -8453,6 +8486,11 @@ export class GameEngine {
     this.elapsed += dt;
 
     if (this.screen === 'title') {
+      // De vez en cuando, un gato a lo lejos
+      if (!this.isWarmingShaders && !this.mpClient?.getState().room && (this.maullaPortada -= dt) <= 0) {
+        this.maullaPortada = 14 + Math.random() * 14;
+        this.audio.playCatMeow(CAT_ROSTER[Math.floor(Math.random() * CAT_ROSTER.length)].id, 'ven', undefined, { fuerza: 0.16 });
+      }
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.titleScene.update(
@@ -8686,17 +8724,7 @@ export class GameEngine {
       }
     }
 
-    this.meowCooldown = Math.max(0, this.meowCooldown - dt);
-    if (this.pendingMeow) {
-      this.pendingMeow = false;
-      if (this.meowCooldown <= 0) {
-        this.meowCooldown = 0.85;
-        this.audio.playCatMeow(this.selectedCatId, 'warn');
-        if (this.isMultiplayer && this.mpClient) {
-          this.mpClient.sendPlayerSound('meow', { mood: 'warn' });
-        }
-      }
-    }
+    this.actualizarMaullido();
 
     this.postureBlockedCueCooldown = Math.max(0, this.postureBlockedCueCooldown - dt);
 

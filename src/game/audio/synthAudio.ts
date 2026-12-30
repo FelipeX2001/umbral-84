@@ -2,6 +2,7 @@ import type { SonidoPista } from '../../shared/guia';
 import * as THREE from 'three';
 import { CatModelId } from '../characters';
 import { EnemyArchetype } from '../types';
+import { tramoDe, type SonidoGato } from './maullidosIndice';
 
 export interface AudioPos {
   x: number;
@@ -221,6 +222,8 @@ export class RetroSynthAudio {
     this.masterFilter.frequency.value = this.underwaterFiltered ? 340 : 18000;
     this.masterFilter.Q.value = this.underwaterFiltered ? 2.2 : 0.7;
     this.masterFilter.connect(this.masterGain);
+
+    void this.cargarVoces();
 
     this.musicGain = this.ctx.createGain();
     this.musicGain.gain.value = this.computeTargetMusicGain();
@@ -537,14 +540,14 @@ export class RetroSynthAudio {
   /**
    * Creates a 3D spatial PannerNode routed through sfxGain -> masterFilter -> masterGain.
    */
-  private getSfxDestination(pos?: AudioPos): AudioNode | null {
+  private getSfxDestination(pos?: AudioPos, cerca = 2.8): AudioNode | null {
     if (!this.ctx || !this.sfxGain) return null;
     if (!pos) return this.sfxGain;
 
     const panner = this.ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
-    panner.refDistance = 2.8;
+    panner.refDistance = cerca;
     panner.maxDistance = 40;
     panner.rolloffFactor = 1.15;
     panner.coneInnerAngle = 360;
@@ -1202,7 +1205,55 @@ export class RetroSynthAudio {
     gain.connect(dest);
   }
 
-  public playCatMeow(catId: CatModelId, mood: 'hurt' | 'warn' | 'relief', pos?: AudioPos): void {
+  private voces: AudioBuffer | null = null;
+  private vocesPedidas = false;
+
+  /** Trae las voces de los gatos. Mientras llegan, o si fallan, suena el maullido sintetizado. */
+  private async cargarVoces(): Promise<void> {
+    if (this.vocesPedidas || !this.ctx) return;
+    this.vocesPedidas = true;
+    try {
+      const { MP3 } = await import('./maullidosDatos');
+      const bytes = Uint8Array.from(atob(MP3), (c) => c.charCodeAt(0));
+      if (this.ctx) this.voces = await this.ctx.decodeAudioData(bytes.buffer);
+    } catch (err) {
+      console.warn('[No Maúlles] No se pudieron cargar las voces de los gatos.', err);
+    }
+  }
+
+  /**
+   * Un gato maulla. radio: se oye por el telefono, sin lugar. raro: es el Imitador, y al final la voz se le dobla.
+   */
+  public playCatMeow(catId: CatModelId, sonido: SonidoGato, pos?: AudioPos, { radio = false, raro = false, fuerza = 1 } = {}): void {
+    if (!this.ctx || this.muted) return;
+    if (!this.voces) {
+      void this.cargarVoces();
+      this.playMaullidoSintetico(catId, sonido === 'dolor' ? 'hurt' : sonido === 'ven' ? 'relief' : 'warn', pos);
+      return;
+    }
+    const dest = pos ? this.getSfxDestination(pos, 5) : this.sfxGain;
+    if (!dest) return;
+    const now = this.ctx.currentTime;
+    const [ini, dur] = tramoDe(catId, sonido);
+    const fuente = this.ctx.createBufferSource();
+    const g = this.ctx.createGain();
+    fuente.buffer = this.voces;
+    g.gain.value = 0.6 * fuerza;
+    if (raro) {
+      fuente.playbackRate.setValueAtTime(1, now);
+      fuente.playbackRate.setValueAtTime(1, now + dur * 0.55);
+      fuente.playbackRate.linearRampToValueAtTime(0.8, now + dur * 1.05);
+    }
+    if (radio) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 1500; f.Q.value = 0.9;
+      fuente.connect(f); f.connect(g);
+    } else fuente.connect(g);
+    g.connect(dest);
+    fuente.start(now, ini, dur);
+  }
+
+  private playMaullidoSintetico(catId: CatModelId, mood: 'hurt' | 'warn' | 'relief', pos?: AudioPos): void {
     if (!this.ctx || this.muted) return;
     const dest = this.getSfxDestination(pos);
     if (!dest) return;

@@ -21,7 +21,6 @@ import {
   Phone,
   Radio,
   RotateCcw,
-  Send,
   Tv,
   Users,
   Volume2,
@@ -35,7 +34,7 @@ import { CrtStaticCanvas } from './CapturedConsole';
 import { TownMap, sortTownFuseLocations } from './TownMap';
 import { MultiplayerVictoryInfo } from '../game/net/multiplayerClient';
 import { GameHudState, Postura } from '../game/types';
-import { MAX_CHAT_LENGTH, ChatMessage, RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
+import { ChatMessage, RoomPlayerInfo, formatClockMMSS } from '../shared/protocol';
 
 const POSTURE_LABELS: Record<Postura, string> = {
   de_pie: 'De pie',
@@ -116,13 +115,11 @@ interface GameHudProps {
   onSkipIntro: () => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
-  onChatFocusChange?: (focused: boolean) => void;
   chatMessages?: ChatMessage[];
   myPlayerId?: string | null;
   multiplayerPlayers?: RoomPlayerInfo[];
   isMultiplayerHost?: boolean;
   victory?: MultiplayerVictoryInfo | null;
-  onSendChat?: (text: string) => void;
   onReturnToLobby?: () => void;
   onLeaveMultiplayerRoom?: () => void;
   onCloseControlRoomStation?: () => void;
@@ -136,13 +133,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSkipIntro,
   onInteract,
   onInteractHoldChange,
-  onChatFocusChange,
   chatMessages = [],
   myPlayerId = null,
   multiplayerPlayers = [],
   isMultiplayerHost = false,
   victory = null,
-  onSendChat,
   onReturnToLobby,
   onLeaveMultiplayerRoom,
   onCloseControlRoomStation,
@@ -151,9 +146,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   const [chatExpanded, setChatExpanded] = useState(false);
   const [leidos, setLeidos] = useState(chatMessages.length);
   const [ultimoMensaje, setUltimoMensaje] = useState<ChatMessage | null>(null);
-  const [chatDraft, setChatDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const chatInputRef = useRef<HTMLInputElement | null>(null);
   const holdInteractPointerIdRef = useRef<number | null>(null);
 
   const canUseChat = Boolean(hud.multiplayer?.canUseChat);
@@ -163,12 +156,6 @@ export const GameHud: React.FC<GameHudProps> = ({
     .map((id) => multiplayerPlayers.find((p) => p.id === id)?.name)
     .filter((name): name is string => Boolean(name));
   const voiceFailedNames = hud.multiplayer?.voiceFailedNames ?? [];
-
-  useEffect(() => {
-    if (!canUseChat || !chatExpanded) {
-      onChatFocusChange?.(false);
-    }
-  }, [canUseChat, chatExpanded, onChatFocusChange]);
 
   useEffect(() => {
     if (!isPrologoHoldInteract && holdInteractPointerIdRef.current !== null) {
@@ -193,21 +180,6 @@ export const GameHud: React.FC<GameHudProps> = ({
     return () => window.clearTimeout(id);
   }, [ultimo?.id, myPlayerId]);
   const sinLeer = Math.max(0, chatMessages.length - leidos);
-
-  // Enter abre el chat sin tener que soltar el mouse antes
-  const puedeAbrirChat = canUseChat && !chatExpanded && !showTouchControls && hud.screen === 'playing' && hud.multiplayer?.role !== 'capturado';
-  useEffect(() => {
-    if (!puedeAbrirChat) return;
-    const tecla = (e: KeyboardEvent): void => {
-      if (e.key !== 'Enter' || e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
-      e.preventDefault();
-      if (document.pointerLockElement) document.exitPointerLock?.();
-      setChatExpanded(true);
-      window.setTimeout(() => chatInputRef.current?.focus(), 60);
-    };
-    window.addEventListener('keydown', tecla);
-    return () => window.removeEventListener('keydown', tecla);
-  }, [puedeAbrirChat]);
 
   // La lista de teclas se muestra al empezar y se guarda sola. H la vuelve a sacar.
   const enPrologo = Boolean(hud.multiplayer?.isPrologo);
@@ -1522,7 +1494,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }
                 setChatExpanded(true);
               }}
-              aria-label="Abrir chat"
+              aria-label="Leer mensajes del capturado"
               className={`rounded-lg bg-[#05120d]/92 border border-emerald-500/60 hover:bg-[#081d14] text-emerald-200 text-xs font-semibold flex items-center shadow-lg transition-colors ${
                 showTouchControls ? 'hud-chat-icono relative w-[42px] h-[42px] justify-center' : 'px-3 py-2 gap-2'
               }`}
@@ -1536,15 +1508,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
               <span className={showTouchControls ? 'hidden' : ''}>
                 {isPrologo
-                  ? 'Chat (Tele)'
+                  ? 'Mensajes de la tele'
                   : hud.multiplayer.hasWalkie
-                    ? 'Chat (Walkie)'
+                    ? 'Mensajes del radio'
                     : isPueblo
                       ? hud.multiplayer.isLab
-                        ? 'Chat (Teléfono)'
-                        : 'Chat (Cabina)'
-                      : 'Chat (Teléfono)'}
-                <kbd className="ml-2 px-1.5 rounded bg-emerald-900/80">Enter</kbd>
+                        ? 'Mensajes del teléfono'
+                        : 'Mensajes de la cabina'
+                      : 'Mensajes del teléfono'}
               </span>
               {sinLeer > 0 && (
                 <span
@@ -1582,7 +1553,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onChatFocusChange?.(false);
                     setChatExpanded(false);
                   }}
                   className="text-[11px] text-emerald-400/80 hover:text-emerald-200 flex items-center gap-0.5 shrink-0"
@@ -1596,7 +1566,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <div className="max-h-36 overflow-y-auto px-3 py-2 space-y-1.5 text-xs">
                 {chatMessages.length === 0 ? (
                   <p className="text-[11px] text-emerald-500/80">
-                    Habla con el capturado o tu equipo (máx. {MAX_CHAT_LENGTH} car.).
+                    Aquí llega lo que escriba el capturado.
                   </p>
                 ) : (
                   chatMessages.slice(-20).map((msg) => (
@@ -1620,49 +1590,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div ref={chatEndRef} />
               </div>
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const cleaned = chatDraft.trim().slice(0, MAX_CHAT_LENGTH);
-                  if (!cleaned || !onSendChat) return;
-                  onSendChat(cleaned);
-                  setChatDraft('');
-                }}
-                className="p-2 border-t border-emerald-500/25 bg-[#05140e] flex items-center gap-1.5"
-              >
-                <input
-                  ref={chatInputRef}
-                  type="text"
-                  maxLength={MAX_CHAT_LENGTH}
-                  value={chatDraft}
-                  onFocus={() => {
-                    if (typeof document !== 'undefined' && document.pointerLockElement) {
-                      document.exitPointerLock?.();
-                    }
-                    onChatFocusChange?.(true);
-                  }}
-                  onBlur={() => {
-                    onChatFocusChange?.(false);
-                  }}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === 'Escape') {
-                      chatInputRef.current?.blur();
-                    }
-                  }}
-                  onChange={(e) => setChatDraft(e.target.value)}
-                  placeholder="Mensaje corto..."
-                  className="flex-1 min-w-0 rounded bg-[#030b08] border border-emerald-500/40 px-2.5 py-1.5 text-xs text-slate-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-400"
-                />
-                <button
-                  type="submit"
-                  disabled={chatDraft.trim().length === 0}
-                  className="h-8 px-2.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold flex items-center justify-center shrink-0 transition-colors"
-                  aria-label="Enviar mensaje"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                </button>
-              </form>
+              <p className="px-3 py-2 border-t border-emerald-500/25 text-[11px] text-emerald-300/90">
+                Contéstale con maullidos: los oye por aquí.
+              </p>
             </div>
           )}
         </div>
@@ -1867,7 +1797,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       )}
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-amber-200">
-                        <strong>M</strong> Maullar
+                        <strong>1</strong> Ven <strong>2</strong> Sí <strong>3</strong> No <strong>4</strong> Peligro
                       </span>
                     </>
                   )}

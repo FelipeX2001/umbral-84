@@ -14,6 +14,7 @@ import { CalibrarVoz } from './CalibrarVoz';
 import LogoNoMaulles from './LogoNoMaulles';
 import { PanelControles } from './PanelControles';
 import { PanelMenu } from './PanelMenu';
+import type { OirGato } from './VocesGatos';
 import { PanelOpciones } from './PanelOpciones';
 import { FraseOyen, TextoJugar } from './TextosNoMaulles';
 
@@ -47,6 +48,7 @@ interface GameModalsProps {
   titleStep?: 'poster' | 'menu';
   onTitleStepChange?: (step: 'poster' | 'menu') => void;
   onUnlockAudio?: () => void;
+  onOir: OirGato;
 }
 
 type TitlePanel = 'chapters' | 'controls' | 'options' | null;
@@ -100,6 +102,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   titleStep = 'poster',
   onTitleStepChange,
   onUnlockAudio,
+  onOir,
 }) => {
   const [activePanel, setActivePanel] = useState<TitlePanel>(null);
   const [pausePanel, setPausePanel] = useState<'controls' | 'options' | null>(null);
@@ -174,9 +177,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   const handlePosterPlay = useCallback(() => {
     onUnlockAudio?.();
+    // El primer maullido del juego. Las voces tardan un instante en llegar la primera vez
+    window.setTimeout(() => onOir('gato_naranja', 'ven'), 350);
     setActiveMenuIndex(0);
     onTitleStepChange?.('menu');
-  }, [onUnlockAudio, onTitleStepChange]);
+  }, [onUnlockAudio, onOir, onTitleStepChange]);
 
   const handleBackToPoster = useCallback(() => {
     onTitleStepChange?.('poster');
@@ -412,7 +417,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         )}
 
         {activePanel === 'controls' && (
-          <PanelControles tactil={hud.isTouchDevice} onClose={() => setActivePanel(null)} />
+          <PanelControles tactil={hud.isTouchDevice} onOir={onOir} onClose={() => setActivePanel(null)} />
         )}
 
         {activePanel === 'options' && (
@@ -581,7 +586,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         </PanelMenu>
 
         {pausePanel === 'controls' && (
-          <PanelControles tactil={hud.isTouchDevice} onClose={() => setPausePanel(null)} />
+          <PanelControles tactil={hud.isTouchDevice} onOir={onOir} onClose={() => setPausePanel(null)} />
         )}
         {pausePanel === 'options' && (
           <PanelOpciones

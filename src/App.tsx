@@ -25,7 +25,9 @@ import {
 import {
   DEFAULT_PLAYER_CAT,
   getCatProfile,
+  type CatModelId,
 } from './game/characters';
+import type { Maullido } from './shared/maullidos';
 import { GameEngine } from './game/GameEngine';
 import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
@@ -258,6 +260,7 @@ export default function App() {
   }, [library]);
 
   // Estables: el panel del capturado los usa como efectos
+  const oirGato = useCallback((g: CatModelId, t: Maullido) => engineRef.current?.oirGato(g, t), []);
   const cabinaLab = useCallback((o: Parameters<GameEngine['cabinaLab']>[0]) => engineRef.current?.cabinaLab(o), []);
   const telefonoLab = useCallback((f: (() => void) | null) => { if (engineRef.current) engineRef.current.onTelefonoLab = f; }, []);
   const escribiendoLab = useCallback((si: boolean) => engineRef.current?.notifyChatFocus(si), []);
@@ -626,13 +629,11 @@ export default function App() {
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onInteract={() => engineRef.current?.triggerInteract()}
           onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
-          onChatFocusChange={(focused) => engineRef.current?.notifyChatFocus(focused)}
           chatMessages={mpState.chatMessages}
           myPlayerId={mpState.playerId}
           multiplayerPlayers={mpState.room?.players ?? []}
           isMultiplayerHost={isMultiplayerHost}
           victory={mpState.victory}
-          onSendChat={(text) => mpClient.sendChat(text)}
           onReturnToLobby={() => mpClient.returnToLobby()}
           onLeaveMultiplayerRoom={handleLeaveMultiplayerRoom}
           onCloseControlRoomStation={() => engineRef.current?.closeControlRoomConsole()}
@@ -665,7 +666,7 @@ export default function App() {
             onToggleProne={() => engineRef.current?.triggerToggleProne()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
-            onMeow={() => engineRef.current?.triggerMeow()}
+            onMeow={(t) => engineRef.current?.triggerMeow(t)}
             onToggleMap={() => engineRef.current?.triggerToggleMap()}
             onVoiceHoldChange={(held) => engineRef.current?.setVoiceTouchHold(held)}
           />
@@ -801,6 +802,7 @@ export default function App() {
           onCancelarPruebaVoz={() => engineRef.current?.cancelarPruebaVoz()}
           titleStep={titleStep}
           onTitleStepChange={setTitleStep}
+          onOir={oirGato}
           onUnlockAudio={() => engineRef.current?.unlockAudio()}
         />
       )}
@@ -831,6 +833,7 @@ export default function App() {
           <MultiplayerLobby
             client={mpClient}
             mpState={mpState}
+            onOir={oirGato}
             defaultCatId={hud.playerCatId}
             initialMode={mpInitialMode}
             initialJoinCode={mpInitialCode}

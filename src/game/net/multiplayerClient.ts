@@ -1,5 +1,6 @@
 import type { SonidoPista } from '../../shared/guia';
 import { anotarIntento, type CierrePartida } from '../../shared/cierre';
+import type { Maullido } from '../../shared/maullidos';
 import { guardarTiempos, leerTiempos, type TiemposPartida } from '../../shared/tiempos';
 import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';
@@ -295,7 +296,8 @@ export interface MultiplayerEventHandlers {
     x: number;
     y: number;
     z: number;
-    mood?: 'calm' | 'warn';
+    tono?: Maullido;
+    radio?: boolean;
     on?: boolean;
   }) => void;
   onRoleChanged?: (payload: { room: RoomSnapshot; role: PlayerRole }) => void;
@@ -1315,7 +1317,8 @@ export class MultiplayerClient {
             x: msg.x,
             y: msg.y,
             z: msg.z,
-            mood: msg.mood,
+            tono: msg.tono,
+            radio: msg.radio,
             on: msg.on,
           });
         }
@@ -1731,14 +1734,14 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'send_chat', text });
   }
 
-  public sendPlayerSound(kind: PlayerSoundKind, opts?: { mood?: 'calm' | 'warn'; on?: boolean }): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || this.room.phase !== 'playing') {
+  public sendPlayerSound(kind: PlayerSoundKind, opts?: { tono?: Maullido; on?: boolean }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || (this.room.phase !== 'playing' && this.room.phase !== 'prologo')) {
       return;
     }
     this.sendRaw({
       type: 'player_sound',
       kind,
-      mood: opts?.mood,
+      tono: opts?.tono,
       on: opts?.on,
     });
   }

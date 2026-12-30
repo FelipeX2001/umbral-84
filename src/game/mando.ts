@@ -1,6 +1,7 @@
+import type { Maullido } from '../shared/maullidos';
 /** Mando (Xbox, PlayStation y los que el navegador reconoce como estandar). Se lee una vez por cuadro. */
 export type AccionMando =
-  | 'saltar' | 'agacharse' | 'acostarse' | 'linterna' | 'maullar' | 'mapa' | 'vista' | 'pausa' | 'cerrar';
+  | 'saltar' | 'agacharse' | 'acostarse' | 'linterna' | 'mapa' | 'vista' | 'pausa' | 'cerrar';
 
 export interface OyenteMando {
   /** true: hay un menu, un panel o la portada en pantalla y la cruceta mueve la seleccion */
@@ -9,6 +10,7 @@ export interface OyenteMando {
   escribiendo: () => boolean;
   accion: (a: AccionMando) => void;
   usar: (si: boolean) => void;
+  maullar: (tono: Maullido) => void;
   hablar: (si: boolean) => void;
 }
 
@@ -74,6 +76,7 @@ export class Mando {
   private repetir = 0;
   private sostenida = false;
   private menu = false;
+  private maullo = false;
 
   constructor(private readonly o: OyenteMando) {}
 
@@ -133,10 +136,17 @@ export class Mando {
     this.correr = b[B.lt] === true;
     this.haz = b[B.rt] === true;
     this.arma = b[B.rb] === true;
+    // LB sostenido convierte los cuatro botones en maullidos. Si se suelta sin escoger, llama
+    if (nuevo(B.lb)) { this.maullo = false; if (antes[B.x]) this.o.usar(false); }
+    if (b[B.lb]) {
+      const t = nuevo(B.y) ? 'ven' : nuevo(B.a) ? 'si' : nuevo(B.b) ? 'no' : nuevo(B.x) ? 'peligro' : null;
+      if (t) { this.maullo = true; this.o.maullar(t); }
+      return;
+    }
+    if (suelta(B.lb) && !this.maullo) this.o.maullar('ven');
     if (nuevo(B.a)) this.o.accion('saltar');
     if (nuevo(B.b)) this.o.accion('agacharse');
     if (nuevo(B.y)) this.o.accion('linterna');
-    if (nuevo(B.lb)) this.o.accion('maullar');
     if (nuevo(B.select)) this.o.accion('mapa');
     if (nuevo(B.r3)) this.o.accion('vista');
     if (nuevo(B.abajo)) this.o.accion('acostarse');

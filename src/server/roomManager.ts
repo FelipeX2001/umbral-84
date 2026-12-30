@@ -1,6 +1,7 @@
 import { RelojDePistas, avanceBosque, pistaBosque } from './guiaPistas';
 import { RegistroTiempos, hechosBosque } from './registroTiempos';
 import type { TiemposPartida } from '../shared/tiempos';
+import { PAUSA_MAULLIDO, RUIDO_MAULLIDO } from '../shared/maullidos';
 import { ubicarHilos } from '../shared/guia';
 import { avanceTotal, type CierrePartida } from '../shared/cierre';
 import { ArmasSala } from './armasSala';
@@ -253,6 +254,7 @@ interface ServerPlayer {
   lastSeq: number;
   lastStateServerMs: number;
   lastChatMs: number;
+  lastMeowMs: number;
   lastVozRuidoMs: number;
   hidingSpotId: string | null;
   vozActiva: boolean;
@@ -1822,7 +1824,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
-        lastChatMs: 0,
+        lastChatMs: 0, lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false,
@@ -1961,7 +1963,7 @@ export class RoomManager {
         sink,
         lastSeq: 0,
         lastStateServerMs: now,
-        lastChatMs: 0,
+        lastChatMs: 0, lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
         vozActiva: false,
@@ -2072,7 +2074,7 @@ export class RoomManager {
               sink,
               lastSeq: 0,
               lastStateServerMs: now,
-              lastChatMs: 0,
+              lastChatMs: 0, lastMeowMs: 0,
               lastVozRuidoMs: 0,
               hidingSpotId: null,
               vozActiva: false,
@@ -2560,33 +2562,27 @@ export class RoomManager {
       }
 
       case 'player_sound': {
-        if (room.phase !== 'playing' || !player.loaded || player.role === 'capturado') return;
-        if (msg.kind === 'meow') {
-          if (room.zona === 'bosque' || (room.zonaActiva && room.zonaListos.has(player.id))) {
-            if (room.zona === 'laboratorio') {
-              const { x, y, z } = player.state;
-              room.monsterDirector?.maullido(player.catId, x, z, false, y, player.id);
-              room.lab?.oir(x, y, z, RUIDO.maullido);
-            } else {
-              room.monsterDirector?.maullido(player.catId, player.state.x, player.state.z, false, undefined, player.id);
-            }
+        // En la casa de la piscina no hay monstruos: sirve para aprenderse las voces
+        const enPrologo = room.phase === 'prologo';
+        if ((room.phase !== 'playing' && !enPrologo) || !player.loaded || player.role === 'capturado') return;
+        const maulla = msg.kind === 'meow', tono = msg.tono ?? 'ven';
+        const { x, y, z } = enPrologo ? this.ensurePrologoPlayerState(room, player) : player.state;
+        if (maulla) {
+          if (now - player.lastMeowMs < PAUSA_MAULLIDO * 800) return;
+          player.lastMeowMs = now;
+          if (!enPrologo && (room.zona === 'bosque' || (room.zonaActiva && room.zonaListos.has(player.id)))) {
+            room.monsterDirector?.maullido(player.catId, x, z, tono, room.zona === 'laboratorio' ? y : undefined, player.id);
+            if (room.zona === 'laboratorio') room.lab?.oir(x, y, z, RUIDO_MAULLIDO[tono]);
           }
         }
-        this.broadcastToRoom(
-          room,
-          {
-            type: 'player_sound',
-            playerId: player.id,
-            catId: player.catId,
-            kind: msg.kind,
-            x: player.state.x,
-            y: player.state.y,
-            z: player.state.z,
-            mood: msg.mood,
-            on: msg.on,
-          },
-          player.id,
-        );
+        // El capturado solo lo oye si ese gato tiene el radio o esta junto a un telefono
+        const radio = maulla && this.rescuerHasCapturadoContact(room, player);
+        for (const p of room.players.values()) {
+          if (p.id === player.id || !p.connected || !p.sink) continue;
+          const lejos = p.role === 'capturado';
+          if (lejos && !radio) continue;
+          p.sink.send({ type: 'player_sound', playerId: player.id, catId: player.catId, kind: msg.kind, x, y, z, ...(maulla ? { tono } : {}), ...(lejos ? { radio: true } : {}), on: msg.on });
+        }
         return;
       }
 
@@ -2687,6 +2683,12 @@ export class RoomManager {
     this.mandarTiempos(room, 'tiempo');
     this.resetRoomToLobby(room);
     this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
+  }
+
+  private tickMonstruos(room: Room, dtSec: number, jugadores: JugadorVisto[]): MonsterEvent[] {
+    const d = room.monsterDirector!;
+    d.gatos = Array.from(room.players.values()).filter((p) => p.connected).map((p) => ({ id: p.id, catId: p.catId }));
+    return d.tick(dtSec, jugadores);
   }
 
   private tickTiempos(room: Room, dtSec: number): void {
@@ -4763,52 +4765,16 @@ export class RoomManager {
   }
 
   private handleSendChat(room: Room, actor: ServerPlayer, text: string, now: number): void {
+    // Solo escribe el capturado: los exploradores contestan con maullidos
+    if (actor.role !== 'capturado') return;
     if (now - actor.lastChatMs < CHAT_COOLDOWN_MS) return;
 
     if (room.phase === 'prologo') {
-      const prologo = room.prologo;
-      if (!prologo || !prologo.teleEncendida()) {
-        if (actor.sink) {
-          this.sendError(actor.sink, 'CHAT_OUT_OF_RANGE', 'La tele está apagada');
-        }
+      if (!room.prologo?.teleEncendida()) {
+        if (actor.sink) this.sendError(actor.sink, 'CHAT_OUT_OF_RANGE', 'La tele está apagada');
         return;
       }
-      if (actor.role === 'rescatador' && !this.rescuerHasCapturadoContact(room, actor)) {
-        if (actor.sink) {
-          this.sendError(
-            actor.sink,
-            'CHAT_OUT_OF_RANGE',
-            'Acércate a la tele para comunicarte.',
-          );
-        }
-        return;
-      }
-    } else if (room.phase === 'playing') {
-      if (room.zona !== 'bosque' && !room.zonaActiva) {
-        if (actor.role === 'rescatador' && actor.sink) {
-          this.sendError(actor.sink, 'CHAT_OUT_OF_RANGE', 'Espera a que cargue la zona.');
-        }
-        return;
-      }
-      if (actor.role === 'rescatador' && !this.rescuerHasCapturadoContact(room, actor)) {
-        if (actor.sink) {
-          this.sendError(
-            actor.sink,
-            'CHAT_OUT_OF_RANGE',
-            room.zona === 'pueblo'
-              ? 'Acércate a una cabina o ten el walkie para comunicarte.'
-              : room.zona === 'laboratorio'
-                ? room.labCapturadoLibre
-                  ? 'Ya no hay nadie en el panel.'
-                  : 'Acércate a un teléfono o ten el walkie para comunicarte.'
-              : 'Acércate a un poste telefónico o recoge el walkie para comunicarte.',
-          );
-        }
-        return;
-      }
-    } else {
-      return;
-    }
+    } else if (room.phase !== 'playing' || (room.zona !== 'bosque' && !room.zonaActiva)) return;
 
     actor.lastChatMs = now;
     const message: ChatMessage = {
@@ -5338,7 +5304,7 @@ export class RoomManager {
                   });
                 }
               }
-              const monsterEvents = room.monsterDirector.tick(dtSec, jugadores);
+              const monsterEvents = this.tickMonstruos(room, dtSec, jugadores);
               if (monsterEvents.length > 0) {
                 this.handleMonsterEvents(room, monsterEvents, now);
               }
@@ -5377,7 +5343,7 @@ export class RoomManager {
                 jugadores.push(aJugadorVisto(p.id, p.state, p.hidingSpotId !== null));
               }
             }
-            const monsterEvents = room.monsterDirector.tick(dtSec, jugadores);
+            const monsterEvents = this.tickMonstruos(room, dtSec, jugadores);
             if (monsterEvents.length > 0) {
               this.handleMonsterEvents(room, monsterEvents, now);
             }

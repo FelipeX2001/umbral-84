@@ -121,9 +121,20 @@ export class WorldCollision {
     }
   }
 
+  /**
+   * La hoja de una puerta abierta tambien estorba. Solo la usa el jugador: el servidor y los monstruos no.
+   * Toma la caja de la puerta cerrada y la gira "grados" alrededor de su bisagra.
+   */
+  agregarHoja(id: string, nodo: string, bisagra: { x: number; z: number }, grados: number): void {
+    const s = this.porId.get(id)?.find((q) => q.puerta === nodo);
+    if (!s) return;
+    const g = (grados * Math.PI) / 180, c = Math.cos(g), n = Math.sin(g), dx = s.cx - bisagra.x, dz = s.cz - bisagra.z;
+    this.guardar({ ...s, puerta: `${nodo}:abierta`, activo: !s.activo, cx: bisagra.x + c * dx + n * dz, cz: bisagra.z - n * dx + c * dz, cos: s.cos * c - s.sin * n, sin: s.sin * c + s.cos * n, opaco: false });
+  }
+
   /** Cierra o abre una puerta para el paso, la vista y la camara. */
   cerrarPuerta(id: string, nodo: string, cerrada: boolean): void {
-    for (const s of this.porId.get(id) ?? []) if (s.puerta === nodo) s.activo = cerrada;
+    for (const s of this.porId.get(id) ?? []) if (s.puerta === nodo) s.activo = cerrada; else if (s.puerta === `${nodo}:abierta`) s.activo = !cerrada;
   }
 
   /** Activa o desactiva todas las colisiones fijas de un objeto (barrera de raices, corazon quemado). */

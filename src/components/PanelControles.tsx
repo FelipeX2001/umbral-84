@@ -1,7 +1,6 @@
 import React from 'react';
-import { Cat, Gamepad2, Monitor, Smartphone } from 'lucide-react';
+import { Gamepad2, Monitor, Smartphone } from 'lucide-react';
 import { hayMando } from '../game/mando';
-import { VocesGatos, type OirGato } from './VocesGatos';
 import { Acordeon, PanelMenu } from './PanelMenu';
 
 type Fila = [accion: string, control: string];
@@ -17,7 +16,7 @@ const COMPUTADOR: Fila[] = [
   ['Encender la linterna', 'L'],
   ['Aturdir con la luz', 'Mantener clic o F'],
   ['Pistola de agua', 'Mantener clic derecho o E'],
-  ['Maullar: ven, sí, no, peligro', '1, 2, 3, 4'],
+  ['Maullar', 'M'],
   ['Ver el mapa', 'N'],
   ['Hablar por voz', 'Mantener G'],
   ['Cambiar la vista', 'V'],
@@ -35,7 +34,7 @@ const CELULAR: Fila[] = [
   ['Encender la linterna', 'Botón Linterna'],
   ['Aturdir con la luz', 'Mantener Aturdir'],
   ['Pistola de agua', 'Mantener Agua'],
-  ['Maullar', 'Tocar Maullar y escoger, o deslizar'],
+  ['Maullar', 'Botón Maullar, las veces que quieras'],
   ['Ver el mapa', 'Botón Mapa, arriba'],
   ['Hablar por voz', 'Mantener el micrófono'],
 ];
@@ -45,8 +44,7 @@ const MANDO: Fila[] = [
   ['Correr', 'Mantener LT / L2'],
   ['Aturdir con la luz', 'Mantener RT / R2'],
   ['Pistola de agua', 'Mantener RB / R1'],
-  ['Maullar: ven', 'LB / L1'],
-  ['Maullar: sí, no, peligro', 'LB / L1 con A, B o X'],
+  ['Maullar', 'LB / L1'],
   ['Saltar', 'A / ✕'],
   ['Usar, abrir, esconderse', 'X / □'],
   ['Encender la linterna', 'Y / △'],
@@ -64,12 +62,11 @@ const Lista: React.FC<{ filas: Fila[] }> = ({ filas }) => (
   </dl>
 );
 
-export const PanelControles: React.FC<{ tactil: boolean; onOir: OirGato; onClose: () => void }> = ({ tactil, onOir, onClose }) => (
+export const PanelControles: React.FC<{ tactil: boolean; onClose: () => void }> = ({ tactil, onClose }) => (
   <PanelMenu titulo="Controles" cerrar="Cerrar controles" onClose={onClose}>
     <Acordeon
       inicial={hayMando() ? 'mando' : tactil ? 'celular' : 'computador'}
       grupos={[
-        { id: 'maullidos', titulo: 'Maullidos', resumen: 'La voz de cada gato y qué quiere decir', Icono: Cat, contenido: <VocesGatos onOir={onOir} /> },
         {
           id: 'mando', titulo: 'Mando', resumen: 'Xbox, PlayStation y parecidos', Icono: Gamepad2,
           contenido: (

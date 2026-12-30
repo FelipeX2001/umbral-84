@@ -19,7 +19,10 @@ export const NotaObjetivo: React.FC<{ texto: string; className?: string }> = ({ 
   <div className={`nota ${className}`} role="status">
     <div key={texto} className="nota-papel">
       <span className="sr-only">Objetivo: </span>
-      <p>{texto}</p>
+      <p>
+        {texto.split('\n')[0]}
+        {texto.includes('\n') && <small>{texto.split('\n').slice(1).join(' ')}</small>}
+      </p>
     </div>
   </div>
 );

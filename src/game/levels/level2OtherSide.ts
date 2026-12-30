@@ -80,6 +80,7 @@ interface TornMapBoxEntry {
   fragmentAnimTime: number; // elapsed since open
   fragmentAnimActive: boolean;
   musicBoxTimer: number;
+  brillo?: THREE.Group;
   pos: THREE.Vector3;
   cierreTipo: PublicCajaMapa['cierre']['tipo'];
   luces: boolean[];
@@ -355,6 +356,24 @@ function localBoxToWorldBox(
  * placed landmarks/furniture, 32 m block InstancedMesh forest with _lejos LOD and quality culling,
  * dynamic occlusion for house/cave roofs & 2nd floor, pooled point lights, and wind animation.
  */
+/** Columna de luz suave y anillo en el piso: marca lo que se puede recoger, tambien en la oscuridad. */
+export function crearBrillo(color: number, escala: number): THREE.Group {
+  const g = new THREE.Group();
+  const material = (opacidad: number): THREE.MeshBasicMaterial => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: opacidad, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const tubo = new THREE.CylinderGeometry(0.3, 0.13, 1.9, 14, 6, true), p = tubo.attributes.position, c = new Float32Array(p.count * 3);
+  for (let k = 0; k < p.count; k++) c.fill(Math.pow(Math.max(0, 0.5 - p.getY(k) / 1.9), 1.6), k * 3, k * 3 + 3);
+  tubo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  const luz = new THREE.Mesh(tubo, material(0.5));
+  luz.material.vertexColors = true;
+  luz.position.y = 0.85;
+  const aro = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 28), material(0.75));
+  aro.rotation.x = -Math.PI / 2;
+  aro.position.y = -0.06;
+  g.add(luz, aro);
+  g.scale.setScalar(escala);
+  return g;
+}
+
 export class Level2OtherSideScene {
   public readonly group = new THREE.Group();
   public readonly obstacles: CircleObstacle[] = [];
@@ -665,6 +684,7 @@ export class Level2OtherSideScene {
       const door = this.doors[i];
       if (!door.isFurniture) {
         this.collision.cerrarPuerta(door.id, door.art.nodo, door.closed);
+        this.collision.agregarHoja(door.id, door.art.nodo, door.hingePos, door.art.reposo);
       }
     }
   }
@@ -792,6 +812,12 @@ export class Level2OtherSideScene {
         if (caja.abierta && snap && fragmentNode) {
           fragmentNode.visible = false;
         }
+        if (caja.zona === 'sur' && !caja.abierta) {
+          // La primera caja se ve de lejos: el mapa es lo primero
+          entry.brillo = crearBrillo(0x8fd2ff, 1.7);
+          entry.brillo.position.set(caja.x, caja.y + 0.25, caja.z);
+          this.tornMapGroup.add(entry.brillo);
+        }
         this.tornMapBoxes.set(caja.zona, entry);
 
         // Stakes only for 'signos' lock
@@ -832,6 +858,7 @@ export class Level2OtherSideScene {
 
         if (caja.abierta && !entry.abierta) {
           entry.abierta = true;
+          entry.brillo?.removeFromParent();
           if (snap) {
             entry.openProgress = 1;
             entry.fragmentAnimTime = 2.5;
@@ -981,7 +1008,7 @@ export class Level2OtherSideScene {
       const d = Math.hypot(entry.pos.x - playerPos.x, entry.pos.z - playerPos.z);
       if (d < 2.2 && Math.abs(entry.pos.y - playerPos.y) <= 2.0) {
         if (!best || d < best.dist) {
-          best = { kind: 'box', zona: entry.zona, dist: d, prompt: 'Examinar cierre' };
+          best = { kind: 'box', zona: entry.zona, dist: d, prompt: 'Abrir la caja del mapa' };
         }
       }
     }
@@ -1861,6 +1888,7 @@ export class Level2OtherSideScene {
           c.userData.sharedGeometry = true;
         }
       });
+      clone.add(crearBrillo(prop.startsWith('pieza_') ? 0xffb347 : 0xffe9a8, 1 / scale));
       this.group.add(clone);
       return clone;
     };

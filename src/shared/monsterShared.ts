@@ -1,5 +1,4 @@
 // Umbral 84: lo que servidor y cliente comparten sobre los monstruos. Sin three.js ni DOM.
-import type { Maullido } from './maullidos';
 import type { MonsterModel } from '../game/assets/monsters3d/monsterData';
 import type { CatModelId } from '../game/characters';
 
@@ -24,7 +23,7 @@ export type MonsterEvent =
   | { tipo: 'alerta'; id: string; m: MonsterModel; x: number; y: number; z: number }
   | { tipo: 'aullido'; id: string; x: number; y: number; z: number }
   /** maullido falso. El cliente lo reproduce igual que uno real, sin decir que es falso */
-  | { tipo: 'maullido'; catId: CatModelId; tono: Maullido; x: number; y: number; z: number }
+  | { tipo: 'maullido'; catId: CatModelId; x: number; y: number; z: number }
   | { tipo: 'revelado'; id: string; x: number; y: number; z: number }
   | { tipo: 'aturdido'; id: string; m: MonsterModel; x: number; y: number; z: number }
   | { tipo: 'golpe'; jugadorId: string; m: MonsterModel | 'guardian'; dano: number; vida: number; x: number; y: number; z: number }

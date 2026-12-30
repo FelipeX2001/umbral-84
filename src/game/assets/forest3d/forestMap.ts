@@ -116,7 +116,8 @@ export function crearMapa(semilla: number, evitar: readonly string[] = []): Mapa
     return (o.length ? o : l)[Math.floor(R() * (o.length || l.length))];
   };
   const cajas = ZONAS.map((zona, i): CajaMapa => {
-    const l = elegir(LUGARES_MAPA[zona]);
+    // El primer pedazo siempre esta detras de la casa: el mapa es lo primero que se consigue
+    const l = zona === 'sur' ? LUGARES_MAPA.sur.find((q) => q.id === 'columpio')! : elegir(LUGARES_MAPA[zona]);
     return { zona, lugar: l.id, texto: l.texto, x: l.x, y: terreno(l.x, l.z), z: l.z, yaw: l.yaw, cierre: crearCierre(tipos[i], l, R) };
   });
   const s = elegir(SECRETOS);

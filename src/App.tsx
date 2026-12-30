@@ -24,10 +24,8 @@ import {
 } from './game/assets/characterLibrary';
 import {
   DEFAULT_PLAYER_CAT,
-  getCatProfile,
   type CatModelId,
 } from './game/characters';
-import type { Maullido } from './shared/maullidos';
 import { GameEngine } from './game/GameEngine';
 import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
@@ -52,17 +50,19 @@ const INITIAL_HUD: GameHudState = {
   screen: 'title',
   levelId: 'level1_pool',
   levelTitle: 'Capítulo 1 · La Piscina',
-  objectiveText: 'Intro cinematográfica: La Piscina',
+  objectiveText: '',
+  gato: DEFAULT_PLAYER_CAT,
+  enEscena: false,
   pista: null,
   playerCatId: DEFAULT_PLAYER_CAT,
-  playerName: getCatProfile(DEFAULT_PLAYER_CAT).name,
+  playerName: '',
   health: 100,
   maxHealth: 100,
   stamina: 100,
   maxStamina: 100,
   exhausted: false,
   postura: 'de_pie',
-  cameraView: 'third_person',
+  cameraView: 'first_person',
   battery: 100,
   maxBattery: 100,
   flashlightOn: true,
@@ -260,7 +260,7 @@ export default function App() {
   }, [library]);
 
   // Estables: el panel del capturado los usa como efectos
-  const oirGato = useCallback((g: CatModelId, t: Maullido) => engineRef.current?.oirGato(g, t), []);
+  const oirGato = useCallback((g: CatModelId) => engineRef.current?.oirGato(g), []);
   const cabinaLab = useCallback((o: Parameters<GameEngine['cabinaLab']>[0]) => engineRef.current?.cabinaLab(o), []);
   const telefonoLab = useCallback((f: (() => void) | null) => { if (engineRef.current) engineRef.current.onTelefonoLab = f; }, []);
   const escribiendoLab = useCallback((si: boolean) => engineRef.current?.notifyChatFocus(si), []);
@@ -666,7 +666,7 @@ export default function App() {
             onToggleProne={() => engineRef.current?.triggerToggleProne()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
-            onMeow={(t) => engineRef.current?.triggerMeow(t)}
+            onMeow={() => engineRef.current?.triggerMeow()}
             onToggleMap={() => engineRef.current?.triggerToggleMap()}
             onVoiceHoldChange={(held) => engineRef.current?.setVoiceTouchHold(held)}
           />

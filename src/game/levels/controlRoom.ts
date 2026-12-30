@@ -1,3 +1,4 @@
+import { crearBrillo } from './level2OtherSide';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { getSalaBuffer, HOJA_MESA, SALA_INFO, SALA_NODOS } from '../assets/control3d/salaControl';
@@ -29,7 +30,7 @@ export const CONTROL_ROOM_LIMITS = {
   CAMERA_MIN_Y: 0.18,
   CAMERA_MAX_Y: 3.22,
   CONSOLE_ZOOM_DURATION_SEC: 0.4,
-  INTERACT_RADIUS: 1.3,
+  INTERACT_RADIUS: 1.6,
 } as const;
 
 export type ControlRoomStationKind = 'console' | 'clock' | 'mine_lever' | 'phone' | 'table' | 'cell_door' | 'offline';
@@ -763,6 +764,16 @@ export class ControlRoomLevel {
 
     this.flickerTimer = 4.2 + Math.random() * 5.0;
     this.isLoaded = true;
+  }
+
+  private marcaPaso: THREE.Group | null = null;
+  /** Pone una luz sobre la estacion que toca aprender. null la quita. */
+  public senalar(id: string | null): void {
+    const a = id ? this.stationAnchors.find((q) => q.id === id) : null;
+    if (!a) { if (this.marcaPaso) this.marcaPaso.visible = false; return; }
+    if (!this.marcaPaso) { this.marcaPaso = crearBrillo(0x8dffb4, 1.25); this.group.add(this.marcaPaso); }
+    this.marcaPaso.visible = true;
+    this.marcaPaso.position.set(a.x, 0.12, a.z);
   }
 
   public getSpawnPoint(): { x: number; y: number; z: number; yaw: number } {

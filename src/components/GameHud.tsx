@@ -467,7 +467,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     const isCapturadoPrologo = hud.multiplayer.isPrologo;
     const isCapturadoIntro = hud.multiplayer.isIntro;
     // Sus notas: que tiene el y a quien contarselo
-    const notaCapturado = !matchVictory && !isCapturadoPrologo && !isCapturadoIntro && !activeStation;
+    const notaCapturado = !matchVictory && !isCapturadoIntro && !activeStation;
     const skipVotes = isCapturadoPrologo
       ? hud.multiplayer.prologoSkipVotes
       : hud.multiplayer.introSkipVotes;
@@ -504,7 +504,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex items-center gap-2 sm:gap-3 text-xs text-emerald-200 min-w-0">
             {isCapturadoPrologo || isCapturadoIntro ? (
               <span className="px-2.5 py-1 rounded-md border bg-[#04180c]/95 border-emerald-500/45 text-emerald-100 font-medium truncate">
-                {isCapturadoPrologo ? hud.objectiveText : 'Tus amigos están despertando...'}
+                {isCapturadoPrologo ? 'Sala de control' : 'Tus amigos están despertando...'}
               </span>
             ) : (
               <>
@@ -738,7 +738,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                           Objetivo actual
                         </div>
                         <p className="mt-1 text-xs sm:text-sm font-bold text-emerald-100 leading-snug">
-                          {hud.objectiveText}
+                          {hud.objectiveText.split('\n')[0]}
                         </p>
                       </div>
 
@@ -1591,7 +1591,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
 
               <p className="px-3 py-2 border-t border-emerald-500/25 text-[11px] text-emerald-300/90">
-                Contéstale con maullidos: los oye por aquí.
+                Contéstale hablando: por aquí te oye.
               </p>
             </div>
           )}

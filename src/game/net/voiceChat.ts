@@ -20,6 +20,7 @@ import {
   decibeles,
   guardarCalibracion,
 } from './vozNivel';
+import { Reproductor, capturar } from './relevoVoz';
 
 /** Single place to configure ICE servers (ready to append TURN entries later). */
 export const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -27,6 +28,10 @@ export const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:1930
 const MAX_VOICE_PEERS = 4;
 const ICE_BATCH_MS = 200;
 const MAX_ICE_RESTARTS = 2;
+/** Si en este tiempo no hay conexion directa, la voz pasa por el servidor */
+const ESPERA_DIRECTA_MS = 6000;
+/** Cuadros guardados para no cortar el comienzo de una palabra */
+const CUADROS_PREVIOS = 3;
 const WALL_CHECK_INTERVAL_MS = 250; // 4 Hz
 const GAIN_RAMP_SEC = 0.08; // 80 ms smooth fade
 const SPEAKING_RMS_THRESHOLD = 0.026;
@@ -99,6 +104,13 @@ interface PeerEntry {
   transceiver: RTCRtpTransceiver | null;
   audioEl: HTMLAudioElement;
   remoteStream: MediaStream | null;
+  /** desde cuando esta sin conexion directa; 0 si la tiene */
+  sinDirectaDesde: number;
+  /** true si su voz y la mia van por el servidor */
+  relevo: boolean;
+  reproductor: Reproductor | null;
+  /** todo lo que suena de este jugador entra por aqui */
+  entrada: GainNode | null;
   sourceNode: MediaStreamAudioSourceNode | null;
   analyser: AnalyserNode | null;
   cleanGain: GainNode | null;
@@ -160,6 +172,11 @@ export class VoiceChatManager {
   private readonly sendMicState: (activa: boolean) => void;
   private readonly onUiChange?: (snapshot: VoiceUiSnapshot) => void;
   private readonly sendRuido?: (nivel: 1 | 2 | 3) => void;
+  private readonly sendRelevo?: (para: string[]) => void;
+  private readonly sendAudio?: (audio: Uint8Array<ArrayBuffer>) => void;
+  private soltarCaptura: (() => void) | null = null;
+  private relevoPara = '';
+  private previos: Uint8Array<ArrayBuffer>[] = [];
 
   private readonly peers = new Map<string, PeerEntry>();
   private readonly mutedIds = new Set<string>();
@@ -213,12 +230,17 @@ export class VoiceChatManager {
     onUiChange?: (snapshot: VoiceUiSnapshot) => void;
     /** Voz real como ruido del juego. Se llama solo en partida y con la opcion de sala activa. */
     sendRuido?: (nivel: 1 | 2 | 3) => void;
+    /** a quienes el servidor les debe reenviar mi voz */
+    sendRelevo?: (para: string[]) => void;
+    sendAudio?: (audio: Uint8Array<ArrayBuffer>) => void;
   }) {
     this.audio = options.audio;
     this.sendSignal = options.sendSignal;
     this.sendMicState = options.sendMicState;
     this.onUiChange = options.onUiChange;
     this.sendRuido = options.sendRuido;
+    this.sendRelevo = options.sendRelevo;
+    this.sendAudio = options.sendAudio;
   }
 
   public isWebRtcSupported(): boolean {
@@ -234,7 +256,7 @@ export class VoiceChatManager {
     const failedNames: string[] = [];
     for (const entry of this.peers.values()) {
       if (entry.speaking) speakingIds.push(entry.peerId);
-      if (entry.failed) failedNames.push(entry.name);
+      if (entry.failed && !entry.relevo) failedNames.push(entry.name);
     }
     speakingIds.sort();
     failedNames.sort();
@@ -443,6 +465,9 @@ export class VoiceChatManager {
   }
 
   private soltarGrafoLocal(): void {
+    this.soltarCaptura?.();
+    this.soltarCaptura = null;
+    this.previos.length = 0;
     this.localCtx?.removeEventListener('statechange', this.revisarPistaEnvio);
     this.localCtx = null;
     for (const nodo of [this.localSource, this.localCompressor, this.localAnalyser]) {
@@ -643,6 +668,7 @@ export class VoiceChatManager {
     if (rejoined) {
       for (const peerId of Array.from(this.peers.keys())) this.closePeer(peerId);
       if (this.micActive) this.sendMicState(true);
+      this.relevoPara = '';
     }
 
     if (!this.isWebRtcSupported()) return;
@@ -676,7 +702,7 @@ export class VoiceChatManager {
 
     // Re-sync audio graph if AudioContext unlocked after peers arrived
     for (const entry of this.peers.values()) {
-      if (entry.remoteStream && !entry.connectedAudio) {
+      if (entry.remoteStream && !entry.sourceNode) {
         this.connectPeerAudioGraph(entry);
       }
     }
@@ -708,6 +734,10 @@ export class VoiceChatManager {
       transceiver,
       audioEl,
       remoteStream: null,
+      sinDirectaDesde: performance.now(),
+      relevo: false,
+      reproductor: null,
+      entrada: null,
       sourceNode: null,
       analyser: null,
       cleanGain: null,
@@ -757,6 +787,8 @@ export class VoiceChatManager {
     pc.oniceconnectionstatechange = () => {
       const state = pc.iceConnectionState;
       if (state === 'connected' || state === 'completed') {
+        entry.sinDirectaDesde = 0;
+        entry.relevo = false;
         entry.iceRestarts = 0;
         if (entry.failed) {
           entry.failed = false;
@@ -769,6 +801,7 @@ export class VoiceChatManager {
         return;
       }
 
+      if (entry.sinDirectaDesde === 0) entry.sinDirectaDesde = performance.now();
       if (state === 'failed') {
         this.scheduleIceRestart(entry, myId);
         return;
@@ -960,10 +993,14 @@ export class VoiceChatManager {
   private connectPeerAudioGraph(entry: PeerEntry): void {
     const ctx = this.audio.getAudioContext();
     const voiceBus = this.audio.getVoiceGain();
-    if (!ctx || !voiceBus || !entry.remoteStream || entry.connectedAudio) return;
+    if (!ctx || !voiceBus) return;
+    if (entry.connectedAudio) {
+      this.conectarDirecta(entry, ctx);
+      return;
+    }
 
     try {
-      const source = ctx.createMediaStreamSource(entry.remoteStream);
+      const source = ctx.createGain();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
 
@@ -1016,7 +1053,8 @@ export class VoiceChatManager {
       radioShaper.connect(radioGain);
       radioGain.connect(voiceBus);
 
-      entry.sourceNode = source;
+      entry.entrada = source;
+      entry.reproductor = new Reproductor(ctx, source);
       entry.analyser = analyser;
       entry.cleanGain = cleanGain;
       entry.spatialGain = spatialGain;
@@ -1028,8 +1066,56 @@ export class VoiceChatManager {
       entry.radioShaper = radioShaper;
       entry.rmsBuf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
       entry.connectedAudio = true;
+      this.conectarDirecta(entry, ctx);
     } catch {
       // AudioContext might still be suspended; retry on next frame once unlocked
+    }
+  }
+
+  private conectarDirecta(entry: PeerEntry, ctx: AudioContext): void {
+    if (!entry.remoteStream || !entry.entrada || entry.sourceNode) return;
+    try {
+      entry.sourceNode = ctx.createMediaStreamSource(entry.remoteStream);
+      entry.sourceNode.connect(entry.entrada);
+    } catch {
+      entry.sourceNode = null;
+    }
+  }
+
+  /** Voz de un companero que llego por el servidor. */
+  public recibirRelevo(de: string, audio: Uint8Array): void {
+    const entry = this.peers.get(de);
+    if (!entry || this.mutedIds.has(de)) return;
+    if (!entry.connectedAudio) this.connectPeerAudioGraph(entry);
+    entry.reproductor?.poner(audio);
+  }
+
+  /** Avisa al servidor a quien reenviarle y enciende o apaga la captura. */
+  private actualizarRelevo(): void {
+    const para: string[] = [];
+    for (const e of this.peers.values()) if (e.relevo) para.push(e.peerId);
+    const clave = para.sort().join();
+    if (clave !== this.relevoPara) {
+      this.relevoPara = clave;
+      this.sendRelevo?.(para);
+      this.emitIfChanged(true);
+    }
+    const hace = para.length > 0 && this.micActive && this.localCompressor !== null && this.localCtx !== null;
+    if (hace && !this.soltarCaptura) {
+      this.soltarCaptura = capturar(this.localCtx!, this.localCompressor!, (c) => {
+        if (!this.transmitting) { this.previos.length = 0; return; }
+        if (!this.speakingLocal) {
+          this.previos.push(c);
+          if (this.previos.length > CUADROS_PREVIOS) this.previos.shift();
+          return;
+        }
+        for (const p of this.previos) this.sendAudio?.(p);
+        this.previos.length = 0;
+        this.sendAudio?.(c);
+      });
+    } else if (!hace && this.soltarCaptura) {
+      this.soltarCaptura();
+      this.soltarCaptura = null;
     }
   }
 
@@ -1175,7 +1261,11 @@ export class VoiceChatManager {
     const audioNow = audioCtx?.currentTime ?? 0;
 
     for (const entry of this.peers.values()) {
-      if (entry.remoteStream && !entry.connectedAudio) {
+      if (entry.remoteStream && !entry.sourceNode) {
+        this.connectPeerAudioGraph(entry);
+      }
+      if (!entry.relevo && entry.sinDirectaDesde > 0 && performance.now() - entry.sinDirectaDesde > ESPERA_DIRECTA_MS) {
+        entry.relevo = true;
         this.connectPeerAudioGraph(entry);
       }
 
@@ -1230,6 +1320,8 @@ export class VoiceChatManager {
       }
     }
 
+    this.actualizarRelevo();
+
     // 3. Music ducking (25% quieter while anyone speaks, never ducks SFX/monsters)
     this.updateDucking(anySpeaking);
 
@@ -1267,6 +1359,7 @@ export class VoiceChatManager {
 
     try {
       entry.sourceNode?.disconnect();
+      entry.entrada?.disconnect();
       entry.cleanGain?.disconnect();
       entry.spatialGain?.disconnect();
       entry.spatialFilter?.disconnect();
@@ -1295,6 +1388,7 @@ export class VoiceChatManager {
     this.currentRoomCode = null;
     this.currentMyId = null;
     this.lastJoinSeq = null;
+    this.relevoPara = '';
     this.signalChains.clear();
     this.mutedIds.clear();
     this.disableMic();

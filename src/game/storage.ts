@@ -57,7 +57,7 @@ export function getDefaultSettings(
     voiceMode: 'ptt',
     cameraSensitivity: 1.0,
     cameraShake: true,
-    cameraView: 'third_person',
+    cameraView: 'first_person',
     controlSize: 1,
     controlOpacity: 0.85,
     controlsLeftHanded: false,
@@ -97,7 +97,8 @@ export function loadSettings(
           : defaults.cameraSensitivity,
       cameraShake:
         typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : defaults.cameraShake,
-      cameraView: isCameraViewMode(parsed.cameraView) ? parsed.cameraView : defaults.cameraView,
+      cameraView: parsed.vistaElegida === true && isCameraViewMode(parsed.cameraView) ? parsed.cameraView : defaults.cameraView,
+      vistaElegida: parsed.vistaElegida === true,
       controlSize:
         typeof parsed.controlSize === 'number' ? clamp(parsed.controlSize, 0.75, 1.3) : defaults.controlSize,
       controlOpacity:
@@ -139,6 +140,7 @@ export function saveSettings(
     cameraShake:
       typeof patch.cameraShake === 'boolean' ? patch.cameraShake : current.cameraShake,
     cameraView: isCameraViewMode(patch.cameraView) ? patch.cameraView : current.cameraView,
+    vistaElegida: current.vistaElegida === true || (isCameraViewMode(patch.cameraView) && patch.cameraView !== current.cameraView),
     controlSize:
       typeof patch.controlSize === 'number' ? clamp(patch.controlSize, 0.75, 1.3) : current.controlSize,
     controlOpacity:

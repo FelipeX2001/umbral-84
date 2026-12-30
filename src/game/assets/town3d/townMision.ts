@@ -136,11 +136,11 @@ export class Pueblo {
     };
   }
   private objetivo(j: JugadorPueblo | null): string {
-    if (this.porton >= 1) return this.enSalida > 0 && this.enSalida < this.vivos ? 'Esperen a los demás en el portón del norte' : 'Salgan por el portón del norte';
-    if (this.luz) return 'El portón se está abriendo. ¡Aguanten!';
-    if (this.puestos() === this.fusibles.length) return 'Bajen la palanca de la planta eléctrica';
-    if (j && this.lleva(j.id)) return 'Lleva el fusible a la planta eléctrica, al norte';
-    return `Busquen los fusibles en los edificios (${this.puestos()}/${this.fusibles.length})`;
+    if (this.porton >= 1) return this.enSalida > 0 && this.enSalida < this.vivos ? 'Esperen a los demás en el portón del norte\nTienen que salir todos juntos' : 'Salgan por el portón del norte\nDetrás está el laboratorio donde tienen a su amigo';
+    if (this.luz) return 'El portón se está abriendo. ¡Aguanten!\nTarda, y el ruido llama a los monstruos';
+    if (this.puestos() === this.fusibles.length) return 'Bajen la palanca de la planta eléctrica\nCon luz se abre el portón del norte, la única salida';
+    if (j && this.lleva(j.id)) return 'Lleva el fusible a la planta eléctrica, al norte\nSin todos los fusibles la planta no prende';
+    return `Busquen los fusibles en los edificios (${this.puestos()}/${this.fusibles.length})\nPrenden la planta que abre el portón. El capturado ve dónde están`;
   }
   private lleva(id: string): number { return this.fusibles.filter((f) => f.de === id).length; }
   private puestos(): number { return this.fusibles.filter((f) => f.puesto).length; }

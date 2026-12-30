@@ -1,6 +1,5 @@
 import type { SonidoPista } from '../../shared/guia';
 import { anotarIntento, type CierrePartida } from '../../shared/cierre';
-import type { Maullido } from '../../shared/maullidos';
 import { guardarTiempos, leerTiempos, type TiemposPartida } from '../../shared/tiempos';
 import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';
@@ -296,7 +295,6 @@ export interface MultiplayerEventHandlers {
     x: number;
     y: number;
     z: number;
-    tono?: Maullido;
     radio?: boolean;
     on?: boolean;
   }) => void;
@@ -308,6 +306,7 @@ export interface MultiplayerEventHandlers {
     message: string;
   }) => void;
   onVozSenal?: (payload: { de: string; datos: VoiceSignalData }) => void;
+  onVozAudio?: (payload: { de: string; audio: Uint8Array }) => void;
   onVozCanales?: (radioIds: string[]) => void;
   onError?: (code: ServerErrorCode | 'SERVER_UNAVAILABLE', message: string) => void;
 }
@@ -542,6 +541,7 @@ export class MultiplayerClient {
     let socket: WebSocket;
     try {
       socket = new WebSocket(this.getWsUrl());
+      socket.binaryType = 'arraybuffer';
     } catch {
       this.status = 'unavailable';
       this.errorCode = 'SERVER_UNAVAILABLE';
@@ -588,6 +588,7 @@ export class MultiplayerClient {
   private atenderSocket(socket: WebSocket): void {
     socket.onmessage = (event) => {
       if (this.ws !== socket) return;
+      if (event.data instanceof ArrayBuffer) this.recibirVoz(event.data);
       if (typeof event.data !== 'string') return;
       let msg: ServerMessage;
       try {
@@ -679,6 +680,7 @@ export class MultiplayerClient {
     let nueva: WebSocket;
     try {
       nueva = new WebSocket(this.getWsUrl());
+      nueva.binaryType = 'arraybuffer';
     } catch {
       this.programarRelevo(RELEVO_REINTENTO_MS);
       return;
@@ -1317,7 +1319,6 @@ export class MultiplayerClient {
             x: msg.x,
             y: msg.y,
             z: msg.z,
-            tono: msg.tono,
             radio: msg.radio,
             on: msg.on,
           });
@@ -1734,14 +1735,13 @@ export class MultiplayerClient {
     this.sendRaw({ type: 'send_chat', text });
   }
 
-  public sendPlayerSound(kind: PlayerSoundKind, opts?: { tono?: Maullido; on?: boolean }): void {
+  public sendPlayerSound(kind: PlayerSoundKind, opts?: { on?: boolean }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.room || (this.room.phase !== 'playing' && this.room.phase !== 'prologo')) {
       return;
     }
     this.sendRaw({
       type: 'player_sound',
       kind,
-      tono: opts?.tono,
       on: opts?.on,
     });
   }
@@ -1751,6 +1751,22 @@ export class MultiplayerClient {
       return;
     }
     this.sendRaw({ type: 'voz_estado', activa });
+  }
+
+  /** Voz que llego por el servidor: [largo del id][id][audio] */
+  private recibirVoz(datos: ArrayBuffer): void {
+    const b = new Uint8Array(datos), n = b[0] ?? 0;
+    if (b.length <= n + 1) return;
+    const de = new TextDecoder().decode(b.subarray(1, n + 1)), audio = b.subarray(n + 1);
+    for (const ev of this.eventListeners) ev.onVozAudio?.({ de, audio });
+  }
+
+  public sendVozRelevo(para: string[]): void {
+    this.sendRaw({ type: 'voz_relevo', para });
+  }
+
+  public sendVozAudio(audio: Uint8Array<ArrayBuffer>): void {
+    if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 48_000) this.ws.send(audio);
   }
 
   public sendVozRuido(nivel: 1 | 2 | 3): void {

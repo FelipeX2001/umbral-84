@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { CatModelId } from '../characters';
 import { EnemyArchetype } from '../types';
 import { tramoDe, type SonidoGato } from './maullidosIndice';
+import { TEMAS, VOCES_MONSTRUO, VOLUMEN_TEMA, type Tema, type VozMonstruo } from './musicaIndice';
 
 export interface AudioPos {
   x: number;
@@ -11,11 +12,11 @@ export interface AudioPos {
 }
 
 const CAT_MEOW_BASE_HZ: Record<CatModelId, number> = {
-  gato_atigrado: 330, // Trueno — lowest voice
-  gato_naranja: 420, // Mono — medium-low voice
-  gato_crema: 515, // Canela — warm mid-high voice
-  gato_gris: 640, // Ares — high voice
-  gato_blanco: 800, // Kira — highest voice
+  gato_atigrado: 330, // lowest voice
+  gato_naranja: 420, // medium-low voice
+  gato_crema: 515, // warm mid-high voice
+  gato_gris: 640, // high voice
+  gato_blanco: 800, // highest voice
 };
 
 /**
@@ -1121,7 +1122,7 @@ export class RetroSynthAudio {
   }
 
   /**
-   * Expressive short procedural cat meow with distinct pitch per cat (Trueno lowest -> Kira highest).
+   * Expressive short procedural cat meow with distinct pitch per cat (atigrado lowest -> blanco highest).
    */
   /** Chorrito de agua, en pedacitos: se llama mientras se usa. */
   public playChorro(pos?: AudioPos): void {
@@ -1205,6 +1206,92 @@ export class RetroSynthAudio {
     gain.connect(dest);
   }
 
+  private tema: { id: Tema; fuente: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private temaPedido: Tema | null = null;
+  private temaNivel = -1;
+
+  /**
+   * Musica de fondo, una por mapa. Se llama en cada cuadro con la que toca; null es silencio.
+   * Cada bucle se descarga la primera vez que hace falta y cambia con un cruce suave.
+   */
+  public ponerMusica(id: Tema | null): void {
+    if (!this.ctx || !this.masterFilter) return;
+    if (id !== this.temaPedido) {
+      this.temaPedido = id;
+      if (this.tema && this.tema.id !== id) this.soltarTema();
+      if (id) void this.arrancarTema(id);
+    }
+    if (!this.tema) return;
+    const nivel = this.muted || this.silenced ? 0.0001 : Math.max(0.0001, VOLUMEN_TEMA[this.tema.id] * this.musicVolume * (this.voiceDuckActive ? 0.6 : 1));
+    if (Math.abs(nivel - this.temaNivel) < 0.002) return;
+    this.temaNivel = nivel;
+    this.tema.gain.gain.setTargetAtTime(nivel, this.ctx.currentTime, 0.5);
+  }
+
+  private soltarTema(): void {
+    if (!this.tema || !this.ctx) return;
+    const { fuente, gain } = this.tema, t = this.ctx.currentTime;
+    this.tema = null;
+    this.temaNivel = -1;
+    gain.gain.cancelScheduledValues(t);
+    gain.gain.setTargetAtTime(0.0001, t, 0.6);
+    fuente.onended = () => gain.disconnect();
+    fuente.stop(t + 3);
+  }
+
+  private async arrancarTema(id: Tema): Promise<void> {
+    try {
+      const { DATOS } = await TEMAS[id].traer();
+      const bytes = Uint8Array.from(atob(DATOS), (c) => c.charCodeAt(0));
+      const ctx = this.ctx;
+      if (!ctx) return;
+      const buffer = await ctx.decodeAudioData(bytes.buffer);
+      if (this.temaPedido !== id || this.tema || !this.masterFilter) return;
+      const fuente = ctx.createBufferSource(), gain = ctx.createGain();
+      fuente.buffer = buffer;
+      fuente.loop = true;
+      // El archivo trae repetido el primer segundo: asi la vuelta no cae en el silencio que agrega el MP3
+      fuente.loopStart = 0.5;
+      fuente.loopEnd = 0.5 + TEMAS[id].dura;
+      gain.gain.value = 0.0001;
+      fuente.connect(gain);
+      gain.connect(this.masterFilter);
+      fuente.start(0, 0.5);
+      this.tema = { id, fuente, gain };
+      this.temaNivel = -1;
+    } catch (err) {
+      console.warn('[No Maúlles] No se pudo cargar la música.', err);
+    }
+  }
+
+  private vocesMonstruo: AudioBuffer | null = null;
+  private vocesMonstruoPedidas = false;
+
+  /** Voz de un monstruo. Devuelve false si todavia no ha cargado, para usar el sonido sintetizado. */
+  public playVozMonstruo(voz: VozMonstruo, pos?: AudioPos, { fuerza = 1, tono = 1 } = {}): boolean {
+    if (!this.ctx || this.muted) return true;
+    if (!this.vocesMonstruo) {
+      if (!this.vocesMonstruoPedidas) {
+        this.vocesMonstruoPedidas = true;
+        void import('./monstruosDatos')
+          .then(({ DATOS }) => this.ctx?.decodeAudioData(Uint8Array.from(atob(DATOS), (c) => c.charCodeAt(0)).buffer))
+          .then((b) => { this.vocesMonstruo = b ?? null; })
+          .catch((err: unknown) => console.warn('[No Maúlles] No se pudieron cargar las voces de los monstruos.', err));
+      }
+      return false;
+    }
+    const dest = pos ? this.getSfxDestination(pos, 4) : this.sfxGain;
+    if (!dest) return true;
+    const [ini, dur] = VOCES_MONSTRUO[voz], f = this.ctx.createBufferSource(), g = this.ctx.createGain();
+    f.buffer = this.vocesMonstruo;
+    f.playbackRate.value = tono * (0.94 + Math.random() * 0.12);
+    g.gain.value = 0.85 * fuerza;
+    f.connect(g);
+    g.connect(dest);
+    f.start(this.ctx.currentTime, ini, dur);
+    return true;
+  }
+
   private voces: AudioBuffer | null = null;
   private vocesPedidas = false;
 
@@ -1228,7 +1315,7 @@ export class RetroSynthAudio {
     if (!this.ctx || this.muted) return;
     if (!this.voces) {
       void this.cargarVoces();
-      this.playMaullidoSintetico(catId, sonido === 'dolor' ? 'hurt' : sonido === 'ven' ? 'relief' : 'warn', pos);
+      this.playMaullidoSintetico(catId, sonido === 'dolor' ? 'hurt' : sonido === 'maullido' ? 'relief' : 'warn', pos);
       return;
     }
     const dest = pos ? this.getSfxDestination(pos, 5) : this.sfxGain;
@@ -1753,6 +1840,7 @@ export class RetroSynthAudio {
   }
 
   public playMonsterGrowl(pos?: AudioPos): void {
+    if (this.playVozMonstruo('demonioRuge', pos, { tono: 0.85 })) return;
     this.playEnemyAlert('slow_heavy', pos);
   }
 

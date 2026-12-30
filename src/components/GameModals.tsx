@@ -178,7 +178,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const handlePosterPlay = useCallback(() => {
     onUnlockAudio?.();
     // El primer maullido del juego. Las voces tardan un instante en llegar la primera vez
-    window.setTimeout(() => onOir('gato_naranja', 'ven'), 350);
+    window.setTimeout(() => onOir('gato_naranja'), 350);
     setActiveMenuIndex(0);
     onTitleStepChange?.('menu');
   }, [onUnlockAudio, onOir, onTitleStepChange]);
@@ -417,7 +417,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         )}
 
         {activePanel === 'controls' && (
-          <PanelControles tactil={hud.isTouchDevice} onOir={onOir} onClose={() => setActivePanel(null)} />
+          <PanelControles tactil={hud.isTouchDevice} onClose={() => setActivePanel(null)} />
         )}
 
         {activePanel === 'options' && (
@@ -586,7 +586,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         </PanelMenu>
 
         {pausePanel === 'controls' && (
-          <PanelControles tactil={hud.isTouchDevice} onOir={onOir} onClose={() => setPausePanel(null)} />
+          <PanelControles tactil={hud.isTouchDevice} onClose={() => setPausePanel(null)} />
         )}
         {pausePanel === 'options' && (
           <PanelOpciones

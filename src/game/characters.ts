@@ -19,31 +19,31 @@ export interface CatProfile {
 export const CAT_ROSTER: readonly CatProfile[] = [
   {
     id: 'gato_naranja',
-    name: 'Mono',
+    name: 'Gato naranja',
     accentHex: '#f59e0b',
     tagline: 'Primero salta, después piensa.',
   },
   {
     id: 'gato_gris',
-    name: 'Ares',
+    name: 'Gato gris',
     accentHex: '#7aa2d6',
     tagline: 'No le teme a la oscuridad. Eso dice.',
   },
   {
     id: 'gato_blanco',
-    name: 'Kira',
+    name: 'Gato blanco',
     accentHex: '#f6c945',
     tagline: 'Escucha lo que los demás no oyen.',
   },
   {
     id: 'gato_crema',
-    name: 'Canela',
+    name: 'Gato crema',
     accentHex: '#2dd4bf',
     tagline: 'Nadie conoce mejor esa piscina.',
   },
   {
     id: 'gato_atigrado',
-    name: 'Trueno',
+    name: 'Gato atigrado',
     accentHex: '#f2b81f',
     tagline: 'Siempre encuentra otro camino.',
   },
@@ -62,7 +62,7 @@ export function getCatProfile(id: CatModelId): CatProfile {
 }
 
 /**
- * La compañía es Ares (gato_gris), o Mono (gato_naranja) si se eligió a Ares.
+ * La compañía es el gris, o el naranja si se eligió el gris.
  */
 export function getAllyCatId(playerCatId: CatModelId): CatModelId {
   return playerCatId === 'gato_gris' ? 'gato_naranja' : 'gato_gris';

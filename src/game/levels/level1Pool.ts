@@ -282,7 +282,6 @@ export class Level1PoolScene {
     intensity: 5.5,
     decay: 1.5,
   };
-  private readonly houseDoorBaseRotY = new Map<string, number>();
   private waterStill = false;
 
   // Real forest trees (InstancedMesh) & pool house (casa_piscina) behind pool
@@ -890,6 +889,7 @@ export class Level1PoolScene {
   }
 
   public resetSummerProps(): void {
+    this.fondoBajo.clear();
     this.rideFloatie.position.set(-2.35, this.waterSurfaceY + 0.05, 1.45);
     this.rideFloatie.rotation.set(0, 0.4, 0);
     this.spareFloatie.position.set(-6.15, 0.16, -5.1);
@@ -1912,6 +1912,23 @@ export class Level1PoolScene {
     }
   }
 
+  private readonly fondoBajo = new Map<THREE.Object3D, number>();
+
+  /** Los flotadores y la pelota bajan con el agua y terminan apoyados en el fondo. */
+  public bajarFlotadores(waterY: number): void {
+    const ray = new THREE.Raycaster();
+    for (const [o, encima, radio] of [[this.rideFloatie, 0.05, 0.19], [this.spareFloatie, 0.05, 0.17], [this.beachBall, 0.18, 0.32]] as const) {
+      // Lo que quedo en el borde no se mueve
+      if (!this.fondoBajo.has(o)) {
+        if (o.position.y > this.waterSurfaceY + 0.33) continue;
+        ray.set(new THREE.Vector3(o.position.x, this.waterSurfaceY, o.position.z), new THREE.Vector3(0, -1, 0));
+        this.poolFloorMesh.updateWorldMatrix(true, false);
+        this.fondoBajo.set(o, ray.intersectObject(this.poolFloorMesh, false)[0]?.point.y ?? -2.4);
+      }
+      o.position.y = Math.max(waterY + encima, (this.fondoBajo.get(o) ?? -2.4) + radio);
+    }
+  }
+
   public setWaterLevel(y: number, visible = true): void {
     this.waterMesh.position.y = y;
     this.waterMesh.visible = visible;
@@ -1940,17 +1957,41 @@ export class Level1PoolScene {
           ? obj.userData.name
           : obj.name;
       if (!doorNames.has(name)) return;
-      if (!this.houseDoorBaseRotY.has(name)) {
-        this.houseDoorBaseRotY.set(name, obj.rotation.y);
-      }
-      const baseRotY = this.houseDoorBaseRotY.get(name) ?? 0;
       if (open) {
         const deg = reposoDegByName.get(name) ?? 0;
-        obj.rotation.y = baseRotY + THREE.MathUtils.degToRad(deg);
+        // El modelo viene con las puertas abiertas: cerrada es 0, abierta es su angulo de reposo
+        obj.rotation.set(0, THREE.MathUtils.degToRad(deg), 0);
       } else {
-        obj.rotation.y = baseRotY;
+        obj.rotation.set(0, 0, 0);
       }
     });
+  }
+
+  /** Puertas de la casa en el prologo: empiezan cerradas y se abren solas cuando un gato se acerca. */
+  public readonly puertasCasa: { nodo: string; o: THREE.Object3D; bisagra: THREE.Vector3; centro: THREE.Vector3; reposo: number; k: number; abierta: boolean }[] = [];
+
+  public prepararPuertasCasa(): void {
+    this.setHouseDoorsOpenForPrologue(false);
+    this.puertasCasa.length = 0;
+    const raiz = this.houseSceneRoot;
+    if (!raiz) return;
+    raiz.updateWorldMatrix(true, true);
+    raiz.traverse((o) => {
+      const n = typeof o.userData?.name === 'string' && o.userData.name.length > 0 ? o.userData.name : o.name;
+      const art = PROP_INFO.casa_piscina.articulaciones.find((q) => q.nodo === n);
+      if (!art || !n.startsWith('puerta_') || !art.bloqueo) return;
+      this.puertasCasa.push({ nodo: n, o, bisagra: o.getWorldPosition(new THREE.Vector3()), centro: new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()), reposo: art.reposo, k: 0, abierta: false });
+    });
+  }
+
+  /** Avanza las hojas. Devuelve las que acaban de empezar a abrirse, para que suenen. */
+  public moverPuertasCasa(dt: number, gatos: { x: number; z: number }[], alAbrir: (p: { nodo: string; centro: THREE.Vector3 }) => void): void {
+    for (const p of this.puertasCasa) {
+      if (!p.abierta && gatos.some((g) => Math.hypot(g.x - p.centro.x, g.z - p.centro.z) < 2.3)) { p.abierta = true; alAbrir(p); }
+      if (!p.abierta || p.k >= 1) continue;
+      p.k = Math.min(1, p.k + dt / 0.55);
+      p.o.rotation.set(0, THREE.MathUtils.degToRad(p.reposo) * (1 - (1 - p.k) ** 3), 0);
+    }
   }
 
   public setWaterStill(still: boolean): void {

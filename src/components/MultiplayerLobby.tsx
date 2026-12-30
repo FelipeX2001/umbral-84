@@ -1,5 +1,6 @@
 import './panelMenu.css';
-import { BotonVoces, type OirGato } from './VocesGatos';
+import type { OirGato } from './VocesGatos';
+import { FotoGato } from './FotoGato';
 import { VerTiempos } from './TiemposPartida';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -18,7 +19,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { CAT_ROSTER, CatModelId, getCatProfile } from '../game/characters';
+import { CAT_ROSTER, CatModelId } from '../game/characters';
 import { MultiplayerClient, MultiplayerClientState } from '../game/net/multiplayerClient';
 import type { MedidaVoz, ResultadoCalibracion } from '../game/net/voiceChat';
 import {
@@ -41,7 +42,7 @@ function loadSavedPlayerName(): string {
   } catch {
     // Ignore storage failures
   }
-  return 'Jugador';
+  return '';
 }
 
 function savePlayerName(name: string): void {
@@ -214,6 +215,8 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   const busy = mpState.status === 'connecting';
+  // Cada quien escribe su nombre: ya no se llama como el gato
+  const sinNombre = playerName.trim().length === 0;
 
   return (
     <div
@@ -333,7 +336,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
             <div className="space-y-1.5">
               <label htmlFor="mp-name-input" className="text-xs font-medium text-slate-300">
-                Tu nombre (máx. 16 caracteres)
+                ¿Cómo te llamas? Escribe tu nombre para empezar
               </label>
               <input
                 id="mp-name-input"
@@ -349,7 +352,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || sinNombre}
                 onClick={handleCreateRoom}
                 className="py-3.5 px-4 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors flex flex-col items-center justify-center gap-1"
               >
@@ -361,7 +364,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || sinNombre}
                 onClick={() => {
                   client.clearError();
                   setView('join');
@@ -421,7 +424,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="submit"
-                disabled={busy || joinCode.length !== ROOM_CODE_LENGTH}
+                disabled={busy || sinNombre || joinCode.length !== ROOM_CODE_LENGTH}
                 className="flex-1 py-3 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 text-sm font-semibold transition-colors"
               >
                 {busy ? 'Entrando...' : 'Entrar a la sala'}
@@ -507,7 +510,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
               <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">
                 {room.players.map((p) => {
-                  const cat = getCatProfile(p.catId);
                   const isMe = p.id === mpState.playerId;
                   const isSpeaking = isMe ? voiceSpeakingLocal : voiceSpeakingIds.includes(p.id);
                   const isMuted = voiceMutedIds.includes(p.id);
@@ -517,10 +519,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                       className="px-3.5 py-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0 border border-white/25"
-                          style={{ backgroundColor: cat.accentHex }}
-                        />
+                        <FotoGato gato={p.catId} pose="cara" className="w-9 h-9 object-contain shrink-0" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                             <span className="truncate">{p.name}</span>
@@ -534,7 +533,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                               />
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-400 truncate">{cat.name}</p>
                         </div>
                       </div>
 
@@ -623,6 +621,46 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                   )}
                   <span>{copiedKind === 'link' ? 'Enlace copiado' : 'Copiar enlace'}</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Dynamic Cat Roster Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300">Elige tu gato</span>
+                <span className="text-slate-400">Cada jugador usa uno distinto</span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {CAT_ROSTER.map((cat) => {
+                  const isMine = myPlayer?.catId === cat.id;
+                  const takenBy = takenCatsByOther.get(cat.id);
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      disabled={Boolean(takenBy)}
+                      onClick={() => {
+                        client.selectCat(cat.id);
+                        onOir(cat.id);
+                      }}
+                      aria-label={`${cat.name}. ${isMine ? 'Es el tuyo' : takenBy ? `Lo tiene ${takenBy}` : 'Libre'}`}
+                      aria-pressed={isMine}
+                      style={isMine ? { borderColor: cat.accentHex, boxShadow: `0 0 0 2px ${cat.accentHex}55, inset 0 -40px 40px -24px ${cat.accentHex}66` } : undefined}
+                      className={`rounded-lg border p-1.5 text-center transition-colors ${
+                        isMine
+                          ? 'bg-slate-800/95 text-white'
+                          : takenBy
+                            ? 'bg-slate-950/60 border-slate-800/80 text-slate-500 cursor-not-allowed'
+                            : 'bg-slate-900/75 border-slate-800 text-slate-200 hover:border-slate-500'
+                      }`}
+                    >
+                      <FotoGato gato={cat.id} className={`w-full aspect-square object-contain ${takenBy ? 'grayscale opacity-40' : ''}`} />
+                      <p className={`text-[11px] truncate font-semibold ${isMine ? 'text-white' : 'text-slate-400'}`}>
+                        {isMine ? (myPlayer?.name ?? 'Tú') : takenBy ?? 'Libre'}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -730,54 +768,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               </button>
             </div>
 
-            {/* Dynamic Cat Roster Selector */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-300">Elige tu gato</span>
-                <span className="text-slate-400">Cada jugador usa uno distinto</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {CAT_ROSTER.map((cat) => {
-                  const isMine = myPlayer?.catId === cat.id;
-                  const takenBy = takenCatsByOther.get(cat.id);
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      disabled={Boolean(takenBy)}
-                      onClick={() => {
-                        client.selectCat(cat.id);
-                        onOir(cat.id, 'ven');
-                      }}
-                      className={`rounded-lg border p-2.5 text-left transition-colors ${
-                        isMine
-                          ? 'bg-slate-800/95 border-white/80 text-white'
-                          : takenBy
-                            ? 'bg-slate-950/60 border-slate-800/80 text-slate-500 cursor-not-allowed'
-                            : 'bg-slate-900/75 border-slate-800 text-slate-200 hover:border-slate-500'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0 border border-white/30"
-                          style={{ backgroundColor: cat.accentHex }}
-                        />
-                        <span className="text-xs font-semibold truncate">{cat.name}</span>
-                      </div>
-                      <p className="text-[11px] mt-1 truncate text-slate-400">
-                        {isMine ? 'Tu elección' : takenBy ? `En uso: ${takenBy}` : 'Disponible'}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <BotonVoces
-              onOir={onOir}
-              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
-            />
-
             {isHost && (
               <VerTiempos
                 tiempos={mpState.tiempos}
@@ -796,7 +786,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
               <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">
                 {room.players.map((p) => {
-                  const cat = getCatProfile(p.catId);
                   const isMe = p.id === mpState.playerId;
                   const isSpeaking = isMe ? voiceSpeakingLocal : voiceSpeakingIds.includes(p.id);
                   const isMuted = voiceMutedIds.includes(p.id);
@@ -806,10 +795,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                       className="px-3.5 py-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0 border border-white/25"
-                          style={{ backgroundColor: cat.accentHex }}
-                        />
+                        <FotoGato gato={p.catId} pose="cara" className="w-9 h-9 object-contain shrink-0" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                             <span className="truncate">{p.name}</span>
@@ -829,7 +815,6 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                               />
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-400 truncate">{cat.name}</p>
                         </div>
                       </div>
 

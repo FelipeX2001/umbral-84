@@ -2,20 +2,25 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameHudState } from '../game/types';
 import { TRAZO_ARMA } from './ArmaHud';
 import { ARMAS } from '../shared/armas';
-import { MAULLIDOS, type Maullido } from '../shared/maullidos';
+import { FotoGato } from './FotoGato';
+import type { CatModelId } from '../game/characters';
+import type { PoseRetrato } from '../game/retratos';
 import './touchControls.css';
 
 /** Iconos propios, todos con el mismo trazo. */
 const TRAZOS = {
-  haz: <><path d="M9 9h6l-1 4v7h-4v-7z" /><path d="M12 6V2.5M7 6.5 4.8 4.3M17 6.5l2.2-2.2" /></>,
-  linterna: <><path d="M8 3h8v3.5l-2 3V21h-4V9.500l-2-3z" /><path d="M8 6.500h8M12 13v2" /></>,
+  // Aturdir: un destello con la cara mareada del monstruo. No se parece a la linterna
+  haz: <><path d="M12 1.6l2 3.9 3.700-2.300.1 4.300 4.300.2-2.300 3.700 2.700 2.100-3.800 2 1.200 4.100-4.300-.5-1.300 4.100-2.300-3.600-3.300 2.800-.6-4.300-4.300.2 1.700-3.900-3.900-1.700 3.700-2.200-2-3.800 4.300-.1.500-4.300 3.500 2.500z" fill="currentColor" stroke="none" /><path className="tc-hueco" d="M8.200 9.300l2.300 2.300m0-2.300l-2.300 2.300M13.500 9.300l2.300 2.300m0-2.300l-2.300 2.300M9.300 15.300c1.700-1.500 3.700-1.500 5.400 0" strokeWidth="1.500" /></>,
+  // Linterna de lado, con su luz
+  linterna: <><path d="M2.300 9.600h8.200v4.800H2.300a1 1 0 0 1-1-1v-2.800a1 1 0 0 1 1-1zM10.500 9.600l3.400-2.300v9.400l-3.400-2.300z" fill="currentColor" stroke="none" /><path className="tc-rayo" d="M16.800 12h5.200M16.400 8.300l4.200-2.400M16.400 15.700l4.200 2.400" /></>,
   saltar: <><path d="M12 16.5V4M6.5 9.5 12 4l5.5 5.5" /><path d="M5.5 20.500h13" strokeOpacity=".55" /></>,
   agacharse: <><circle cx="14.5" cy="7" r="2.2" /><path d="M13 10.3 9.2 13l3.6 3-1 5M9.2 13 7 18.5" /><path d="M20 4v6M17.8 8 20 10.2 22.2 8" /></>,
   acostarse: <><circle cx="18.5" cy="13.5" r="2.2" /><path d="M16 15.2 8.5 16 3 17.5" /><path d="M2.5 20.500h19" strokeOpacity=".5" /></>,
   maullar: <><path d="M3.5 19V8l3.5 3h4L14.5 8v11a0 0 0 0 1 0 0c-3 2.5-8 2.5-11 0z" /><path d="M7 14.500h.01M11 14.500h.01" strokeWidth="2.6" /><path d="M17.5 11c1.2 1.5 1.2 4 0 5.500M20 8.500c2.3 3 2.3 7.5 0 10.5" /></>,
   mapa: <path d="M3 6.5 9 4l6 2.500L21 4v13.500L15 20l-6-2.500L3 20zM9 4v13.500M15 6.500V20" />,
   microfono: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.500a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
-  mano: <path d="M8 12.500V5.700a1.5 1.5 0 0 1 3 0V11V4.200a1.5 1.5 0 0 1 3 0V11V5.700a1.5 1.5 0 0 1 3 0V13V8.700a1.5 1.5 0 0 1 3 0V15a6.5 6.5 0 0 1-6.5 6.500h-1c-2.3 0-3.8-1-5-2.800L4 13.800a1.6 1.6 0 0 1 2.6-1.800z" />,
+  // Patita: usar o recoger
+  mano: <g fill="currentColor" stroke="none"><path d="M12 11.300c3.300 0 6.200 3 6.200 5.900 0 2.200-1.600 3.300-3.300 3.300-1.200 0-1.900-.6-2.900-.6s-1.700.6-2.900.6c-1.700 0-3.300-1.100-3.300-3.300 0-2.900 2.900-5.900 6.200-5.900z" /><ellipse cx="4.300" cy="10.800" rx="1.900" ry="2.600" transform="rotate(-22 4.300 10.800)" /><ellipse cx="9" cy="6.300" rx="2" ry="2.900" transform="rotate(-6 9 6.300)" /><ellipse cx="15" cy="6.300" rx="2" ry="2.900" transform="rotate(6 15 6.300)" /><ellipse cx="19.700" cy="10.800" rx="1.900" ry="2.600" transform="rotate(22 19.700 10.800)" /></g>,
   puerta: <><path d="M6 21V3.500h12V21M3 21h18" /><path d="M14.5 12.500h.01" strokeWidth="2.8" /></>,
   girar: <><path d="M19.5 12a7.5 7.5 0 1 1-2.5-5.6" /><path d="M20 3v4.500h-4.5" /></>,
 } as const;
@@ -30,6 +35,7 @@ const Icono: React.FC<{ id: IconoId }> = ({ id }) => (
 const iconoDeAccion = (texto: string): IconoId => {
   if (/maull/i.test(texto)) return 'maullar';
   if (/gir|v[áa]lvula|turbina|sosten|mant[eé]n/i.test(texto)) return 'girar';
+  if (/caja|alijo/i.test(texto)) return 'mano';
   if (/puerta|abrir|cerrar|entrar|salir|escond/i.test(texto)) return 'puerta';
   return 'mano';
 };
@@ -52,6 +58,8 @@ interface BotonProps {
   tono?: 'normal' | 'accion' | 'haz' | 'peligro' | 'arma';
   apagado?: boolean;
   detalle?: string;
+  /** Foto del gato en esa postura, en vez del dibujo */
+  foto?: { gato: CatModelId; pose: PoseRetrato };
   /** 0 a 100: anillo de carga */
   carga?: number;
   onPulsar?: () => void;
@@ -61,7 +69,7 @@ interface BotonProps {
   onMirar?: (dx: number, dy: number) => void;
 }
 
-const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, activo, tono = 'normal', apagado, detalle, carga, onPulsar, onSostener, onMirar }) => {
+const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, activo, tono = 'normal', apagado, detalle, carga, foto, onPulsar, onSostener, onMirar }) => {
   const dedo = useRef<number | null>(null);
   const ultimo = useRef({ x: 0, y: 0 });
   const [oprimido, setOprimido] = useState(false);
@@ -105,81 +113,13 @@ const Boton: React.FC<BotonProps> = ({ icono, nombre, corto, x, y, tam, arriba, 
       onLostPointerCapture={soltar}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <Icono id={icono} />
+      {foto ? <FotoGato gato={foto.gato} pose={foto.pose} className="tc-foto"><Icono id={icono} /></FotoGato> : <Icono id={icono} />}
+      {foto?.pose === 'cara' && <svg className="tc-ondas" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.600" strokeLinecap="round" aria-hidden="true"><path d="M7 7c3 2.800 3 7.200 0 10M13 3.500c5 4.700 5 12.300 0 17" /></svg>}
+      {foto?.pose === 'salto' && <svg className="tc-ondas" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20V5M5 12l7-7 7 7" /></svg>}
       {carga !== undefined && <span className="tc-carga" style={{ '--c': `${carga * 3.6}deg` } as React.CSSProperties} />}
       {detalle && <span className="tc-detalle">{detalle}</span>}
       <span className="tc-nombre" aria-hidden="true">{corto ?? nombre}</span>
     </button>
-  );
-};
-
-/**
- * Tocar abre los cuatro maullidos y otro toque escoge. Tambien sirve deslizar sin soltar:
- * con miedo es mas rapido que tocar dos veces.
- */
-const BotonMaullar: React.FC<{ onMeow: (t: Maullido) => void }> = ({ onMeow }) => {
-  const [abierto, setAbierto] = useState(false);
-  const [encima, setEncima] = useState<Maullido | null>(null);
-  const dedo = useRef<{ id: number; x: number; y: number; estaba: boolean } | null>(null);
-  const fichas = useRef<Partial<Record<Maullido, HTMLButtonElement | null>>>({});
-  useEffect(() => {
-    if (!abierto) return;
-    const id = window.setTimeout(() => { if (!dedo.current) setAbierto(false); }, 3500);
-    return () => window.clearTimeout(id);
-  }, [abierto, encima]);
-  const cual = (x: number, y: number): Maullido | null => {
-    const d = dedo.current;
-    if (!d || Math.hypot(x - d.x, y - d.y) < 22) return null;
-    for (const m of MAULLIDOS) {
-      const r = fichas.current[m.id]?.getBoundingClientRect();
-      if (r && x > r.left - 4 && x < r.right + 4 && y > r.top - 34 && y < r.bottom + 34) return m.id;
-    }
-    return null;
-  };
-  const mandar = (t: Maullido): void => { vibrar(10); onMeow(t); setAbierto(false); setEncima(null); };
-  return (
-    <>
-      {abierto && MAULLIDOS.map((m, i) => (
-        <button
-          key={m.id}
-          ref={(el) => { fichas.current[m.id] = el; }}
-          type="button"
-          className={`tc-boton tc-maullido ${encima === m.id ? 'activo' : ''} ${m.id === 'peligro' ? 'tc-peligro' : ''}`}
-          style={{ '--x': 98 + i * 58, '--y': 218, '--t': 54 } as React.CSSProperties}
-          onPointerDown={(e) => { e.stopPropagation(); mandar(m.id); }}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          {m.nombre}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-label="Maullar"
-        aria-expanded={abierto}
-        className={`tc-boton ${abierto ? 'activo' : ''}`}
-        style={{ '--x': 40, '--y': 218, '--t': 46 } as React.CSSProperties}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          if (dedo.current) return;
-          dedo.current = { id: e.pointerId, x: e.clientX, y: e.clientY, estaba: abierto };
-          e.currentTarget.setPointerCapture?.(e.pointerId);
-          setAbierto(true);
-        }}
-        onPointerMove={(e) => { if (e.pointerId === dedo.current?.id) setEncima(cual(e.clientX, e.clientY)); }}
-        onPointerUp={(e) => {
-          e.stopPropagation();
-          if (e.pointerId !== dedo.current?.id) return;
-          const t = cual(e.clientX, e.clientY), estaba = dedo.current.estaba;
-          dedo.current = null;
-          if (t) mandar(t); else { setEncima(null); if (estaba) setAbierto(false); }
-        }}
-        onPointerCancel={() => { dedo.current = null; setEncima(null); setAbierto(false); }}
-        onContextMenu={(e) => e.preventDefault()}
-      >
-        <Icono id="maullar" />
-        <span className="tc-nombre" aria-hidden="true">Maullar</span>
-      </button>
-    </>
   );
 };
 
@@ -196,7 +136,7 @@ interface TouchControlsProps {
   onArma: (usar: boolean) => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
-  onMeow: (tono: Maullido) => void;
+  onMeow: () => void;
   onToggleMap?: () => void;
   onVoiceHoldChange?: (held: boolean) => void;
 }
@@ -330,6 +270,7 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
   };
 
   const mp = hud.multiplayer;
+  const gato = hud.gato;
   const sinHerramientas = Boolean(mp?.controlRoomActive) || Boolean(mp?.isPrologo);
   const enSala = Boolean(mp?.controlRoomActive);
 
@@ -348,6 +289,7 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
   const hayMapa = Boolean(mp && p.onToggleMap && !mp.isLab && (hud.tornMapView?.hasAnyFragment || hud.townMapView));
   const mapaAbierto = Boolean(hud.tornMapView?.open || hud.townMapView?.open);
   const cansado = hud.exhausted;
+  if (hud.enEscena) return null;
 
   return (
     <div
@@ -412,14 +354,14 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
           </>
         )}
 
-        {!enSala && <Boton icono="saltar" nombre="Saltar" x={44} y={160} tam={54} onPulsar={p.onJump} onMirar={mirar} />}
+        {!enSala && <Boton icono="saltar" foto={{ gato, pose: 'salto' }} nombre="Saltar" x={44} y={160} tam={54} onPulsar={p.onJump} onMirar={mirar} />}
         {!sinHerramientas && (
           <Boton icono="haz" nombre="Aturdir" x={62} y={74} tam={84} tono="haz" activo={hud.flashlightFocused} onSostener={p.onFocusChange} onMirar={mirar} />
         )}
-        <Boton icono="agacharse" nombre="Agacharse" x={sinHerramientas ? 52 : 146} y={sinHerramientas ? 60 : 48} tam={52} activo={hud.postura === 'agachado'} onPulsar={p.onToggleCrouch} />
-        {hud.postura !== 'de_pie' && <Boton icono="acostarse" nombre="Acostarse" x={sinHerramientas ? 112 : 204} y={sinHerramientas ? 60 : 42} tam={46} activo={hud.postura === 'acostado'} onPulsar={p.onToggleProne} />}
+        <Boton icono="agacharse" foto={{ gato, pose: hud.postura === 'agachado' ? 'de_pie' : 'agachado' }} nombre={hud.postura === 'agachado' ? 'Pararse' : 'Agacharse'} x={sinHerramientas ? 52 : 146} y={sinHerramientas ? 60 : 48} tam={52} activo={hud.postura === 'agachado'} onPulsar={p.onToggleCrouch} />
+        {hud.postura !== 'de_pie' && <Boton icono="acostarse" foto={{ gato, pose: hud.postura === 'acostado' ? 'de_pie' : 'acostado' }} nombre={hud.postura === 'acostado' ? 'Pararse' : 'Acostarse'} x={sinHerramientas ? 112 : 204} y={sinHerramientas ? 60 : 42} tam={46} activo={hud.postura === 'acostado'} onPulsar={p.onToggleProne} />}
 
-        {!enSala && <BotonMaullar onMeow={p.onMeow} />}
+        {!enSala && <Boton icono="maullar" foto={{ gato, pose: 'cara' }} nombre="Maullar" x={40} y={218} tam={52} onPulsar={p.onMeow} />}
         {!sinHerramientas && (
           <>
             <Boton icono="linterna" nombre="Linterna" x={100} y={200} tam={46} activo={hud.flashlightOn} onPulsar={p.onToggleFlashlight} />

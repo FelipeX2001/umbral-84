@@ -1,4 +1,5 @@
 // Umbral 84: dibuja y anima en el cliente los monstruos que manda el servidor. No decide nada.
+import type { VozMonstruo } from '../audio/musicaIndice';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -12,6 +13,8 @@ const RETRASO_MS = 130;
 const VER_HASTA = 72;
 const ANIMAR_HASTA = 55;
 const MODELOS: MonsterModel[] = ['demonio', 'lobo', 'fantasma', 'imitador'];
+const VOZ_ALERTA: Record<MonsterModel, VozMonstruo> = { demonio: 'demonioRuge', lobo: 'loboGrune', fantasma: 'fantasmaGrita', imitador: 'imitador' };
+const VOZ_CERCA: Partial<Record<MonsterModel, VozMonstruo>> = { demonio: 'demonioRespira', lobo: 'loboGrune', fantasma: 'fantasmaGime' };
 const ARQUETIPO: Record<MonsterModel, EnemyArchetype> = { demonio: 'slow_heavy', lobo: 'fast_weak', fantasma: 'phantom', imitador: 'boss_portal' };
 /** opacidad del Ahogado segun su estado: tranquilo, sospecha, caza, aturdido */
 const OPACIDAD = [0.16, 0.6, 0.85, 1];
@@ -120,13 +123,13 @@ export class MonsterView {
     if (!('x' in e)) return;
     const pos = { x: e.x, y: e.y + 1.4, z: e.z };
     switch (e.tipo) {
-      case 'alerta': audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
-      case 'aullido': audio.playEnemyAlert('fast_weak', pos); audio.playDistantGrowl(pos); break;
-      case 'maullido': audio.playCatMeow(e.catId, e.tono, pos, { raro: true }); break;
-      case 'revelado': audio.playEnemyAlert('boss_portal', pos); break;
-      case 'aturdido': audio.playMonsterStun(pos); break;
-      case 'acecha': audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
-      case 'huye': audio.playMonsterStun(pos); break;
+      case 'alerta': if (!audio.playVozMonstruo(VOZ_ALERTA[e.m], pos)) audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
+      case 'aullido': if (!audio.playVozMonstruo('loboAulla', pos, { fuerza: 1.2 })) { audio.playEnemyAlert('fast_weak', pos); audio.playDistantGrowl(pos); } break;
+      case 'maullido': audio.playCatMeow(e.catId, 'maullido', pos, { raro: true }); break;
+      case 'revelado': if (!audio.playVozMonstruo('imitador', pos, { fuerza: 1.2 })) audio.playEnemyAlert('boss_portal', pos); break;
+      case 'aturdido': if (!audio.playVozMonstruo('herido', pos)) audio.playMonsterStun(pos); break;
+      case 'acecha': if (!audio.playVozMonstruo(VOZ_CERCA[e.m] ?? 'imitador', pos)) audio.playEnemyAlert(ARQUETIPO[e.m], pos); break;
+      case 'huye': if (!audio.playVozMonstruo('herido', pos, { tono: 1.1 })) audio.playMonsterStun(pos); break;
       case 'vencido': audio.playMonsterStun(pos); audio.playItemPickup(); break;
       case 'golpea_puerta': audio.playDoorSound(true, false, pos); break;
       default: break;
@@ -284,10 +287,14 @@ export class MonsterView {
 
   private pasos(a: Actor, s: MonsterSnapshot, d: number, audio: RetroSynthAudio): void {
     const pos = { x: a.raiz.position.x, y: a.raiz.position.y + 0.6, z: a.raiz.position.z };
-    if (a.m === 'fantasma') {
-      if (d < 20 && this.tiempo > a.susurro) { a.susurro = this.tiempo + 4 + Math.random() * 4; audio.playPhantomWhisper(pos, 1 - d / 26); }
-      return;
+    // Cada uno se deja oir cuando anda cerca. El Imitador no: suena a gato, y esa es la trampa
+    const voz = VOZ_CERCA[a.m];
+    if (voz && d < 24 && this.tiempo > a.susurro) {
+      a.susurro = this.tiempo + 6 + Math.random() * 7;
+      if (audio.playVozMonstruo(voz, pos, { fuerza: 0.75 }) || a.m !== 'fantasma') return;
+      audio.playPhantomWhisper(pos, 1 - d / 26);
     }
+    if (a.m === 'fantasma') return;
     if (s.v < 0.4 || d > 26) return;
     const ac = a.acciones.get(a.actual), dura = ac?.getClip().duration ?? 1;
     const fase = Math.floor(((ac?.time ?? 0) / dura) * 2);

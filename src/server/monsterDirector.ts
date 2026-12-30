@@ -1,6 +1,6 @@
 // Umbral 84: comportamiento de los monstruos en multijugador. Corre SOLO en el servidor, uno por sala.
 // No depende de three.js. Probado aparte con Node sobre el mapa real.
-import { RUIDO_MAULLIDO, type Maullido } from '../shared/maullidos';
+import { RUIDO_MAULLIDO } from '../shared/maullidos';
 import { ENEMIGOS, MAPA, RUTA_DEMONIO_CASA, enAgua, terreno as terrenoBosque } from '../game/assets/forest3d/forestLayout';
 import type { Vegetacion } from '../game/assets/forest3d/forestLayout';
 import { POSTURAS } from '../game/assets/forest3d/worldCollision';
@@ -160,7 +160,6 @@ export class MonsterDirector {
   private readonly nivel: Nivel;
   private readonly dificultad: DificultadMonstruos;
   private desterrados = false;
-  private ultimoTono: Maullido | null = null;
   /** quien juega con que gato: la sala lo mantiene al dia */
   gatos: { id: string; catId: CatModelId }[] = [];
 
@@ -206,17 +205,15 @@ export class MonsterDirector {
   }
 
   /** Un maullido real. El Imitador lo copia, y puede contestar. */
-  maullido(catId: CatModelId, x: number, z: number, tono: Maullido, y?: number, quien?: string): void {
-    const susurro = tono === 'si' || tono === 'no';
+  maullido(catId: CatModelId, x: number, z: number, y?: number, quien?: string): void {
     this.ultimoGato = catId;
-    this.ultimoTono = tono;
     // Quien maulla cerca se roba la atencion: asi se cubre a un companero
-    if (quien && !susurro) for (const e of this.monstruos) {
+    if (quien) for (const e of this.monstruos) {
       if (e.presa === null || e.presa === quien || (e.estado !== 'caza' && e.estado !== 'acechar' && e.estado !== 'alerta')) continue;
       if (Math.hypot(e.x - x, e.z - z) > 17 || Math.abs(e.y - (y ?? e.y)) > 3 || this.lejosDeCasa(e, x, z)) continue;
       e.presa = quien; e.visto = { x, z }; e.perdido = 0; e.camino = null; this.pon(e, 'caza');
     }
-    this.ruido(x, z, RUIDO_MAULLIDO[tono], y);
+    this.ruido(x, z, RUIDO_MAULLIDO, y);
     const im = this.monstruos.find((e) => e.m === 'imitador');
     if (im && im.estado === 'disfraz' && Math.hypot(im.x - x, im.z - z) < 45) im.sigMaullido = Math.min(im.sigMaullido, this.t + 1.8 + this.azar() * 1.8);
   }
@@ -702,13 +699,10 @@ export class MonsterDirector {
     return v.length ? v[Math.min(v.length - 1, Math.floor(this.azar() * v.length))] : null;
   }
   /** true si ya resolvio este tick */
-  /** Copia a cualquiera del grupo, menos al que tiene mas cerca: ese sabria que no fue el. Si llamaron, contesta. */
-  private vozFalsa(oyente: string | null): { catId: CatModelId; tono: Maullido } {
+  /** Copia a cualquiera del grupo, menos al que tiene mas cerca: ese sabria que no fue el. */
+  private vozFalsa(oyente: string | null): { catId: CatModelId } {
     const otros = this.gatos.filter((g) => g.id !== oyente);
-    const catId = otros.length ? otros[Math.floor(this.azar() * otros.length)].catId : this.ultimoGato;
-    const a = this.azar(), contesta = this.ultimoTono === 'ven';
-    this.ultimoTono = null;
-    return { catId, tono: contesta ? (a < 0.55 ? 'si' : 'ven') : a < 0.6 ? 'ven' : a < 0.8 ? 'peligro' : a < 0.9 ? 'si' : 'no' };
+    return { catId: otros.length ? otros[Math.floor(this.azar() * otros.length)].catId : this.ultimoGato };
   }
 
   private pensarImitador(e: Monstruo, dt: number): boolean {

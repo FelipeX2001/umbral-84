@@ -97,6 +97,8 @@ export interface GameSettings {
   cameraSensitivity: number; // 0.5 to 2.0
   cameraShake: boolean;
   cameraView: CameraViewMode;
+  /** true cuando el jugador escogio la vista; si no, manda la primera persona */
+  vistaElegida?: boolean;
   /** Controles tactiles: tamano 0.75 a 1.3, opacidad 0.35 a 1 */
   controlSize: number;
   controlOpacity: number;
@@ -206,6 +208,10 @@ export interface GameHudState {
   levelId: LevelId;
   levelTitle: string;
   objectiveText: string;
+  /** gato del jugador, para los iconos */
+  gato: CatModelId;
+  /** true mientras corre una escena sin controles */
+  enEscena: boolean;
   /** nota de ayuda cuando el grupo se traba */
   pista: string | null;
   playerCatId: CatModelId;

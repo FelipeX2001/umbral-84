@@ -20,15 +20,19 @@ const __dirname = path.dirname(__filename);
 const RATE_LIMIT_REFILL_PER_SEC = 40;
 const RATE_LIMIT_BURST = 60;
 const WS_HEARTBEAT_MS = 25_000;
+/** Voz por el servidor: cuadros de 60 ms, unos 17 por segundo */
+const VOZ_POR_SEG = 22;
+const VOZ_RAFAGA = 40;
+const VOZ_MAX_BYTES = 1200;
 
 interface RateBucket {
   tokens: number;
   lastRefillMs: number;
 }
 
-function consumeRateToken(bucket: RateBucket, now: number): boolean {
+function consumeRateToken(bucket: RateBucket, now: number, porSeg = RATE_LIMIT_REFILL_PER_SEC, tope = RATE_LIMIT_BURST): boolean {
   const elapsedSec = Math.max(0, (now - bucket.lastRefillMs) / 1000);
-  bucket.tokens = Math.min(RATE_LIMIT_BURST, bucket.tokens + elapsedSec * RATE_LIMIT_REFILL_PER_SEC);
+  bucket.tokens = Math.min(tope, bucket.tokens + elapsedSec * porSeg);
   bucket.lastRefillMs = now;
   if (bucket.tokens < 1) return false;
   bucket.tokens -= 1;
@@ -337,6 +341,7 @@ export async function startUmbralServer(): Promise<{
   wss.on('connection', (ws: WebSocket) => {
     const connId = crypto.randomBytes(8).toString('hex');
     const bucket: RateBucket = { tokens: RATE_LIMIT_BURST, lastRefillMs: Date.now() };
+    const voz: RateBucket = { tokens: VOZ_RAFAGA, lastRefillMs: Date.now() };
     aliveMap.set(ws, true);
 
     const sink: ConnectionSink = {
@@ -346,14 +351,22 @@ export async function startUmbralServer(): Promise<{
           ws.send(JSON.stringify(msg));
         }
       },
+      sendAudio: (datos) => {
+        // Si la red de ese jugador va atrasada, la voz se bota: el juego va primero
+        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 48_000) ws.send(datos, { binary: true });
+      },
     };
 
     ws.on('pong', () => {
       aliveMap.set(ws, true);
     });
 
-    ws.on('message', (data: Buffer | ArrayBuffer | Buffer[]) => {
+    ws.on('message', (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       const now = Date.now();
+      if (isBinary) {
+        if (Buffer.isBuffer(data) && data.length <= VOZ_MAX_BYTES && consumeRateToken(voz, now, VOZ_POR_SEG, VOZ_RAFAGA)) roomManager.relevarVoz(sink, data);
+        return;
+      }
       if (!consumeRateToken(bucket, now)) {
         sink.send({
           type: 'error',

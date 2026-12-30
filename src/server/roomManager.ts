@@ -1,7 +1,7 @@
 import { RelojDePistas, avanceBosque, pistaBosque } from './guiaPistas';
 import { RegistroTiempos, hechosBosque } from './registroTiempos';
 import type { TiemposPartida } from '../shared/tiempos';
-import { PAUSA_MAULLIDO, RUIDO_MAULLIDO } from '../shared/maullidos';
+import { ALCANCE_MAULLIDO, PAUSA_MAULLIDO, RUIDO_MAULLIDO } from '../shared/maullidos';
 import { ubicarHilos } from '../shared/guia';
 import { avanceTotal, type CierrePartida } from '../shared/cierre';
 import { ArmasSala } from './armasSala';
@@ -163,8 +163,8 @@ const MAX_HORIZONTAL_SPEED = 9.8; // Generous headroom over ~6.1 m/s sprint to t
 const MAX_VERTICAL_DELTA = 3.2;
 const DOOR_INTERACT_RADIUS = 3.4;
 const DOOR_BLOCK_MARGIN = 0.42;
-const ACTION_MAX_HORIZ_DIST = 2.2;
-const ACTION_MAX_VERT_DIST = 1.5;
+const ACTION_MAX_HORIZ_DIST = 3.2;
+const ACTION_MAX_VERT_DIST = 2;
 const HIDING_MAX_HORIZ_DIST = 2.6;
 const PHONE_CHAT_RADIUS = 3.0;
 const HEART_BURN_MAX_DIST = 9.0;
@@ -198,6 +198,8 @@ function allowDevRoleOverride(): boolean {
 export interface ConnectionSink {
   id: string;
   send: (msg: ServerMessage) => void;
+  /** audio de voz, sin JSON */
+  sendAudio?: (datos: Buffer) => void;
 }
 
 interface DoorRecord {
@@ -258,6 +260,8 @@ interface ServerPlayer {
   lastVozRuidoMs: number;
   hidingSpotId: string | null;
   vozActiva: boolean;
+  /** a quienes hay que reenviarles su voz */
+  relevoVoz: string[];
   state: PlayerStateSample;
 }
 
@@ -367,7 +371,7 @@ function createInitialPlayerState(spawn: { x: number; y: number; z: number; yaw:
     yaw: spawn.yaw,
     pitch: 0,
     postura: 'de_pie',
-    cameraView: 'third_person',
+    cameraView: 'first_person',
     flashlightOn: true,
     flashlightFocused: false,
     animPhase: 0,
@@ -1548,12 +1552,12 @@ export class RoomManager {
     }
   }
 
-  private endMatchInsufficientPlayers(room: Room, now: number): void {
+  private endMatchInsufficientPlayers(room: Room, now: number, quien?: string): void {
     this.resetRoomToLobby(room);
     this.broadcastToRoom(room, {
       type: 'match_ended',
       reason: 'not_enough_players',
-      message: 'No quedan suficientes jugadores',
+      message: quien ? `${quien} salió de la partida y no quedan suficientes jugadores. Volvieron a la sala.` : 'No quedan suficientes jugadores',
       room: this.serializeRoom(room, now),
       serverTime: now,
     });
@@ -1711,13 +1715,24 @@ export class RoomManager {
       const hasCapturado = remainingPlayers.some((p) => p.role === 'capturado');
       const rescuerCount = remainingPlayers.filter((p) => p.role === 'rescatador').length;
       if (remainingPlayers.length < MIN_MATCH_PLAYERS || (hasCapturado && rescuerCount === 0)) {
-        this.endMatchInsufficientPlayers(room, now);
+        this.endMatchInsufficientPlayers(room, now, player.name);
         return;
       }
       this.updateInsufficientPlayersMarker(room, now);
       if (!this.maybeSkipIntroByVotes(room, now)) {
         this.broadcastRoomState(room);
       }
+      return;
+    }
+
+    // Se fue y ya no hay con quien jugar: se avisa y se cierra de una, no se deja a nadie esperando solo
+    if (
+      (room.phase === 'playing' || room.phase === 'loading') &&
+      room.players.size < MIN_MATCH_PLAYERS &&
+      !room.puzzle?.matchVictory &&
+      !(room.zona === 'laboratorio' && this.labHayCruzados(room))
+    ) {
+      this.endMatchInsufficientPlayers(room, now, player.name);
       return;
     }
 
@@ -1827,7 +1842,7 @@ export class RoomManager {
         lastChatMs: 0, lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
-        vozActiva: false,
+        vozActiva: false, relevoVoz: [],
         state: createInitialPlayerState(spawns[0]),
       };
 
@@ -1966,7 +1981,7 @@ export class RoomManager {
         lastChatMs: 0, lastMeowMs: 0,
         lastVozRuidoMs: 0,
         hidingSpotId: null,
-        vozActiva: false,
+        vozActiva: false, relevoVoz: [],
         state: createInitialPlayerState(spawn),
       };
 
@@ -2077,7 +2092,7 @@ export class RoomManager {
               lastChatMs: 0, lastMeowMs: 0,
               lastVozRuidoMs: 0,
               hidingSpotId: null,
-              vozActiva: false,
+              vozActiva: false, relevoVoz: [],
               state: createInitialPlayerState(spawn),
             };
 
@@ -2565,23 +2580,22 @@ export class RoomManager {
         // En la casa de la piscina no hay monstruos: sirve para aprenderse las voces
         const enPrologo = room.phase === 'prologo';
         if ((room.phase !== 'playing' && !enPrologo) || !player.loaded || player.role === 'capturado') return;
-        const maulla = msg.kind === 'meow', tono = msg.tono ?? 'ven';
+        const maulla = msg.kind === 'meow';
         const { x, y, z } = enPrologo ? this.ensurePrologoPlayerState(room, player) : player.state;
         if (maulla) {
           if (now - player.lastMeowMs < PAUSA_MAULLIDO * 800) return;
           player.lastMeowMs = now;
           if (!enPrologo && (room.zona === 'bosque' || (room.zonaActiva && room.zonaListos.has(player.id)))) {
-            room.monsterDirector?.maullido(player.catId, x, z, tono, room.zona === 'laboratorio' ? y : undefined, player.id);
-            if (room.zona === 'laboratorio') room.lab?.oir(x, y, z, RUIDO_MAULLIDO[tono]);
+            room.monsterDirector?.maullido(player.catId, x, z, room.zona === 'laboratorio' ? y : undefined, player.id);
+            if (room.zona === 'laboratorio') room.lab?.oir(x, y, z, RUIDO_MAULLIDO);
           }
         }
-        // El capturado solo lo oye si ese gato tiene el radio o esta junto a un telefono
-        const radio = maulla && this.rescuerHasCapturadoContact(room, player);
+        // Solo lo oyen los companeros que estan cerca. El capturado esta en otra parte: a el nunca le llega
         for (const p of room.players.values()) {
-          if (p.id === player.id || !p.connected || !p.sink) continue;
-          const lejos = p.role === 'capturado';
-          if (lejos && !radio) continue;
-          p.sink.send({ type: 'player_sound', playerId: player.id, catId: player.catId, kind: msg.kind, x, y, z, ...(maulla ? { tono } : {}), ...(lejos ? { radio: true } : {}), on: msg.on });
+          if (p.id === player.id || !p.connected || !p.sink || p.role === 'capturado') continue;
+          const o = enPrologo ? this.ensurePrologoPlayerState(room, p) : p.state;
+          if (Math.hypot(o.x - x, o.z - z) > ALCANCE_MAULLIDO) continue;
+          p.sink.send({ type: 'player_sound', playerId: player.id, catId: player.catId, kind: msg.kind, x, y, z, on: msg.on });
         }
         return;
       }
@@ -2591,6 +2605,11 @@ export class RoomManager {
           player.vozActiva = msg.activa;
           this.broadcastRoomState(room);
         }
+        return;
+      }
+
+      case 'voz_relevo': {
+        player.relevoVoz = msg.para.filter((id) => id !== player.id);
         return;
       }
 
@@ -4890,6 +4909,18 @@ export class RoomManager {
           });
         }
       }
+    }
+  }
+
+  /** Reenvia un pedazo de voz a los companeros que no lograron conexion directa. Va el id de quien habla y luego el audio. */
+  public relevarVoz(sink: ConnectionSink, audio: Buffer): void {
+    const m = this.connectionToMembership.get(sink.id);
+    const room = m && this.rooms.get(m.roomCode), player = m && room?.players.get(m.playerId);
+    if (!room || !player || !player.vozActiva || player.relevoVoz.length === 0) return;
+    const id = Buffer.from(player.id, 'utf8'), datos = Buffer.concat([Buffer.from([id.length]), id, audio]);
+    for (const para of player.relevoVoz) {
+      const p = room.players.get(para);
+      if (p?.connected) p.sink?.sendAudio?.(datos);
     }
   }
 

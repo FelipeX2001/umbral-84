@@ -138,15 +138,16 @@ export class Prologo {
   }
 
   private objetivo(): string {
-    if (this.portal) return 'Baja por los escalones y entra al portal';
-    if (this.vaciado > 0) return 'La piscina se está vaciando';
-    if (this.caseta && !this.corriente) return this.solo ? 'Gira las dos válvulas' : 'Giren las dos válvulas a la vez';
-    if (this.t < 25 && !this.llave && this.corriente) return 'Se oye una voz en la casa. Busca la tele';
+    if (this.portal) return 'Bajen por los escalones y entren al portal\nPor ahí se llevaron a su amigo';
+    if (this.vaciado > 0) return 'La piscina se está vaciando\nMiren el fondo: algo hay debajo del agua';
+    if (this.caseta && !this.corriente) return `${this.solo ? 'Gira las dos válvulas' : 'Giren las dos válvulas a la vez'}\nVacían la piscina: a su amigo se lo llevaron por el fondo`;
+    if (this.t < 25 && !this.llave && this.corriente) return 'Se oye una voz en la casa. Busca la tele\nEs tu amigo: algo se lo llevó por la piscina y quiere decirte cómo seguirlo';
     const f: string[] = [];
     if (!this.llave) f.push('busca la llave de la caseta'); else if (!this.caseta) f.push('abre la caseta de bombas');
     if (this.corriente) f.push('corta la corriente en la cocina');
     const s = f.join(' y ');
-    return s.charAt(0).toUpperCase() + s.slice(1);
+    const porque = this.caseta ? 'Con la bomba prendida, las válvulas no giran' : 'En la caseta están las válvulas que vacían la piscina, por donde se lo llevaron';
+    return `${s.charAt(0).toUpperCase()}${s.slice(1)}\n${porque}`;
   }
   /** Si nadie avanza, da la pista que tendria que dar el capturado. */
   private ayudar(): void {

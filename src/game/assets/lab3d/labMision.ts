@@ -353,13 +353,13 @@ export class Laboratorio {
   }
   private objetivo(): string {
     switch (this.etapa) {
-      case 'subestacion': return 'Den luz a la entrada desde la subestación, al oeste';
-      case 'carne': return 'Busquen el carné que abre la escalera, en Archivo o en Seguridad';
-      case 'sellos': return !this.energia ? 'Bajen al sótano y sincronicen las tres turbinas' : this.r.sellos === 2 ? 'Abran un sello en el piso 2: Biología o la Cámara acústica' : !this.quimico && !this.sonido ? 'Abran los dos sellos del piso 2: Biología y la Cámara acústica' : !this.quimico ? 'Falta el sello químico, en Biología' : 'Falta el sello de sonido, en la Cámara acústica';
-      case 'pozo': return 'El Pozo está abierto. Bajen todos al sótano';
-      case 'pelea': return this.guardian.enFase() === 2 ? 'El Guardián se protegió. Acaben con lo que sale de los portales' : this.guardian.enFase() === 3 ? 'Está desatado: luz a los núcleos y agua encima' : 'Alumbren todos los núcleos del Guardián a la vez';
-      case 'reunion': return this.cruzaron.size ? 'Crucen todos el portal del Pozo' : 'El portal a casa está abierto. Reúnanse en el Pozo y crucen todos';
-      case 'palancas': return this.portal > 0 ? 'Uno sostiene las palancas. Los demás, al portal del sótano' : 'Suban las tres palancas';
+      case 'subestacion': return 'Den luz a la entrada desde la subestación, al oeste\nEl plano y los números los tiene el capturado: pídanle que los guíe';
+      case 'carne': return 'Busquen el carné que abre la escalera, en Archivo o en Seguridad\nHay varios. El capturado sabe de quién es el bueno';
+      case 'sellos': return !this.energia ? 'Bajen al sótano y sincronicen las tres turbinas\nDan energía a los sellos que cierran el Pozo' : this.r.sellos === 2 ? 'Abran un sello en el piso 2: Biología o la Cámara acústica\nLos sellos cierran el Pozo, donde está el portal a casa' : !this.quimico && !this.sonido ? 'Abran los dos sellos del piso 2: Biología y la Cámara acústica\nLos sellos cierran el Pozo, donde está el portal a casa' : !this.quimico ? 'Falta el sello químico, en Biología\nEl capturado tiene la fórmula' : 'Falta el sello de sonido, en la Cámara acústica\nEl capturado tiene la melodía';
+      case 'pozo': return 'El Pozo está abierto. Bajen todos al sótano\nAhí está el portal a casa, pero alguien lo cuida';
+      case 'pelea': return this.guardian.enFase() === 2 ? 'El Guardián se protegió. Acaben con lo que sale de los portales\nEso le quita el escudo' : this.guardian.enFase() === 3 ? 'Está desatado: luz a los núcleos y agua encima\nCuando caiga, el capturado enciende el anillo' : 'Alumbren todos los núcleos del Guardián a la vez\nAsí cae, y el capturado puede encender el anillo';
+      case 'reunion': return this.cruzaron.size ? 'Crucen todos el portal del Pozo' : 'El portal a casa está abierto. Reúnanse en el Pozo y crucen todos\nNadie se queda: su amigo cruza con ustedes';
+      case 'palancas': return this.portal > 0 ? 'Uno sostiene las palancas. Los demás, al portal del sótano\nSi las suelta, el portal se cierra' : 'Suban las tres palancas\nLe dan energía al portal a casa';
       case 'ultimo': return '¡Suelta todo y corre al portal!';
       default: return '';
     }

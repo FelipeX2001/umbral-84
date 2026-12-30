@@ -859,14 +859,19 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
     : 0;
 
   // --- 1. Pure standing pose (dePie), with ZERO crouchWeight or proneWeight terms ---
-  const strideAmp = isSprinting ? 0.78 : 0.56;
+  // La pata mide 0,27: con este angulo y la fase por metro del motor, el pie apoyado no resbala
+  const LARGO_PATA = 0.27;
+  const strideAmp = isSprinting ? 0.95 : 0.74;
   const stride = isMoving ? strideAmp * clampedMove * sentido : 0.02;
 
-  const standBounce = isMoving && isSprinting
-    ? Math.abs(Math.sin(animPhase)) * 0.06
-    : isMoving
-      ? Math.abs(Math.sin(animPhase)) * 0.02
-      : Math.sin(elapsed * 2.1) * 0.008;
+  const paso = Math.sin(animPhase);
+  // Con las patas abiertas el cuerpo baja; con las patas juntas sube. Al reves parece que flota
+  const standBounce = isMoving
+    ? -LARGO_PATA * (1 - Math.cos(paso * stride)) + (isSprinting ? 0.02 * (1 - Math.abs(paso)) : 0)
+    : Math.sin(elapsed * 2.1) * 0.008;
+  const alza = isMoving ? (isSprinting ? 0.11 : 0.075) * clampedMove : 0;
+  const alzaIzq = alza * Math.max(0, -Math.cos(animPhase));
+  const alzaDer = alza * Math.max(0, Math.cos(animPhase));
 
   const standPitch = isSprinting ? 0.14 : isMoving ? 0.05 : 0;
   const bodyTwistShare = 0.58;
@@ -876,19 +881,19 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
   _dePiePose.body.y = rig.rest.body.position.y + standBounce;
   _dePiePose.body.z = rig.rest.body.position.z;
   _dePiePose.body.rx = rig.rest.body.rotation.x + standPitch;
-  _dePiePose.body.ry = rig.rest.body.rotation.y + clampedTwist * bodyTwistShare;
-  _dePiePose.body.rz = rig.rest.body.rotation.z;
+  _dePiePose.body.ry = rig.rest.body.rotation.y + clampedTwist * bodyTwistShare + (isMoving ? paso * 0.07 * clampedMove : 0);
+  _dePiePose.body.rz = rig.rest.body.rotation.z + (isMoving ? Math.cos(animPhase) * 0.05 * clampedMove : 0);
 
   // Legs (standing stride, scale stays 1)
   _dePiePose.leftLeg.x = rig.rest.leftLeg.position.x;
-  _dePiePose.leftLeg.y = rig.rest.leftLeg.position.y + (rig.legsUnderBody ? 0 : standBounce * 0.35);
+  _dePiePose.leftLeg.y = rig.rest.leftLeg.position.y + (rig.legsUnderBody || !isMoving ? 0 : standBounce) + alzaIzq;
   _dePiePose.leftLeg.z = rig.rest.leftLeg.position.z;
   _dePiePose.leftLeg.rx = rig.rest.leftLeg.rotation.x + Math.sin(animPhase) * stride;
   _dePiePose.leftLeg.ry = rig.rest.leftLeg.rotation.y;
   _dePiePose.leftLeg.rz = rig.rest.leftLeg.rotation.z;
 
   _dePiePose.rightLeg.x = rig.rest.rightLeg.position.x;
-  _dePiePose.rightLeg.y = rig.rest.rightLeg.position.y + (rig.legsUnderBody ? 0 : standBounce * 0.35);
+  _dePiePose.rightLeg.y = rig.rest.rightLeg.position.y + (rig.legsUnderBody || !isMoving ? 0 : standBounce) + alzaDer;
   _dePiePose.rightLeg.z = rig.rest.rightLeg.position.z;
   _dePiePose.rightLeg.rx = rig.rest.rightLeg.rotation.x - Math.sin(animPhase) * stride;
   _dePiePose.rightLeg.ry = rig.rest.rightLeg.rotation.y;
@@ -979,8 +984,9 @@ export function animateCatRig(rig: CharacterRig, params: CatAnimParams): void {
   });
 
   // Smooth both position and rotation on all 7 bones
-  const smoothBody = Math.min(1, dt * 14);
-  const smoothLimbs = Math.min(1, dt * 15);
+  // Suave al cambiar de postura; casi directo al caminar, o el vaiven se pierde
+  const smoothBody = Math.min(1, dt * (isMoving ? 32 : 14));
+  const smoothLimbs = Math.min(1, dt * (isMoving ? 45 : 15));
   const smoothHead = Math.min(1, dt * 13);
 
   smoothNodeTransform(rig.body, finalPose.body, smoothBody);

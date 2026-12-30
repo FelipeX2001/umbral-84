@@ -1,4 +1,5 @@
 import './panelMenu.css';
+import { VerTiempos } from './TiemposPartida';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -765,6 +766,14 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 })}
               </div>
             </div>
+
+            {isHost && (
+              <VerTiempos
+                tiempos={mpState.tiempos}
+                texto="Ver tiempos de la última partida"
+                className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
+              />
+            )}
 
             {/* Player list */}
             <div className="space-y-2">

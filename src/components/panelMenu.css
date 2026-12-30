@@ -87,6 +87,13 @@
 .pm-caja.pm-ancha { max-width: 36rem; }
 .pm-cuerpo.pt-4 { padding-top: 16px; }
 
+.pm-encima .pm-fondo { z-index: 90; }
+.pm-zona h3 { margin: 16px 0 2px; font-size: 0.95rem; font-weight: 600; color: #f1f5f9; }
+.pm-caja .pm-tiempos { grid-template-columns: 1fr; }
+.pm-tiempos dt { color: #cbd5e1; }
+.pm-tiempos dt small { display: block; color: #ffc933; font-size: 0.75rem; }
+.pm-tiempos .pm-falta dt, .pm-tiempos .pm-falta dd { color: #ff8a8b; }
+
 @media (orientation: landscape) and (max-height: 500px) {
   .pm-caja { max-width: 42rem; }
   .pm-cabeza { padding: 4px 6px 4px 18px; }

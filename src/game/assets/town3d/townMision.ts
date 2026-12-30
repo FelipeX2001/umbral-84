@@ -106,6 +106,14 @@ export class Pueblo {
     if (f && this.quieto > 100 + this.pistas * 60 && this.pistas < 3) { this.pistas++; this.eventos.push({ tipo: 'pista', texto: `Un zumbido eléctrico: ${f.lugar.charAt(0).toLowerCase()}${f.lugar.slice(1)}.` }); }
     return this.salida();
   }
+  /** Pasos ya cumplidos, para medir cuanto tarda el grupo en cada uno. */
+  hechos(): [string, string][] {
+    const h: [string, string][] = [];
+    for (let i = 1; i <= this.puestos(); i++) h.push([`fusible${i}`, `Poner el fusible ${i} de ${this.fusibles.length}`]);
+    if (this.luz) h.push(['palanca', 'Bajar la palanca de la planta']);
+    if (this.porton >= 1) h.push(['porton', 'Aguantar mientras abre el portón']);
+    return h;
+  }
   /** Hasta donde llegaron, para la hoja del final. parte: 0 a 1 del pueblo. */
   resumen(): { parte: number; falto: string } {
     const n = this.fusibles.length, v = this.puestos(), f = n - v;

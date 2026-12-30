@@ -303,6 +303,18 @@ export class Laboratorio {
     return ['subestacion', 'carne', 'sellos', 'pozo', 'pelea', 'reunion', 'palancas', 'ultimo', 'fin'].indexOf(this.etapa) * 30 + (this.etapa === 'carne' ? n(this.carneDe.size > 0) : 0)
       + n(this.energia, 5) + (this.energia ? 0 : this.turb.filter((q) => q.lista).length) + n(this.quimico, 6) + (this.quimico ? 0 : this.vertidos.length) + n(this.sonido, 6) + (this.etapa === 'pelea' ? Math.floor((1 - this.guardian.vidaRestante()) * 8) + this.guardian.enFase() : 0);
   }
+  /** Pasos ya cumplidos, para medir cuanto tarda el grupo en cada uno. */
+  hechos(): [string, string][] {
+    const van = ['subestacion', 'carne', 'sellos', 'pozo', 'pelea', 'reunion', 'palancas', 'ultimo', 'fin'].indexOf(this.etapa), h: [string, string][] = [];
+    if (this.r.sub && van > 0) h.push(['entrada', 'Dar luz a la entrada']);
+    if (this.r.carne && van > 1) h.push(['carne', 'Encontrar el carné']);
+    if (this.energia) h.push(['turbinas', 'Sincronizar las turbinas']);
+    if (this.quimico) h.push(['quimico', 'Sello químico']);
+    if (this.sonido) h.push(['sonido', 'Sello de sonido']);
+    if (van > 3) h.push(['pozo', 'Bajar todos al Pozo']);
+    if (van > 4) h.push(['guardian', 'Vencer al Guardián']);
+    return h;
+  }
   /** Que suena y que dice la nota segun lo que tengan pendiente. null: no hace falta ayuda. */
   pista(): PistaDeGrupo | null {
     const j = this.js[0]; if (!j) return null;

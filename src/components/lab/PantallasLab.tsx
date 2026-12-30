@@ -2,6 +2,8 @@ import React, { useEffect } from 'react';
 import type { AccionLab, EstadoLab } from '../../game/assets/lab3d/labMision';
 import { Frasco, FotoGato, mayuscula } from './PiezasLab';
 import './lab.css';
+import type { TiemposPartida } from '../../shared/tiempos';
+import { VerTiempos } from '../TiemposPartida';
 
 const PISOS = ['Sótano', 'Piso 1', 'Piso 2', 'Piso 3'];
 
@@ -103,7 +105,7 @@ export const PanelMontacargasLab: React.FC<PanelProps & { piso: number }> = ({ e
 };
 
 /** Despedida, como una nota de papel sobre el patio de la casa. */
-export const FinalLab: React.FC<{ tiempo: string; nombres: string[]; onVolver?: () => void; onSalir: () => void }> = ({ tiempo, nombres, onVolver, onSalir }) => (
+export const FinalLab: React.FC<{ tiempo: string; nombres: string[]; tiempos: TiemposPartida | null; onVolver?: () => void; onSalir: () => void }> = ({ tiempo, nombres, tiempos, onVolver, onSalir }) => (
   <div className="lab lab-final" data-ui-control="true">
     <section>
       <h2>Volvieron a casa</h2>
@@ -111,6 +113,7 @@ export const FinalLab: React.FC<{ tiempo: string; nombres: string[]; onVolver?: 
       <span>{tiempo}</span>
       <div>
         {onVolver && <button type="button" className="lab-boton grande" onClick={onVolver}>Volver a la sala</button>}
+        <VerTiempos tiempos={tiempos} className="lab-cerrar" />
         <button type="button" className="lab-cerrar" onClick={onSalir}>Salir al menú</button>
       </div>
       {!onVolver && <small>Esperando a que el anfitrión vuelva a la sala</small>}

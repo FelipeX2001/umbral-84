@@ -1,5 +1,7 @@
 import React from 'react';
 import { tramos, type CierrePartida as Cierre } from '../shared/cierre';
+import type { TiemposPartida } from '../shared/tiempos';
+import { VerTiempos } from './TiemposPartida';
 import './cierrePartida.css';
 
 interface Props {
@@ -10,12 +12,13 @@ interface Props {
   /** los que ya dijeron que si, sin contar al anfitrion */
   listos: number;
   yoListo: boolean;
+  tiempos: TiemposPartida | null;
   onOtraVez: () => void;
   onSala: () => void;
 }
 
 /** Hoja de papel al acabarse el tiempo: hasta donde llegaron, que falto y su mejor intento. */
-export const CierrePartida: React.FC<Props> = ({ cierre, esAnfitrion, conectados, listos, yoListo, onOtraVez, onSala }) => {
+export const CierrePartida: React.FC<Props> = ({ cierre, esAnfitrion, conectados, listos, yoListo, tiempos, onOtraVez, onSala }) => {
   const { avance, mejorAntes } = cierre;
   const record = mejorAntes !== null && mejorAntes !== undefined && avance > mejorAntes;
   const faltan = Math.max(0, conectados - 1 - listos);
@@ -44,6 +47,7 @@ export const CierrePartida: React.FC<Props> = ({ cierre, esAnfitrion, conectados
         <div className="cierre-botones">
           <button type="button" className="si" disabled={esAnfitrion ? !puede : yoListo} onClick={onOtraVez}>{boton}</button>
           <button type="button" className="no" onClick={onSala}>Ir a la sala</button>
+          {esAnfitrion && <VerTiempos tiempos={tiempos} className="no" />}
         </div>
       </section>
     </div>

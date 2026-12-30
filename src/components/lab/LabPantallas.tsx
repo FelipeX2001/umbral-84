@@ -6,6 +6,7 @@ import { NotaObjetivo, NotaPista } from '../NotaObjetivo';
 import { capturadoLab } from '../../shared/guia';
 import { RadioChat } from '../RadioChat';
 import type { ZonaCabina } from '../../game/levels/labCabina';
+import type { TiemposPartida } from '../../shared/tiempos';
 import { FinalLab, HudLab, PanelMontacargasLab } from './PantallasLab';
 import './lab.css';
 import './cabina.css';
@@ -18,6 +19,7 @@ export interface LabPantallasProps {
   tactil: boolean;
   esperando: boolean;
   esAnfitrion: boolean;
+  tiempos: TiemposPartida | null;
   nombres: string[];
   /** nota de ayuda si el grupo se traba */
   pista: string | null;
@@ -48,7 +50,7 @@ export const LabPantallas: React.FC<LabPantallasProps> = (p) => {
   const { lab } = p;
   if (lab.fin) {
     if (!lab.enCasa) return null;
-    return <FinalLab tiempo={`Tiempo: ${reloj(lab.fin.elapsedSec)}`} nombres={p.nombres} onVolver={p.esAnfitrion ? p.onVolver : undefined} onSalir={p.onSalir} />;
+    return <FinalLab tiempo={`Tiempo: ${reloj(lab.fin.elapsedSec)}`} nombres={p.nombres} tiempos={p.esAnfitrion ? p.tiempos : null} onVolver={p.esAnfitrion ? p.onVolver : undefined} onSalir={p.onSalir} />;
   }
   if (p.esperando) return null;
   if (lab.rol === 'capturado') return <Capturado {...p} />;

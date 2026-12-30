@@ -1,4 +1,6 @@
 import { RelojDePistas, avanceBosque, pistaBosque } from './guiaPistas';
+import { RegistroTiempos, hechosBosque } from './registroTiempos';
+import type { TiemposPartida } from '../shared/tiempos';
 import { ubicarHilos } from '../shared/guia';
 import { avanceTotal, type CierrePartida } from '../shared/cierre';
 import { ArmasSala } from './armasSala';
@@ -303,6 +305,8 @@ interface Room {
   armas: ArmasSala | null;
   /** cuenta cuanto llevan trabados en el mapa actual */
   pistas: { zona: ZonaPartida; reloj: RelojDePistas } | null;
+  /** cuanto tardan en cada paso. Se le manda al anfitrion al terminar */
+  tiempos: RegistroTiempos | null;
   matchStartedAt: number | null;
   remainingSec: number;
   players: Map<string, ServerPlayer>;
@@ -1864,6 +1868,7 @@ export class RoomManager {
         labCamara: null,
       armas: null,
       pistas: null,
+      tiempos: null,
         matchStartedAt: null,
         remainingSec: DIFFICULTY_PRESETS[difficulty].durationSec,
         players: new Map([[playerId, player]]),
@@ -2676,6 +2681,29 @@ export class RoomManager {
 
   /** Se acabo el tiempo: se mide hasta donde llegaron antes de limpiar la sala. */
   private cerrarPorTiempo(room: Room, now: number): void {
+    const r = this.hastaDonde(room);
+    const inicio = room.zonaInicial === 'historia' ? 'bosque' : room.zonaInicial;
+    const cierre: CierrePartida = { zona: room.zona, inicio, dificultad: room.difficulty, avance: avanceTotal(room.zona, inicio, r.parte), falto: r.falto };
+    this.mandarTiempos(room, 'tiempo');
+    this.resetRoomToLobby(room);
+    this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
+  }
+
+  private tickTiempos(room: Room, dtSec: number): void {
+    room.tiempos ??= new RegistroTiempos();
+    room.tiempos.tick(dtSec, room.zona, room.zona === 'laboratorio' ? (room.lab?.hechos() ?? []) : room.zona === 'pueblo' ? (room.pueblo?.hechos() ?? []) : room.puzzle ? hechosBosque(room.puzzle) : []);
+  }
+
+  private mandarTiempos(room: Room, resultado: TiemposPartida['resultado']): void {
+    if (!room.tiempos) return;
+    this.tickTiempos(room, 0);
+    const tiempos = room.tiempos.cerrar(resultado, room.difficulty, room.players.size, this.hastaDonde(room).falto);
+    room.tiempos = null;
+    const anfitrion = room.hostId ? room.players.get(room.hostId) : undefined;
+    if (anfitrion?.connected) anfitrion.sink?.send({ type: 'tiempos', tiempos });
+  }
+
+  private hastaDonde(room: Room): { parte: number; falto: string } {
     let r: { parte: number; falto: string };
     if (room.zona === 'laboratorio' && room.lab) r = room.lab.resumen();
     else if (room.zona === 'pueblo' && room.pueblo) r = room.pueblo.resumen();
@@ -2684,10 +2712,7 @@ export class RoomManager {
       r = f === 0 ? { parte: 0.95, falto: 'El camino del bosque ya estaba abierto. Solo les faltaba cruzar.' }
         : { parte: (van / total) * 0.9, falto: f === 1 ? 'Les faltó quemar un corazón para salir del bosque.' : `Les faltó quemar ${f} corazones para salir del bosque.` };
     }
-    const inicio = room.zonaInicial === 'historia' ? 'bosque' : room.zonaInicial;
-    const cierre: CierrePartida = { zona: room.zona, inicio, dificultad: room.difficulty, avance: avanceTotal(room.zona, inicio, r.parte), falto: r.falto };
-    this.resetRoomToLobby(room);
-    this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
+    return r;
   }
 
   /** Si el grupo lleva rato sin avanzar: primero suena algo en el lugar, luego llega una nota a cada lado. */
@@ -2703,6 +2728,7 @@ export class RoomManager {
     const sitio = (id: string): { x: number; y: number; z: number } => { const o = OBJETOS.find((q) => q.id === id); return o ? { x: o.x, y: o.y, z: o.z } : PORTAL; };
     const g = enBosque ? pistaBosque(room.puzzle!, room.partida!, gente, sitio, LLAVE, PORTAL) : room.lab!.pista();
     if (!g) return;
+    room.tiempos?.ayuda();
     for (const p of quienes) {
       if (p.role === 'capturado') { if (nivel === 2 && g.capturado) p.sink!.send({ type: 'pista', nivel, texto: g.capturado }); }
       else if (nivel === 1) p.sink!.send({ type: 'pista', nivel, texto: g.suena.texto, sonido: g.suena.sonido, x: g.suena.en.x, y: g.suena.en.y, z: g.suena.en.z });
@@ -2711,6 +2737,8 @@ export class RoomManager {
   }
 
   private resetRoomToLobby(room: Room): void {
+    // Si llega aqui con el registro abierto, el grupo dejo la partida a medias
+    this.mandarTiempos(room, 'salieron');
     room.pistas = null;
     room.phase = 'lobby';
     room.zona = 'bosque';
@@ -3838,6 +3866,7 @@ export class RoomManager {
       serverTime: now,
     });
     this.broadcastPuzzleState(room, undefined, 'match_victory');
+    this.mandarTiempos(room, 'ganaron');
   }
 
   private getPuebloEstadoForPlayer(room: Room, player: ServerPlayer): EstadoPueblo {
@@ -3928,6 +3957,7 @@ export class RoomManager {
         finished = true;
         continue;
       }
+      if (ev.tipo === 'pista') room.tiempos?.ayuda();
       const clientEvent: EventoPuebloCliente = ev;
       for (const p of room.players.values()) {
         if (p.connected && p.loaded && p.sink) {
@@ -5268,6 +5298,7 @@ export class RoomManager {
             if (!(room.zona === 'laboratorio' && room.lab?.controlAbierto())) {
               room.remainingSec = Math.max(0, room.remainingSec - dtSec);
             }
+            this.tickTiempos(room, dtSec);
             this.tickArmas(room, dtSec);
             this.tickPistas(room, dtSec);
 
@@ -5332,6 +5363,7 @@ export class RoomManager {
         // Bosque zone: hearts, portal, monsters, match clock, and 15 Hz world snapshot
         if (!room.puzzle?.matchVictory) {
           room.remainingSec = Math.max(0, room.remainingSec - dtSec);
+          this.tickTiempos(room, dtSec);
           this.updateHeartsAndPortal(room, dtSec, now);
           if ((room.zona as ZonaPartida) !== 'bosque') {
             continue;

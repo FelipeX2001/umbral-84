@@ -589,6 +589,7 @@ export default function App() {
             tactil={showTouchControls}
             esperando={hud.townTransitionTitle !== null || hud.townLoadingError !== null}
             esAnfitrion={isMultiplayerHost}
+            tiempos={mpState.tiempos}
             nombres={(mpState.room?.players ?? []).map((q) => q.name)}
             pista={hud.pista}
             mensajes={mpState.chatMessages}
@@ -809,6 +810,7 @@ export default function App() {
         <CierrePartida
           cierre={mpState.cierre}
           esAnfitrion={isMultiplayerHost}
+          tiempos={mpState.tiempos}
           conectados={mpState.room.players.filter((p) => p.connected).length}
           listos={mpState.room.players.filter((p) => p.connected && p.ready && !p.isHost).length}
           yoListo={Boolean(mpState.room.players.find((p) => p.id === mpState.playerId)?.ready)}

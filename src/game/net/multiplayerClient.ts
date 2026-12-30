@@ -1,5 +1,6 @@
 import type { SonidoPista } from '../../shared/guia';
 import { anotarIntento, type CierrePartida } from '../../shared/cierre';
+import { guardarTiempos, leerTiempos, type TiemposPartida } from '../../shared/tiempos';
 import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';
 import {
@@ -142,6 +143,8 @@ export interface MultiplayerClientState {
   noticeMessage: string | null;
   /** hoja de "tan cerca": hasta donde llegaron cuando se acabo el tiempo */
   cierre: CierrePartida | null;
+  /** ultima partida que se jugo siendo anfitrion */
+  tiempos: TiemposPartida | null;
 }
 
 export interface LabInicioPayload {
@@ -386,6 +389,7 @@ export class MultiplayerClient {
   private errorMessage: string | null = null;
   private noticeMessage: string | null = null;
   private cierre: CierrePartida | null = null;
+  private tiempos: TiemposPartida | null = leerTiempos();
 
   private pendingOpenMessages: ClientMessage[] = [];
   private stateSeq = 0;
@@ -468,6 +472,7 @@ export class MultiplayerClient {
       errorMessage: this.errorMessage,
       noticeMessage: this.noticeMessage,
       cierre: this.room?.phase === 'lobby' ? this.cierre : null,
+      tiempos: this.tiempos,
     };
   }
 
@@ -1346,6 +1351,12 @@ export class MultiplayerClient {
         for (const ev of this.eventListeners) {
           ev.onRoleChanged?.({ room: msg.room, role: msg.role });
         }
+        return;
+      }
+
+      case 'tiempos': {
+        this.tiempos = guardarTiempos(msg.tiempos);
+        this.emitState();
         return;
       }
 

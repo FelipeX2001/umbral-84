@@ -1,4 +1,5 @@
 import type { SonidoPista } from './guia';
+import type { TiemposPartida } from './tiempos';
 import type { CierrePartida } from './cierre';
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';
@@ -674,6 +675,7 @@ export type ServerMessage =
       chatHistory?: ChatMessage[];
       serverTime: number;
     }
+  | { type: 'tiempos'; tiempos: TiemposPartida }
   | {
       type: 'time_up';
       /** hasta donde llegaron */

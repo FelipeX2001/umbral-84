@@ -1,6 +1,6 @@
 // Umbral 84: mision del laboratorio. Corre en el servidor, una por sala. Sin three.js. Probada aparte con Node.
 // Los rescatadores tienen las manos y el capturado tiene la informacion. Todo lo puede resolver un solo rescatador.
-import type { PistaDeGrupo } from '../../../server/guiaPistas';
+import type { PistaDeGrupo } from '../../../shared/guia';
 import type { WorldCollision } from '../forest3d/worldCollision';
 import { Guardian, type EventoGuardian, type GuardianSnapshot, type JugadorGuardian } from './guardian';
 import { GUSTO_BASE, type GustosSirena } from '../../../shared/armas';

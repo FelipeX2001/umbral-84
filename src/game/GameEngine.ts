@@ -1,5 +1,5 @@
 import { capturadoBosque, capturadoLab, capturadoPrologo, capturadoPueblo, notaBosque, ubicarHilos } from '../shared/guia';
-import type { SonidoPista } from '../server/guiaPistas';
+import type { SonidoPista } from '../shared/guia';
 import * as THREE from 'three';
 import { Mando, type AccionMando } from './mando';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -267,6 +267,7 @@ export class GameEngine {
   private readonly mundoLibre = new ForestTerrainWorldAdapter([]);
   private readonly mando = new Mando({
     enMenu: () => this.mandoEnMenu(),
+    escribiendo: () => this.chatInputFocused,
     accion: (a) => this.accionMando(a),
     usar: (si) => this.usarMando(si),
     hablar: (si) => {
@@ -8374,6 +8375,7 @@ export class GameEngine {
       this.labPanel !== null ||
       this.tornMapOpenZona !== null ||
       this.controlRoomConsoleOpen ||
+      this.chatInputFocused ||
       Boolean(st?.victory || st?.cierre) ||
       (this.labActive && st?.myRole === 'capturado')
     );
@@ -8386,7 +8388,9 @@ export class GameEngine {
       return;
     }
     if (a === 'cerrar') {
-      if (this.screen === 'playing' && this.labPanel) this.cerrarPanelLab();
+      const campo = document.activeElement;
+      if (this.chatInputFocused && campo instanceof HTMLInputElement) campo.blur();
+      else if (this.screen === 'playing' && this.labPanel) this.cerrarPanelLab();
       else if (this.screen === 'playing' && this.tornMapOpenZona) this.closeTornMapPanel();
       else if (this.screen === 'playing' && this.controlRoomConsoleOpen) this.closeControlRoomConsole();
       else if (this.screen !== 'playing') document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));

@@ -1,4 +1,4 @@
-import type { SonidoPista } from '../../server/guiaPistas';
+import type { SonidoPista } from '../../shared/guia';
 import { anotarIntento, type CierrePartida } from '../../shared/cierre';
 import type { AccionArma, ArmasEstado } from '../../shared/armas';
 import { CatModelId } from '../characters';

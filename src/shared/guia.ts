@@ -4,6 +4,15 @@ import type { EstadoPrologo } from '../game/assets/prologue3d/prologo';
 import type { EstadoPueblo } from '../game/assets/town3d/townMision';
 import type { EstadoLab } from '../game/assets/lab3d/labMision';
 
+export type SonidoPista = 'metal' | 'gota' | 'reloj' | 'cristal' | 'latido' | 'chispa' | 'cajon' | 'turbina' | 'burbuja' | 'maullido' | 'respiro';
+export interface Lugar3 { x: number; y: number; z: number }
+export interface PistaDeGrupo {
+  /** nivel 1: solo los exploradores. Un ruido y una frase */
+  suena: { texto: string; sonido: SonidoPista; en: Lugar3 };
+  /** nivel 2: una nota para cada lado */
+  nota: string; capturado?: string;
+}
+
 /** Los tres corazones del bosque: cada uno tiene su acertijo. */
 export type HiloBosque = 'lago' | 'cabana' | 'mina';
 export const HILOS: HiloBosque[] = ['lago', 'cabana', 'mina'];

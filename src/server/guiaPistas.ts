@@ -1,16 +1,8 @@
 // No Maúlles: ayuda para grupos trabados. Primero algo suena en el lugar correcto; si siguen igual, llega una nota mas directa.
 import type { PublicPuzzleState } from '../shared/protocol';
 import { SOLUCION_CRISTALES, mismaHora, type Partida } from '../game/assets/forest3d/forestPuzzles';
-import { SITIOS_HILO, hiloCerca, hiloListo, hilosAbiertos } from '../shared/guia';
+import { SITIOS_HILO, hiloCerca, hiloListo, hilosAbiertos, type Lugar3, type PistaDeGrupo } from '../shared/guia';
 
-export type SonidoPista = 'metal' | 'gota' | 'reloj' | 'cristal' | 'latido' | 'chispa' | 'cajon' | 'turbina' | 'burbuja' | 'maullido' | 'respiro';
-export interface Lugar3 { x: number; y: number; z: number }
-export interface PistaDeGrupo {
-  /** nivel 1: solo los exploradores. Un ruido y una frase */
-  suena: { texto: string; sonido: SonidoPista; en: Lugar3 };
-  /** nivel 2: una nota para cada lado */
-  nota: string; capturado?: string;
-}
 type Dificultad = 'normal' | 'hard' | 'nightmare';
 const RITMO: Record<Dificultad, number> = { normal: 1, hard: 1.25, nightmare: 1.5 };
 
@@ -52,7 +44,7 @@ export function pistaBosque(p: PublicPuzzleState, partida: Partida, gente: { x: 
     return { suena: { texto: 'Un pedazo de metal suena con el viento.', sonido: 'metal', en: q }, nota: movida ? 'Alguien dejó caer una pieza de la antena. Vuelvan por ella' : `Hay una pieza de la antena en ${o.lugar}` };
   }
   const abiertos = hilosAbiertos(p); if (!abiertos.length) return null;
-  const h = cerca(gente.map((g) => ({ ...g, c: hiloCerca(p, g.x, g.z) })).sort((a, b) => (a.c?.d ?? 1e9) - (b.c?.d ?? 1e9)).slice(0, 1)).c?.hilo ?? abiertos[0];
+  const h = gente.map((g) => hiloCerca(p, g.x, g.z)).sort((a, b) => (a?.d ?? 1e9) - (b?.d ?? 1e9))[0]?.hilo ?? abiertos[0];
   if (hiloListo(p, h)) return { suena: { texto: 'Algo late entre las raíces.', sonido: 'latido', en: sitio(`corazon_${h}`) }, nota: 'Enfoquen la linterna en el corazón y no la quiten', capturado: 'Diles que enfoquen la linterna en el corazón, sin quitarla' };
   if (h === 'lago') {
     const signo = partida.ordenValvulas[p.turnedValves.length], id = (Object.keys(partida.signos) as (keyof typeof partida.signos)[]).find((v) => partida.signos[v] === signo) ?? 'valvula_1';

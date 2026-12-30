@@ -5,6 +5,8 @@ export type AccionMando =
 export interface OyenteMando {
   /** true: hay un menu, un panel o la portada en pantalla y la cruceta mueve la seleccion */
   enMenu: () => boolean;
+  /** true: esta escribiendo en el chat. El mando no mueve nada y B sale */
+  escribiendo: () => boolean;
   accion: (a: AccionMando) => void;
   usar: (si: boolean) => void;
   hablar: (si: boolean) => void;
@@ -70,6 +72,7 @@ export class Mando {
   public arma = false;
   private antes: boolean[] = [];
   private repetir = 0;
+  private sostenida = false;
   private menu = false;
 
   constructor(private readonly o: OyenteMando) {}
@@ -101,6 +104,7 @@ export class Mando {
       this.soltar();
       return;
     }
+    if (this.o.escribiendo()) { if (nuevo(B.b)) this.o.accion('cerrar'); return; }
     if (nuevo(B.start)) { this.o.accion('pausa'); return; }
 
     const [x, y] = palanca(g.axes[0] ?? 0, g.axes[1] ?? 0, 1);
@@ -108,8 +112,11 @@ export class Mando {
       const v = b[B.abajo] || y > 0.6 ? 1 : b[B.arriba] || y < -0.6 ? -1 : 0;
       const h = b[B.der] || x > 0.6 ? 1 : b[B.izq] || x < -0.6 ? -1 : 0;
       this.repetir = v || h ? this.repetir - dt : 0;
-      if ((v || h) && this.repetir <= 0) {
-        this.repetir = 0.2;
+      if (!v && !h) this.sostenida = false;
+      else if (this.repetir <= 0) {
+        // Un toque avanza uno solo; al mantenerla, sigue de corrido
+        this.repetir = this.sostenida ? 0.15 : 0.4;
+        this.sostenida = true;
         if (v) mover(v); else if (!ajustar(h)) mover(h);
       }
       if (nuevo(B.a)) {

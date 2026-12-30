@@ -1,4 +1,4 @@
-import type { SonidoPista } from '../server/guiaPistas';
+import type { SonidoPista } from './guia';
 import type { CierrePartida } from './cierre';
 import { CatModelId, isCatModelId } from '../game/characters';
 import type { SignoMapa, Zona } from '../game/assets/forest3d/forestMap';

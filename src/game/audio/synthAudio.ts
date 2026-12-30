@@ -1,4 +1,4 @@
-import type { SonidoPista } from '../../server/guiaPistas';
+import type { SonidoPista } from '../../shared/guia';
 import * as THREE from 'three';
 import { CatModelId } from '../characters';
 import { EnemyArchetype } from '../types';

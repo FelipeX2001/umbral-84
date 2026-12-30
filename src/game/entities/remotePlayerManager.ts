@@ -226,6 +226,11 @@ export class RemotePlayerManager {
     this.applyQuality(quality);
   }
 
+  /** Cuantas linternas de companeros alumbran de verdad. Una luz apagada cuesta igual que una prendida. */
+  public setLuces(n: number): void {
+    for (let i = 0; i < this.lightPool.length; i++) this.lightPool[i].spot.visible = i < n;
+  }
+
   public applyQuality(quality: QualityLevel): void {
     this.quality = quality;
     const allowShadows = quality === 'high' && !this.isSoftwareGl;

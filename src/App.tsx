@@ -14,6 +14,7 @@ import { TornMapLockPanel } from './components/TornMapLockPanel';
 import { TornMapOverlay } from './components/TornMapOverlay';
 import { TownMap } from './components/TownMap';
 import { TouchControls } from './components/TouchControls';
+import { Medidor } from './components/Medidor';
 import LogoNoMaulles from './components/LogoNoMaulles';
 import { MultiplayerClient, MultiplayerClientState } from './game/net/multiplayerClient';
 import { VoiceUiSnapshot } from './game/net/voiceChat';
@@ -267,6 +268,8 @@ export default function App() {
   const hablarLab = useCallback((si: boolean) => engineRef.current?.setVoiceTouchHold(si), []);
   const cerrarPanelLab = useCallback(() => engineRef.current?.cerrarPanelLab(), []);
 
+  const leerMedidas = useCallback(() => engineRef.current?.medidas() ?? null, []);
+
   const showTouchControls = hud.isTouchDevice;
   const isCapturedRole = hud.multiplayer?.role === 'capturado';
   const isMultiplayerHost = Boolean(
@@ -289,6 +292,8 @@ export default function App() {
     <main className="relative w-screen h-screen overflow-hidden bg-[#050811]">
       {/* Dedicated isolated WebGL canvas container (never re-mounted on HUD updates) */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+
+      {hud.settings.medidor && <Medidor leer={leerMedidas} />}
 
       {/* Atmospheric CSS vignette fallback (hidden when WebGL post-processing provides vignette) */}
       {!hud.postProcessActive && (

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CatModelId } from './characters';
+import { conLuzCompleta } from './sombreadoLigero';
 import { animateCatRig, resetCharacterRigPose, type CharacterLibrary, type CharacterRig } from './assets/characterLibrary';
 
 // Fotos del modelo 3D de cada gato: para escogerlo en la sala y para los iconos de las posturas.
@@ -55,6 +56,7 @@ export function prepararRetratos(renderer: THREE.WebGLRenderer, library: Charact
       if (rig) escena.remove(rig.root);
       rig = library.createCatRig(gato, sombra, { showFlashlight: false, castShadow: false });
       if (rig.contactShadow) rig.contactShadow.visible = false;
+      rig.modelClone.traverse((o) => { if (o instanceof THREE.Mesh) for (const m of [o.material].flat() as THREE.Material[]) conLuzCompleta(m); });
       de = gato;
       escena.add(rig.root);
     }

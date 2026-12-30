@@ -11,7 +11,7 @@ interface PanelOpcionesProps {
   onClose: () => void;
 }
 
-const CALIDAD = [['low', 'Baja'], ['medium', 'Media'], ['high', 'Alta']] as const;
+const CALIDAD = [['auto', 'Automática'], ['low', 'Baja'], ['medium', 'Media'], ['high', 'Alta']] as const;
 const VISTA = [['third_person', 'Tercera persona'], ['first_person', 'Primera persona']] as const;
 const VOZ = [['ptt', 'Mantener para hablar'], ['open', 'Micrófono abierto']] as const;
 const SI_NO = [['si', 'Sí'], ['no', 'No']] as const;
@@ -54,7 +54,17 @@ export const PanelOpciones: React.FC<PanelOpcionesProps> = ({ settings: s, tacti
     {
       id: 'imagen', titulo: 'Imagen', resumen: `Calidad ${nombreDe(CALIDAD, s.quality).toLowerCase()}${s.qualityAuto ? ' automática' : ''}`, Icono: Monitor,
       contenido: (
-        <Elegir nombre="Calidad gráfica" detalle={s.qualityAuto ? 'Se ajusta sola' : 'Elegida por ti'} valor={s.quality} opciones={CALIDAD} onElegir={(quality) => poner({ quality, qualityAuto: false })} />
+        <>
+          <Elegir
+            nombre="Calidad gráfica"
+            detalle={s.qualityAuto ? `Ahora: ${nombreDe(CALIDAD, s.quality).toLowerCase()}` : 'Elegida por ti'}
+            valor={s.qualityAuto ? 'auto' : s.quality}
+            opciones={CALIDAD}
+            onElegir={(q) => poner(q === 'auto' ? { qualityAuto: true } : { quality: q, qualityAuto: false })}
+          />
+          {tactil && <p className="pm-nota">Baja usa luces y materiales simples y va a 30 cuadros por segundo: calienta menos el celular.</p>}
+          <Elegir nombre="Medidor de rendimiento" valor={s.medidor ? 'si' : 'no'} opciones={SI_NO} onElegir={(v) => poner({ medidor: v === 'si' })} />
+        </>
       ),
     },
     {

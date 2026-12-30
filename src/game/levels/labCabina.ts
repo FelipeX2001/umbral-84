@@ -1,4 +1,5 @@
 // No Maúlles: el cuarto del capturado en el laboratorio. Escena y camara propias. Todo se mira y se toca: corcho, monitor, plano, relojes, grabadora, telefono y palancas.
+import { conLuzCompleta } from '../sombreadoLigero';
 import * as THREE from 'three';
 import { CAMARAS_LAB, PARLANTES, PUERTAS, TELEFONOS, pisoDe } from '../assets/lab3d/labLayout';
 import { PUERTAS_CAPTURADO, type AccionLab, type EstadoLab } from '../assets/lab3d/labMision';
@@ -77,7 +78,7 @@ export class LabCabina {
     const E = this.escena, bajo = calidad === 'low';
     this.pantalla = new THREE.WebGLRenderTarget(bajo ? 512 : 896, bajo ? 288 : 504, { type: THREE.HalfFloatType, samples: bajo ? 0 : 2 });
     E.background = new THREE.Color(0x070a0a);
-    const mat = (p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial => { const m = new THREE.MeshStandardMaterial(p); this.mats.add(m); return m; };
+    const mat = (p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial => { const m = new THREE.MeshStandardMaterial(p); if (!bajo) conLuzCompleta(m); this.mats.add(m); return m; };
     const plana = (p: THREE.MeshBasicMaterialParameters): THREE.MeshBasicMaterial => { const m = new THREE.MeshBasicMaterial(p); this.mats.add(m); return m; };
     const pon = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, en: THREE.Object3D = E): THREE.Mesh => { this.geos.add(geo); const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = !bajo; en.add(o); return o; };
     const caja = (w: number, h: number, d: number): THREE.BoxGeometry => new THREE.BoxGeometry(w, h, d);

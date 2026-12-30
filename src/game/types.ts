@@ -103,6 +103,8 @@ export interface GameSettings {
   controlSize: number;
   controlOpacity: number;
   controlsLeftHanded: boolean;
+  /** medidor de rendimiento en pantalla */
+  medidor?: boolean;
 }
 
 export interface DebugStats {

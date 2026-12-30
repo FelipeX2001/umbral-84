@@ -1,3 +1,5 @@
+import { Medicion, aprenderCalidad, esAndroid, nombreGpu, olvidarCalidad, topeFps, type Medidas } from './rendimiento';
+import { instalarSombreadoLigero } from './sombreadoLigero';
 import type { Tema } from './audio/musicaIndice';
 import { prepararRetratos } from './retratos';
 import { LlegadaSala, PASOS_SALA } from './levels/llegadaSala';
@@ -131,6 +133,7 @@ import { TitleScene } from './scenes/titleScene';
 import {
 
   loadProgress,
+  detectDefaultQuality,
   loadSettings,
   saveProgress,
   saveSettings,
@@ -173,6 +176,9 @@ function normalizeAngle(rad: number): number {
 const MAX_FLASHLIGHT_TWIST_RAD = THREE.MathUtils.degToRad(70);
 
 ubicarHilos(OBJETOS);
+
+/** Cuanta luz suave repone el modo ligero por la que daba el mapa de ambiente */
+const RELLENO_LIGERO = 5.5;
 
 export class GameEngine {
   private readonly container: HTMLElement;
@@ -300,6 +306,51 @@ export class GameEngine {
   private localCarriedPieceId: PieceId | null = null;
   private localCarriedPieceNode: THREE.Object3D | null = null;
   private soltarRetratos: () => void = () => {};
+  /** mapa de ambiente: da reflejos y una luz suave a todo. El modo ligero lo cambia por luzRelleno */
+  private readonly entorno: THREE.Texture;
+  private readonly luzRelleno = new THREE.AmbientLight(0xe8f1ff, 0);
+  private lucesRemotas = 0;
+  private readonly medicion = new Medicion();
+
+  /**
+   * Deja en la escena solo las luces que hacen falta. Una luz en cero cuesta lo mismo que una prendida,
+   * porque la grafica la calcula en cada punto. Se llama en cada cuadro: si nada cambia, no hace nada.
+   */
+  private configurarLuces(): void {
+    const ligero = this.activeQuality === 'low';
+    const sala = ligero && (this.controlRoomActive || (this.isWarmingShaders && this.controlRoom?.group.visible === true));
+    this.scene.environment = ligero ? null : this.entorno;
+    this.luzRelleno.intensity = ligero ? this.scene.environmentIntensity * RELLENO_LIGERO * (this.labActive ? 1.6 : 1) : 0;
+    this.moonLight.visible = !sala;
+    this.flashlight.visible = !sala;
+    this.level2OtherSide?.setLuces(ligero ? 1 : 4);
+    this.townStage?.setLuces(ligero ? 1 : 4);
+    // El agua es casi solo reflejo: sin el mapa de ambiente se ve negra, asi que ella si lo conserva
+    this.level1Scene.ponerReflejoAgua(ligero ? this.entorno : null, this.scene.environmentIntensity);
+    for (const l of this.level1Scene.poolLights) l.visible = !(ligero && this.prologoActive);
+    const st = this.isMultiplayer ? this.mpClient?.getState() : null, room = st?.room;
+    if (!room || room.phase === 'lobby') this.lucesRemotas = 0;
+    else {
+      // Solo sube durante la partida: bajar obligaria a compilar otra vez a mitad de juego
+      const otros = room.players.filter((p) => p.id !== st?.playerId && p.role !== 'capturado').length;
+      this.lucesRemotas = Math.max(this.lucesRemotas, Math.min(4, otros));
+    }
+    this.remotePlayers.setLuces(sala ? 0 : ligero ? Math.min(1, this.lucesRemotas) : this.lucesRemotas);
+  }
+
+  public medidas(): Medidas {
+    const { promedio, bajo, segundos } = this.medicion.resumen(), tope = topeFps(this.isTouchDevice, this.activeQuality);
+    const meta = tope || 60, tam = this.renderer.getDrawingBufferSize(this._tamPantalla);
+    let luces = 0;
+    this.scene.traverseVisible((o) => { if (o instanceof THREE.Light && !(o instanceof THREE.AmbientLight)) luces++; });
+    return {
+      fps: this.liveFps, promedio, bajo, segundos, tope, cpuMs: this.medicion.cpu, calidad: this.activeQuality, auto: this.settings.qualityAuto,
+      pantalla: `${tam.x}x${tam.y}`, dibujos: this.renderer.info.render.calls, triangulos: this.renderer.info.render.triangles, luces, gpu: nombreGpu(),
+      freno: this.liveFps >= meta * 0.88 ? 'ninguno' : this.medicion.cpu > (1000 / Math.max(1, this.liveFps)) * 0.6 ? 'procesador' : 'grafica',
+    };
+  }
+  private readonly _tamPantalla = new THREE.Vector2();
+
   private temaActual(): Tema | null {
     if (!this.isMultiplayer || (this.screen !== 'playing' && this.screen !== 'paused')) return null;
     if (this.labActive) return this.labEstado?.etapa === 'pelea' ? 'jefe' : this.controlRoomActive ? 'sala' : 'lab';
@@ -683,6 +734,7 @@ export class GameEngine {
       },
     });
 
+    instalarSombreadoLigero();
     // 1. Renderer setup with modern PBR pipeline & software-WebGL guard
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -719,7 +771,9 @@ export class GameEngine {
     this.scene.fog = this.sceneFog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.entorno = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.activeQuality === 'low' ? null : this.entorno;
+    this.scene.add(this.luzRelleno);
     this.scene.environmentIntensity = 0.24;
     pmrem.dispose();
 
@@ -878,6 +932,7 @@ export class GameEngine {
    * immediately restores the previous render target before awaiting completion.
    */
   private compilarEscena(): Promise<void> {
+    this.configurarLuces();
     const compileNow = (): Promise<void> => {
       if (typeof this.renderer.compileAsync === 'function') {
         return this.renderer.compileAsync(this.scene, this.camera).then(() => undefined);
@@ -1057,9 +1112,7 @@ export class GameEngine {
     excluidos.add(this.textures.sporeParticle);
     excluidos.add(this.textures.contactShadow);
     excluidos.add(this.textures.softHalo);
-    if (this.scene.environment instanceof THREE.Texture) {
-      excluidos.add(this.scene.environment);
-    }
+    excluidos.add(this.entorno);
 
     // Cats (by reference)
     this.collectObjectGpuRefs(this.playerRig.root, excluidos);
@@ -1102,9 +1155,7 @@ export class GameEngine {
     excluidos.add(this.textures.sporeParticle);
     excluidos.add(this.textures.contactShadow);
     excluidos.add(this.textures.softHalo);
-    if (this.scene.environment instanceof THREE.Texture) {
-      excluidos.add(this.scene.environment);
-    }
+    excluidos.add(this.entorno);
 
     this.collectObjectGpuRefs(this.playerRig.root, excluidos);
     this.collectObjectGpuRefs(this.fpHandRig.root, excluidos);
@@ -6725,6 +6776,8 @@ export class GameEngine {
     this.controlRoomStaticBurst = withArrivalStatic ? 1.0 : 0;
 
     // Hide forest and other scenes; keep only control room & local cat visible
+    // Entrando directo a un capitulo, la portada seguia dibujandose (con sus luces) detras de la sala
+    if (this.titleScene.group.visible) this.titleScene.leave(this.level1Scene, this.camera, this.audio);
     this.level1Scene.group.visible = false;
     if (this.level2OtherSide) {
       this.level2OtherSide.group.visible = false;
@@ -7777,6 +7830,14 @@ export class GameEngine {
       if (nextPatch.qualityAuto === undefined) {
         nextPatch.qualityAuto = false;
       }
+    }
+
+    if (nextPatch.medidor) this.medicion.borrar();
+    if (nextPatch.quality !== undefined || nextPatch.qualityAuto === true) this.medicion.borrar();
+    if (nextPatch.qualityAuto === true && nextPatch.quality === undefined) {
+      // Volver a automatica: empieza de cero, sin lo aprendido
+      olvidarCalidad();
+      nextPatch.quality = detectDefaultQuality(this.isSoftwareGl, this.isTouchDevice);
     }
 
     const prevPostEnabled = Boolean(this.postProcess?.isEnabled());
@@ -10839,6 +10900,34 @@ export class GameEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private segundosCriticos = 0;
+
+  /** Android se ajusta antes; computador y iPhone siguen con los valores de siempre. */
+  private umbralesFps(): { [K in keyof typeof ADAPTIVE_RES]: number } & { critico: number } {
+    if (this.isTouchDevice && this.activeQuality === 'low') {
+      // Con tope de 30 no se puede saber si sobra fuerza: solo sube despues de mucho rato parejo
+      return { ...ADAPTIVE_RES, downFpsThreshold: 24, downHoldSeconds: 2, changeCooldownSeconds: 3, upFpsThreshold: 28.5, upHoldSeconds: 90, critico: 0 };
+    }
+    if (this.isTouchDevice && esAndroid()) {
+      return { ...ADAPTIVE_RES, downFpsThreshold: 36, downHoldSeconds: 2, changeCooldownSeconds: 2.5, upFpsThreshold: 44, tierDownFpsThreshold: 30, tierDownHoldSeconds: 3, critico: 22 };
+    }
+    return { ...ADAPTIVE_RES, critico: 0 };
+  }
+
+  /** Baja la calidad y lo recuerda unos dias, para que la siguiente partida ya arranque bien. */
+  private bajarCalidad(q: QualityLevel, nowSec: number): void {
+    this.resScaleIndex = 0;
+    this.segundosCriticos = 0;
+    this.lastResActionWasUp = false;
+    this.lastScaleChangeAtSec = nowSec;
+    // Al recompilar hay un tiron: no cuenta como lentitud
+    this.sceneSettledAtSec = nowSec + ADAPTIVE_RES.sceneSettleSeconds;
+    this.settings = { ...this.settings, quality: q };
+    if (this.isTouchDevice && esAndroid()) aprenderCalidad(q);
+    this.applyQualityTier(q);
+    this.emitHud();
+  }
+
   private monitorSustainedFps(rawDt: number): void {
     const nowSec = performance.now() / 1000;
     const isLoading = this.mapLoadingProgress !== null || this.isWarmingShaders;
@@ -10877,31 +10966,39 @@ export class GameEngine {
     this.fpsSampleFrames = 0;
 
     const lastScaleIdx = RESOLUTION_SCALE_STEPS.length - 1;
-    const canChangeScale = nowSec - this.lastScaleChangeAtSec >= ADAPTIVE_RES.changeCooldownSeconds;
+    const u = this.umbralesFps();
+    const canChangeScale = nowSec - this.lastScaleChangeAtSec >= u.changeCooldownSeconds;
+
+    // Muy por debajo de lo jugable: directo al modo ligero, sin pasar por cada escalon
+    this.segundosCriticos = fps < u.critico && this.activeQuality !== 'low' ? this.segundosCriticos + sampleSec : 0;
+    if (this.segundosCriticos >= 3) {
+      this.bajarCalidad('low', nowSec);
+      return;
+    }
 
     if (this.resScaleIndex < lastScaleIdx) {
       this.tierLowFpsSeconds = 0;
-      if (fps < ADAPTIVE_RES.downFpsThreshold) {
+      if (fps < u.downFpsThreshold) {
         this.lowFpsSeconds += sampleSec;
         this.highFpsSeconds = 0;
-        if (canChangeScale && this.lowFpsSeconds >= ADAPTIVE_RES.downHoldSeconds) {
+        if (canChangeScale && this.lowFpsSeconds >= u.downHoldSeconds) {
           this.resScaleIndex += 1;
           if (this.lastResActionWasUp) {
-            this.resUpscaleBlockedUntilSec = nowSec + ADAPTIVE_RES.upscaleBlockAfterDropSeconds;
+            this.resUpscaleBlockedUntilSec = nowSec + u.upscaleBlockAfterDropSeconds;
           }
           this.lastResActionWasUp = false;
           this.lastScaleChangeAtSec = nowSec;
           this.lowFpsSeconds = 0;
           this.applyResolutionSize();
         }
-      } else if (fps > ADAPTIVE_RES.upFpsThreshold) {
+      } else if (fps > u.upFpsThreshold) {
         this.lowFpsSeconds = 0;
         this.highFpsSeconds += sampleSec;
         if (
           canChangeScale &&
           this.resScaleIndex > 0 &&
           nowSec >= this.resUpscaleBlockedUntilSec &&
-          this.highFpsSeconds >= ADAPTIVE_RES.upHoldSeconds
+          this.highFpsSeconds >= u.upHoldSeconds
         ) {
           this.resScaleIndex -= 1;
           this.lastResActionWasUp = true;
@@ -10917,14 +11014,14 @@ export class GameEngine {
     }
 
     // Already at lowest extra scale (0.76): can upscale if FPS > 50, or drop quality tier for session if < 25 for 4 s
-    if (fps > ADAPTIVE_RES.upFpsThreshold) {
+    if (fps > u.upFpsThreshold) {
       this.lowFpsSeconds = 0;
       this.tierLowFpsSeconds = 0;
       this.highFpsSeconds += sampleSec;
       if (
         canChangeScale &&
         nowSec >= this.resUpscaleBlockedUntilSec &&
-        this.highFpsSeconds >= ADAPTIVE_RES.upHoldSeconds
+        this.highFpsSeconds >= u.upHoldSeconds
       ) {
         this.resScaleIndex -= 1;
         this.lastResActionWasUp = true;
@@ -10932,16 +11029,12 @@ export class GameEngine {
         this.highFpsSeconds = 0;
         this.applyResolutionSize();
       }
-    } else if (fps < ADAPTIVE_RES.tierDownFpsThreshold && this.activeQuality !== 'low') {
+    } else if (fps < u.tierDownFpsThreshold && this.activeQuality !== 'low') {
       this.highFpsSeconds = 0;
       this.tierLowFpsSeconds += sampleSec;
-      if (canChangeScale && this.tierLowFpsSeconds >= ADAPTIVE_RES.tierDownHoldSeconds) {
+      if (canChangeScale && this.tierLowFpsSeconds >= u.tierDownHoldSeconds) {
         const nextQuality: QualityLevel = this.activeQuality === 'high' ? 'medium' : 'low';
-        // Session-only fallback: do NOT persist to player preferences (localStorage)
-        this.resScaleIndex = 0;
-        this.lastResActionWasUp = false;
-        this.lastScaleChangeAtSec = nowSec;
-        this.applyQualityTier(nextQuality);
+        this.bajarCalidad(nextQuality, nowSec);
       }
     } else {
       this.highFpsSeconds = 0;
@@ -10952,6 +11045,12 @@ export class GameEngine {
   private readonly tick = () => {
     if (this.disposed) return;
     const now = performance.now();
+    // Tope de cuadros en celulares. El margen evita saltarse uno por milesimas
+    const tope = topeFps(this.isTouchDevice, this.activeQuality);
+    if (tope > 0 && now - this.lastTimestamp < 1000 / tope - 3) {
+      this.scheduleNextFrame();
+      return;
+    }
     const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
     const dt = Math.min(0.08, rawDt);
     this.lastTimestamp = now;
@@ -11007,6 +11106,10 @@ export class GameEngine {
             activeWorld ? !activeWorld.hasLineOfSight(a.x, a.y, a.z, b.x, b.y, b.z) : false,
         });
       }
+      this.configurarLuces();
+      // Con efectos hay varias pasadas por cuadro: el medidor las suma todas
+      this.renderer.info.autoReset = !this.settings.medidor;
+      if (this.settings.medidor) this.renderer.info.reset();
       if (this.labCabina && this.labActive) {
         this.dibujarCabinaLab();
       } else if (this.postProcess?.isEnabled()) {
@@ -11024,6 +11127,7 @@ export class GameEngine {
         this.logGpuMetrics('despertar', 'despertar');
       }
       this.monitorSustainedFps(rawDt);
+      if (this.settings.medidor) this.medicion.cuadro(rawDt * 1000, performance.now() - now);
     }
 
     this.hudEmitAccum += dt;

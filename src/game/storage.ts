@@ -1,3 +1,4 @@
+import { calidadAprendida, celularModesto } from './rendimiento';
 import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
 import { CameraViewMode, GameSettings, QualityLevel, SavedProgress, VoiceMode } from './types';
 
@@ -35,6 +36,9 @@ export function detectDefaultQuality(
   isTouchDevice: boolean,
 ): QualityLevel {
   if (isSoftwareGl) return 'low';
+  const aprendida = calidadAprendida();
+  if (aprendida) return aprendida;
+  if (isTouchDevice && celularModesto()) return 'low';
   const lowCores =
     typeof navigator !== 'undefined' &&
     typeof navigator.hardwareConcurrency === 'number' &&
@@ -73,7 +77,8 @@ export function loadSettings(
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    const savedQuality = isQualityLevel(parsed.quality) ? parsed.quality : defaults.quality;
+    // En automatica manda lo que se detecta y lo aprendido, no lo que quedo guardado de otra version
+    const savedQuality = parsed.qualityAuto === false && isQualityLevel(parsed.quality) ? parsed.quality : defaults.quality;
     return {
       quality: isSoftwareGl ? 'low' : savedQuality,
       qualityAuto:
@@ -106,6 +111,7 @@ export function loadSettings(
           ? clamp(parsed.controlOpacity, 0.35, 1)
           : defaults.controlOpacity,
       controlsLeftHanded: parsed.controlsLeftHanded === true,
+      medidor: parsed.medidor === true,
     };
   } catch {
     return defaults;
@@ -149,6 +155,7 @@ export function saveSettings(
         : current.controlOpacity,
     controlsLeftHanded:
       typeof patch.controlsLeftHanded === 'boolean' ? patch.controlsLeftHanded : current.controlsLeftHanded,
+    medidor: typeof patch.medidor === 'boolean' ? patch.medidor : current.medidor,
   };
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));

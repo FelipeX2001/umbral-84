@@ -446,6 +446,11 @@ export class TownStage {
     this.applyTextureAnisotropy();
   }
 
+  /** Lamparas cercanas que alumbran de verdad. El resto solo se ve prendido. */
+  public setLuces(n: number): void {
+    for (let i = 0; i < this.pooledLights.length; i++) this.pooledLights[i].visible = i < n;
+  }
+
   public setQuality(quality: QualityLevel): void {
     this.quality = quality;
     this.applyTextureAnisotropy();

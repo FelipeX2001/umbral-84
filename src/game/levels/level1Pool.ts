@@ -1994,6 +1994,11 @@ export class Level1PoolScene {
     }
   }
 
+  public ponerReflejoAgua(mapa: THREE.Texture | null, fuerza: number): void {
+    this.waterMat.envMap = mapa;
+    if (mapa) this.waterMat.envMapIntensity = fuerza;
+  }
+
   public setWaterStill(still: boolean): void {
     this.waterStill = still;
     if (still) {

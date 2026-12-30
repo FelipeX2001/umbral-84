@@ -1831,8 +1831,8 @@ export class RoomManager {
         zona: 'bosque',
         zonaInicial:
           msg.zonaInicial === 'laboratorio' && !LAB_TRAS_PUEBLO
-            ? 'bosque'
-            : (msg.zonaInicial ?? 'bosque'),
+            ? 'historia'
+            : (msg.zonaInicial ?? 'historia'),
         difficulty,
         vozAtraeMonstruos: true,
         hostId: playerId,
@@ -2314,7 +2314,7 @@ export class RoomManager {
           return;
         }
 
-        if (room.zonaInicial !== 'bosque') {
+        if (room.zonaInicial === 'pueblo' || room.zonaInicial === 'laboratorio') {
           this.startDirectZonaMatch(room, now);
         } else {
           this.beginLoadingPhase(room, now);
@@ -2684,7 +2684,8 @@ export class RoomManager {
       r = f === 0 ? { parte: 0.95, falto: 'El camino del bosque ya estaba abierto. Solo les faltaba cruzar.' }
         : { parte: (van / total) * 0.9, falto: f === 1 ? 'Les faltó quemar un corazón para salir del bosque.' : `Les faltó quemar ${f} corazones para salir del bosque.` };
     }
-    const cierre: CierrePartida = { zona: room.zona, inicio: room.zonaInicial, dificultad: room.difficulty, avance: avanceTotal(room.zona, room.zonaInicial, r.parte), falto: r.falto };
+    const inicio = room.zonaInicial === 'historia' ? 'bosque' : room.zonaInicial;
+    const cierre: CierrePartida = { zona: room.zona, inicio, dificultad: room.difficulty, avance: avanceTotal(room.zona, inicio, r.parte), falto: r.falto };
     this.resetRoomToLobby(room);
     this.broadcastToRoom(room, { type: 'time_up', cierre, room: this.serializeRoom(room, now), serverTime: now });
   }
@@ -2926,6 +2927,13 @@ export class RoomManager {
       catId: p.catId,
       isCaptured: p.id === capturado.id,
     }));
+
+    // Capítulo 2 directo: el mapa ya cargó, así que no hay piscina ni prólogo
+    if (room.zonaInicial === 'bosque') {
+      room.prologoHecho = true;
+      this.transitionIntroToPlaying(room, now);
+      return;
+    }
 
     const spawns: Record<string, { x: number; y: number; z: number; yaw: number }> = {};
     for (const p of room.players.values()) {

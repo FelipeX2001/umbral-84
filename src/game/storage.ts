@@ -1,5 +1,5 @@
 import { DEFAULT_PLAYER_CAT, isCatModelId } from './characters';
-import { CameraViewMode, GameSettings, LevelId, QualityLevel, SavedProgress, VoiceMode } from './types';
+import { CameraViewMode, GameSettings, QualityLevel, SavedProgress, VoiceMode } from './types';
 
 const STORAGE_KEY = 'umbral84_progress_v1';
 const SETTINGS_STORAGE_KEY = 'umbral84_settings_v1';
@@ -188,12 +188,4 @@ export function saveProgress(patch: Partial<SavedProgress>): SavedProgress {
     // Ignore storage quota errors in private contexts
   }
   return next;
-}
-
-export function clearCheckpointProgress(levelId: LevelId = 'level2_forest'): SavedProgress {
-  return saveProgress({
-    levelId,
-    checkpointId: null,
-    hasBat: false,
-  });
 }

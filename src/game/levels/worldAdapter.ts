@@ -16,9 +16,9 @@ export interface WorldMoveResult {
 }
 
 /**
- * Common spatial/collision interface shared by both Level 2 maps:
- * - Legacy Bosque Invertido (ForestTerrainWorldAdapter wrapping terrain.ts)
- * - New El Otro Lado open forest + house (CollisionWorldAdapter wrapping WorldCollision)
+ * Common spatial/collision interface:
+ * - ForestTerrainWorldAdapter: plain ground, used when no map is loaded (captured player)
+ * - CollisionWorldAdapter: every real map (forest, town, lab) wrapping WorldCollision
  */
 export interface WorldAdapter {
   readonly kind: 'legacy_forest' | 'collision_world';
@@ -89,8 +89,7 @@ export interface WorldAdapter {
 }
 
 /**
- * Wraps the existing Level 2 terrain & circle obstacle helpers without changing
- * any behavior in the legacy Bosque Invertido level.
+ * Plain terrain & circle obstacle helpers.
  */
 export class ForestTerrainWorldAdapter implements WorldAdapter {
   public readonly kind = 'legacy_forest' as const;

@@ -10,7 +10,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
     id: 'level1_pool',
     order: 1,
     title: 'Capítulo 1 · La Piscina',
-    subtitle: 'Intro cinematográfica',
+    subtitle: 'Desde el principio',
     implemented: true,
     description:
       'Noche de verano de 1984. Una visita solitaria a la piscina municipal se tuerce cuando las luces parpadean y un demonio emerge del fondo.',
@@ -24,32 +24,14 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
       hemiGroundColor: 0x070b12,
     },
   },
-  level2_forest: {
-    id: 'level2_forest',
-    order: 2,
-    title: 'Capítulo 2 · Bosque Invertido',
-    subtitle: 'Jugable',
-    implemented: true,
-    description:
-      'Tras escapar de la guarida en el Umbral, cruza el sendero entre la niebla con la linterna, evita a las criaturas y alcanza la grieta hacia el pueblo.',
-    plannedEnemies: ['slow_heavy', 'fast_weak', 'phantom'],
-    environmentMood: {
-      fogColor: 0x060b16,
-      fogDensity: 0.044,
-      skyColor: 0x050912,
-      keyLightColor: 0x7dd3fc,
-      hemiSkyColor: 0x1e3a5f,
-      hemiGroundColor: 0x070a10,
-    },
-  },
   level2_other_side: {
     id: 'level2_other_side',
     order: 2,
-    title: 'El Otro Lado · Mapa nuevo (prueba)',
-    subtitle: 'Exploración',
+    title: 'Capítulo 2 · Bosque Invertido',
+    subtitle: 'De 2 a 5 jugadores',
     implemented: true,
     description:
-      'Casa con piscina y bosque abierto de 190 x 230 m en modo de exploración y recorrido.',
+      'La casa del otro lado y un bosque enorme. Enciendan la torre de radio y quemen los corazones de raíz.',
     plannedEnemies: [],
     environmentMood: {
       fogColor: 0x071020,
@@ -100,7 +82,7 @@ export const LEVEL_BLUEPRINTS: Record<LevelId, LevelBlueprint> = {
 
 export const ORDERED_LEVELS: LevelBlueprint[] = [
   LEVEL_BLUEPRINTS.level1_pool,
-  LEVEL_BLUEPRINTS.level2_forest,
+  LEVEL_BLUEPRINTS.level2_other_side,
   LEVEL_BLUEPRINTS.level3_town,
   LEVEL_BLUEPRINTS.level4_lab,
 ];

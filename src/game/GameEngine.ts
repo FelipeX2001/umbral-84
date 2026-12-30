@@ -1,6 +1,7 @@
 import { capturadoBosque, capturadoLab, capturadoPrologo, capturadoPueblo, notaBosque, ubicarHilos } from '../shared/guia';
 import type { SonidoPista } from '../server/guiaPistas';
 import * as THREE from 'three';
+import { Mando, type AccionMando } from './mando';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   animateCatRig,
@@ -15,7 +16,7 @@ import {
   setCharacterRigFirstPersonHidden,
 } from './assets/characterLibrary';
 import { createVolumetricBeamMaterial, setBeamMaterialOpacity } from './assets/fxShaders';
-import { INICIO, LAGO, LLAVE, OBJETOS, PORTAL, PUNTOS_PRUEBA, puntoDe } from './assets/forest3d/forestLayout';
+import { INICIO, LAGO, LLAVE, OBJETOS, PORTAL, puntoDe } from './assets/forest3d/forestLayout';
 import { WorldCollision } from './assets/forest3d/worldCollision';
 import {
   crearColisionesPrologo,
@@ -43,28 +44,22 @@ import type { AccionLab, EstadoLab } from './assets/lab3d/labMision';
 import { createProceduralTextures, ProceduralTextureSet } from './assets/textures';
 import { RetroSynthAudio } from './audio/synthAudio';
 import {
-  BAT_BALANCE,
   CAMERA_BALANCE,
   FLASHLIGHT_BALANCE,
-  PHANTOM_BALANCE,
   PLAYER_BALANCE,
 } from './balance';
 import {
-  CAT_ROSTER,
   CatModelId,
   getAllyCatId,
   getCatProfile,
 } from './characters';
 import { CinematicPlayer, easeInOutCubic, easeOutCubic, smoothstep } from './cinematics/cinematicPlayer';
 import {
-  createIntroShots,
   createMultiplayerPoolIntroShots,
   IntroCastConfig,
   IntroCinematicContext,
   IntroSceneMode,
 } from './cinematics/introSequence';
-import { AllyAgent } from './entities/allyAgent';
-import { EnemyAgent, PlayerPerceptionInput } from './entities/enemyAgent';
 import { MonsterView } from './entities/monsterView';
 import { RemotePlayerManager } from './entities/remotePlayerManager';
 import {
@@ -74,7 +69,6 @@ import {
   ControlRoomLevel,
 } from './levels/controlRoom';
 import { buildSinglePlayerIntroCast, Level1PoolScene } from './levels/level1Pool';
-import { ActiveEnemyTrailInput, Level2ForestScene } from './levels/level2Forest';
 import { HidingSpotController, Level2OtherSideScene } from './levels/level2OtherSide';
 import { PrologueStage } from './levels/prologueStage';
 import { LEVEL_BLUEPRINTS } from './levels/registry';
@@ -85,7 +79,7 @@ import { ARMAS, type AccionArma, type ArmasEstado } from '../shared/armas';
 import { HIDRANTES } from './assets/town3d/townLayout';
 import { LabCabina, type ZonaCabina } from './levels/labCabina';
 import { prefetchTownBuffers, TownStage } from './levels/townStage';
-import { CollisionWorldAdapter, WorldAdapter } from './levels/worldAdapter';
+import { CollisionWorldAdapter, ForestTerrainWorldAdapter, type WorldAdapter } from './levels/worldAdapter';
 import { MultiplayerClient, type LabInicioPayload } from './net/multiplayerClient';
 import {
   MedidaVoz,
@@ -130,7 +124,7 @@ import {
 } from './quality';
 import { TitleScene } from './scenes/titleScene';
 import {
-  clearCheckpointProgress,
+
   loadProgress,
   loadSettings,
   saveProgress,
@@ -172,18 +166,6 @@ function normalizeAngle(rad: number): number {
 }
 
 const MAX_FLASHLIGHT_TWIST_RAD = THREE.MathUtils.degToRad(70);
-const SELECT_TRANSITION_DURATION = 0.35;
-
-interface ShowcaseCatEntry {
-  id: CatModelId;
-  accentColor: THREE.Color;
-  rig: CharacterRig;
-  hitbox: THREE.Mesh;
-  baseX: number;
-  baseZ: number;
-  baseYaw: number;
-  selectWeight: number;
-}
 
 ubicarHilos(OBJETOS);
 
@@ -214,7 +196,6 @@ export class GameEngine {
   // Level scenes, shared gameplay actors container, 3D cover scene & 3D character selector showcase
   private level1Scene: Level1PoolScene;
   private prologueStage: PrologueStage;
-  private level2Scene: Level2ForestScene;
   private level2OtherSide: Level2OtherSideScene | null = null;
   private controlRoom: ControlRoomLevel | null = null;
   private controlRoomLoadPromise: Promise<boolean> | null = null;
@@ -239,45 +220,12 @@ export class GameEngine {
   private mapLoadingLabel = '';
   private mapLoadingError: string | null = null;
   private titleScene: TitleScene;
-  private characterSelectGroup = new THREE.Group();
-  private showcaseCats: ShowcaseCatEntry[] = [];
-  private selectPickTargets: THREE.Object3D[] = [];
-  private selectHaloMesh!: THREE.Mesh;
-  private selectHaloMat!: THREE.MeshBasicMaterial;
-  private selectSpotLight!: THREE.SpotLight;
-  private selectSpotTarget = new THREE.Object3D();
-  private selectBeamCone!: THREE.Mesh;
-  private selectCamX = 0;
-  private selectCamZ = 12.6;
-  private selectLookX = 0;
-  private selectedDragYaw = 0;
 
   // Smooth camera glide from Title diving board -> Character Select south deck
-  private titleToSelectActive = false;
-  private titleToSelectElapsed = 0;
-  private readonly titleToSelectDuration = 0.95;
-  private readonly glideStartPos = new THREE.Vector3();
-  private readonly glideStartLook = new THREE.Vector3();
-  private readonly glideEndPos = new THREE.Vector3();
-  private readonly glideEndLook = new THREE.Vector3();
-  private readonly glideMidPos = new THREE.Vector3();
-  private readonly glideCurPos = new THREE.Vector3();
-  private readonly glideCurLook = new THREE.Vector3();
-  private glideStartFov = 52;
-  private glideStartOffsetX = 0;
-  private glideStartOffsetY = 0;
 
   // Character select pointer drag state
-  private selectPointerActive = false;
-  private selectPointerId = -1;
-  private selectDownX = 0;
-  private selectDownY = 0;
-  private selectLastX = 0;
-  private selectDidDrag = false;
-  private selectDragHitSelected = false;
 
   // Shot-based 48s single-player intro & 31s multiplayer pool intro players
-  private introPlayer: CinematicPlayer<IntroCinematicContext>;
   private mpIntroPlayer: CinematicPlayer<IntroCinematicContext>;
   private introContext: IntroCinematicContext;
 
@@ -285,16 +233,12 @@ export class GameEngine {
   private selectedCatId: CatModelId;
   private appliedCatId: CatModelId;
   private playerName: string;
-  private allyCatId: CatModelId;
-  private allyName: string;
 
   // Gameplay actors (Level 2)
   private playerRig: CharacterRig;
   private fpHandRig: FirstPersonHandRig;
   private playerCastsShadow = true;
   private playerHiddenInFp = false;
-  private ally: AllyAgent;
-  private enemies: EnemyAgent[] = [];
   private remotePlayers!: RemotePlayerManager;
   private monsterView!: MonsterView;
 
@@ -318,13 +262,23 @@ export class GameEngine {
   };
   private voicePttKeyHeld = false;
   private voicePttTouchHeld = false;
+  private voicePttMandoHeld = false;
+  /** Suelo sin obstáculos para el capturado, que no carga el bosque */
+  private readonly mundoLibre = new ForestTerrainWorldAdapter([]);
+  private readonly mando = new Mando({
+    enMenu: () => this.mandoEnMenu(),
+    accion: (a) => this.accionMando(a),
+    usar: (si) => this.usarMando(si),
+    hablar: (si) => {
+      this.voicePttMandoHeld = si;
+    },
+  });
   private windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
   private chatInputFocused = false;
   private voiceUiListener: ((snap: VoiceUiSnapshot) => void) | null = null;
   private isMultiplayer = false;
   private mpLoadSeq = 0;
   private mpLoadingActive = false;
-  private soloLoadingActive = false;
   private otherSideLoadPromise: Promise<boolean> | null = null;
   private mpSendAccum = 0;
   private mpRemainingSec = 0;
@@ -512,27 +466,14 @@ export class GameEngine {
   private flashlightFocused = false;
   private currentAimTwistYaw = 0;
   private currentAimPitch = 0.24;
-  private hasBat = false;
-  private batSwingTimer = 0;
-  private batHitEvaluated = false;
-  private batCooldown = 0;
-  private readonly batMaxCooldown = BAT_BALANCE.cooldown;
-  private readonly batSwingForward = new THREE.Vector3(0, 0, -1);
   private playerAnimPhase = 0;
   private lastFootstepStep = 0;
-  private enemyAudioTimers = new Map<string, number>();
   private damageFlash = 0;
   private damageShakeTimer = 0;
   private cameraShakeEnabled = true;
   private cameraObstacleFactor = 1.0;
   private playerNearOpacity = 1.0;
   private dangerLevel = 0;
-  private activeCheckpointId: string | null = null;
-  private activeCheckpointLabel = 'Guarida del Umbral';
-  private batteriesCollected = 0;
-  private enemiesStunnedCount = 0;
-  private showedUnstunnedTip = false;
-  private showedPhantomBatTip = false;
 
   private subtitle: SubtitleCue | null = null;
   private subtitleTimer = 0;
@@ -542,7 +483,6 @@ export class GameEngine {
   private introDaylightActive = false;
   private introAssetsShadersWarmed = false;
   private introAssetsWarmPromise: Promise<void> | null = null;
-  private storyStartSeq = 0;
   private isTouchDevice: boolean;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
@@ -553,7 +493,6 @@ export class GameEngine {
   private readonly _camPivot = new THREE.Vector3();
   private readonly _camForwardDir = new THREE.Vector3();
   private readonly _toInteractTarget = new THREE.Vector3();
-  private readonly _enemyTrailScratch: ActiveEnemyTrailInput[] = [];
 
   // Input buffers
   private keys = new Set<string>();
@@ -568,8 +507,6 @@ export class GameEngine {
   private mouseFocusHeld = false;
   private pendingLookX = 0;
   private pendingLookY = 0;
-  private pendingAttack = false;
-  private pendingDistract = false;
   private pendingFlashlightToggle = false;
   private pendingCrouchToggle = false;
   private pendingProneToggle = false;
@@ -608,8 +545,6 @@ export class GameEngine {
   private liveFps = 60;
   private liveFpsAccum = 0;
   private liveFpsFrames = 0;
-  private notifiedOtherSidePortal = false;
-  private readonly _allyAvoidBoxes: THREE.Box3[] = [];
   private readonly _playerHeadWorld = new THREE.Vector3();
   private isMouseDragging = false;
   private pendingPointerLockDrag = false;
@@ -622,7 +557,7 @@ export class GameEngine {
   // Loop & lifecycle
   private settings: GameSettings;
   private activeQuality: QualityLevel;
-  private activeSceneTarget: LevelId | 'character_select' | 'title' | null = null;
+  private activeSceneTarget: LevelId | 'title' | null = null;
   private resScaleIndex = 0;
   private lastScaleChangeAtSec = -999;
   private lastResActionWasUp = false;
@@ -639,7 +574,6 @@ export class GameEngine {
   private disposed = false;
   private isWarmingShaders = false;
   private readonly bootPerfMs = performance.now();
-  private level2ForestWarmedUp = false;
   private otherSideWarmedUp = false;
   private controlRoomWarmedUp = false;
   private poolGpuReleaseTimer: number | null = null;
@@ -667,9 +601,6 @@ export class GameEngine {
   private readonly _lightOrigin = new THREE.Vector3();
   private readonly _lightDir = new THREE.Vector3();
   private readonly _toEnemy = new THREE.Vector3();
-  private readonly _knockDir = new THREE.Vector3();
-  private readonly _selectTipWorld = new THREE.Vector3();
-  private readonly _selectBeamTarget = new THREE.Vector3();
   private readonly _raycaster = new THREE.Raycaster();
   private readonly _ndc = new THREE.Vector2();
 
@@ -699,8 +630,6 @@ export class GameEngine {
     this.selectedCatId = saved.selectedCat;
     this.appliedCatId = saved.selectedCat;
     this.playerName = getCatProfile(this.selectedCatId).name;
-    this.allyCatId = getAllyCatId(this.selectedCatId);
-    this.allyName = getCatProfile(this.allyCatId).name;
 
     this.audio = new RetroSynthAudio(
       saved.muted,
@@ -818,19 +747,15 @@ export class GameEngine {
     );
     this.prologueStage = new PrologueStage();
     this.level1Scene.group.add(this.prologueStage.group);
-    this.level2Scene = new Level2ForestScene(this.textures);
     this.titleScene = new TitleScene(
       this.library,
       this.textures.contactShadow,
       this.selectedCatId,
       this.isSoftwareGl,
     );
-    this.buildCharacterSelectScene();
     this.scene.add(this.level1Scene.group);
-    this.scene.add(this.level2Scene.group);
     this.scene.add(this.gameplayActorsGroup);
     this.scene.add(this.titleScene.group);
-    this.scene.add(this.characterSelectGroup);
 
     // 6. Player character (chosen cat) + First-Person cat paw viewmodel + Flashlight Spotlight
     this.playerRig = this.library.createCatRig(this.selectedCatId, this.textures.contactShadow, {
@@ -868,26 +793,6 @@ export class GameEngine {
     this.flashlightBeamCone = new THREE.Mesh(coneGeo, coneMat);
     this.gameplayActorsGroup.add(this.flashlightBeamCone);
 
-    // 7. Feline AI companion & 3D GLB Enemies
-    this.ally = new AllyAgent(
-      this.library,
-      this.textures.contactShadow,
-      this.gameplayActorsGroup,
-      this.allyCatId,
-      this.allyName,
-      this.playerName,
-    );
-    this.enemies = this.level2Scene.enemySpawns.map((spawn) => {
-      const agent = new EnemyAgent(
-        spawn,
-        this.library,
-        this.textures.contactShadow,
-        this.level2Scene.world,
-      );
-      this.level2Scene.group.add(agent.rig.root);
-      return agent;
-    });
-
     this.remotePlayers = new RemotePlayerManager(
       this.library,
       this.textures.contactShadow,
@@ -897,38 +802,22 @@ export class GameEngine {
     this.gameplayActorsGroup.add(this.remotePlayers.group);
     this.monsterView = new MonsterView(this.activeQuality, this.isSoftwareGl);
 
-    // 8. Shot-based 42s intro & lair rescue player
+    // 7. Introduccion de la piscina
     this.introContext = {
       camera: this.camera,
       audio: this.audio,
       level1: this.level1Scene,
-      level2: this.level2Scene,
       getPlayerRig: () => this.playerRig,
-      ally: this.ally,
       flashlight: this.flashlight,
       flashlightTarget: this.flashlightTarget,
       flashlightBeamCone: this.flashlightBeamCone,
-      playerStart: this.level2Scene.playerStart,
       getPlayerName: () => this.playerName,
-      getAllyName: () => this.allyName,
       getIntroCastConfig: () =>
         this.mpIntroActive && this.mpIntroCastConfig
           ? this.mpIntroCastConfig
           : buildSinglePlayerIntroCast(this.selectedCatId),
       isReducedMotion: () => this.reducedMotion,
       setSceneMode: (mode) => this.setIntroSceneMode(mode),
-      computeGameplayChaseCamera: (outPos, outLook) =>
-        this.computeChaseCamera(
-          this.level2Scene.playerStart,
-          0,
-          0.24,
-          this.playerRig.height,
-          0,
-          0,
-          false,
-          outPos,
-          outLook,
-        ),
       setFade: (alpha) => {
         this.cinematicFade = THREE.MathUtils.clamp(alpha, 0, 1);
       },
@@ -936,11 +825,9 @@ export class GameEngine {
         this.dangerLevel = THREE.MathUtils.clamp(level, 0, 1);
       },
     };
-    this.introPlayer = new CinematicPlayer(createIntroShots());
     this.mpIntroPlayer = new CinematicPlayer(createMultiplayerPoolIntroShots());
 
     // Show 3D cover scene (diving board cat + demon water reflection) on launch
-    this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
     this.setActiveSceneVisibility('title');
     this.titleScene.update(
       0.016,
@@ -1150,10 +1037,8 @@ export class GameEngine {
 
     // Cats (by reference)
     this.collectObjectGpuRefs(this.playerRig.root, excluidos);
-    this.collectObjectGpuRefs(this.ally.rig.root, excluidos);
     this.collectObjectGpuRefs(this.fpHandRig.root, excluidos);
     this.collectObjectGpuRefs(this.remotePlayers.group, excluidos);
-    this.collectObjectGpuRefs(this.characterSelectGroup, excluidos);
     this.collectObjectGpuRefs(this.level1Scene.introActorsGroup, excluidos);
     for (const catRoot of this.titleScene.getCatRoots()) {
       this.collectObjectGpuRefs(catRoot, excluidos);
@@ -1196,10 +1081,8 @@ export class GameEngine {
     }
 
     this.collectObjectGpuRefs(this.playerRig.root, excluidos);
-    this.collectObjectGpuRefs(this.ally.rig.root, excluidos);
     this.collectObjectGpuRefs(this.fpHandRig.root, excluidos);
     this.collectObjectGpuRefs(this.remotePlayers.group, excluidos);
-    this.collectObjectGpuRefs(this.characterSelectGroup, excluidos);
     this.collectObjectGpuRefs(this.level1Scene.introActorsGroup, excluidos);
     for (const catRoot of this.titleScene.getCatRoots()) {
       this.collectObjectGpuRefs(catRoot, excluidos);
@@ -1263,97 +1146,6 @@ export class GameEngine {
     }
   }
 
-  private async warmUpLevel2ForestShaders(): Promise<void> {
-    if (this.disposed || this.isSoftwareGl || this.level2ForestWarmedUp || this.isWarmingShaders) {
-      return;
-    }
-
-    const savedL1Vis = this.level1Scene.group.visible;
-    const savedL2Vis = this.level2Scene.group.visible;
-    const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
-    const savedControlVis = this.controlRoom?.group.visible ?? false;
-    const savedPrologueVis = this.prologueStage.group.visible;
-    const savedActorsVis = this.gameplayActorsGroup.visible;
-    const savedSelectVis = this.characterSelectGroup.visible;
-    const savedTitleVis = this.titleScene.group.visible;
-    const savedRemoteVis = this.remotePlayers.group.visible;
-    const savedEnemyVis = this.enemies.map((e) => e.rig.root.visible);
-    const savedBg = this.sceneBgColor.clone();
-    const savedFogColor = this.sceneFog.color.clone();
-    const savedFogDensity = this.sceneFog.density;
-    const savedEnvInt = this.scene.environmentIntensity;
-    const savedHemiColor = this.hemiLight.color.clone();
-    const savedHemiGround = this.hemiLight.groundColor.clone();
-    const savedHemiInt = this.hemiLight.intensity;
-    const savedMoonColor = this.moonLight.color.clone();
-    const savedMoonInt = this.moonLight.intensity;
-    const savedMoonPos = this.moonLight.position.clone();
-    const savedMoonTarget = this.moonLight.target.position.clone();
-    const savedFlashInt = this.flashlight.intensity;
-    const savedBeamVis = this.flashlightBeamCone.visible;
-    const savedCamPos = this.camera.position.clone();
-    const savedCamQuat = this.camera.quaternion.clone();
-    const savedCamFov = this.camera.fov;
-    const savedCamNear = this.camera.near;
-    const savedLevelId = this.levelId;
-    const savedSceneTarget = this.activeSceneTarget;
-
-    this.isWarmingShaders = true;
-    try {
-      this.setActiveSceneVisibility('level2_forest');
-      this.level2Scene.setLairRootsState(true, 0, 1);
-      for (const enemy of this.enemies) {
-        enemy.rig.root.visible = true;
-      }
-      this.flashlight.intensity = 24;
-      this.flashlightBeamCone.visible = true;
-      this.camera.position.copy(this.cameraCurrentPos);
-      this.camera.lookAt(this.cameraLookAtCurrent);
-      await this.compilarEscena();
-      if (!this.disposed) {
-        this.level2ForestWarmedUp = true;
-      }
-    } catch {
-      // Non-fatal fallback
-    } finally {
-      this.level2Scene.setLairRootsState(false, 0, 0);
-      this.enemies.forEach((e, i) => {
-        e.rig.root.visible = savedEnemyVis[i] ?? false;
-      });
-      this.level1Scene.group.visible = savedL1Vis;
-      this.level2Scene.group.visible = savedL2Vis;
-      if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
-      if (this.controlRoom) this.controlRoom.group.visible = savedControlVis;
-      this.prologueStage.setVisible(savedPrologueVis);
-      this.gameplayActorsGroup.visible = savedActorsVis;
-      this.characterSelectGroup.visible = savedSelectVis;
-      this.titleScene.group.visible = savedTitleVis;
-      this.remotePlayers.group.visible = savedRemoteVis;
-      this.sceneBgColor.copy(savedBg);
-      this.sceneFog.color.copy(savedFogColor);
-      this.sceneFog.density = savedFogDensity;
-      this.scene.environmentIntensity = savedEnvInt;
-      this.hemiLight.color.copy(savedHemiColor);
-      this.hemiLight.groundColor.copy(savedHemiGround);
-      this.hemiLight.intensity = savedHemiInt;
-      this.moonLight.color.copy(savedMoonColor);
-      this.moonLight.intensity = savedMoonInt;
-      this.moonLight.position.copy(savedMoonPos);
-      this.moonLight.target.position.copy(savedMoonTarget);
-      this.moonLight.target.updateMatrixWorld();
-      this.flashlight.intensity = savedFlashInt;
-      this.flashlightBeamCone.visible = savedBeamVis;
-      this.camera.fov = savedCamFov;
-      this.camera.near = savedCamNear;
-      this.camera.updateProjectionMatrix();
-      this.camera.position.copy(savedCamPos);
-      this.camera.quaternion.copy(savedCamQuat);
-      this.levelId = savedLevelId;
-      this.activeSceneTarget = savedSceneTarget;
-      this.isWarmingShaders = false;
-    }
-  }
-
   private async warmUpOtherSideForMatch(seq: number): Promise<void> {
     if (
       this.disposed ||
@@ -1369,19 +1161,16 @@ export class GameEngine {
     const isAborted = () => this.disposed || seq !== this.mpLoadSeq;
 
     const savedL1Vis = this.level1Scene.group.visible;
-    const savedL2Vis = this.level2Scene.group.visible;
     const savedOtherVis = this.level2OtherSide.group.visible;
     const savedControlVis = this.controlRoom?.group.visible ?? false;
     const savedPrologueVis = this.prologueStage.group.visible;
     const savedActorsVis = this.gameplayActorsGroup.visible;
-    const savedSelectVis = this.characterSelectGroup.visible;
     const savedTitleVis = this.titleScene.group.visible;
     const savedRemoteVis = this.remotePlayers.group.visible;
     const savedMonsterVis = this.monsterView.group.visible;
     const savedPlayerVis = this.playerRig.root.visible;
     const savedPlayerPos = this.playerRig.root.position.clone();
     const savedPlayerRot = this.playerRig.root.rotation.clone();
-    const savedAllyVis = this.ally.rig.root.visible;
     const savedFpHandVis = this.fpHandRig.root.visible;
     const savedFlashPivotVis = this.playerRig.flashlightPivot?.visible ?? true;
     const savedBg = this.sceneBgColor.clone();
@@ -1416,10 +1205,8 @@ export class GameEngine {
     try {
       // Show ONLY El Otro Lado + local cat + empty remote light pool + temporary monster showcase
       this.level1Scene.group.visible = false;
-      this.level2Scene.group.visible = false;
       this.prologueStage.setVisible(false);
       if (this.controlRoom) this.controlRoom.group.visible = false;
-      this.characterSelectGroup.visible = false;
       this.titleScene.group.visible = false;
 
       this.level2OtherSide.setQuality(this.activeQuality);
@@ -1436,7 +1223,6 @@ export class GameEngine {
       if (this.playerRig.flashlightPivot) {
         this.playerRig.flashlightPivot.visible = true;
       }
-      this.ally.rig.root.visible = false;
       this.fpHandRig.root.visible = false;
 
       const mood = LEVEL_BLUEPRINTS.level2_other_side.environmentMood;
@@ -1528,19 +1314,16 @@ export class GameEngine {
         this.reducedMotion,
       );
       this.level1Scene.group.visible = savedL1Vis;
-      this.level2Scene.group.visible = savedL2Vis;
       this.level2OtherSide.group.visible = savedOtherVis;
       if (this.controlRoom) this.controlRoom.group.visible = savedControlVis;
       this.prologueStage.setVisible(savedPrologueVis);
       this.gameplayActorsGroup.visible = savedActorsVis;
-      this.characterSelectGroup.visible = savedSelectVis;
       this.titleScene.group.visible = savedTitleVis;
       this.remotePlayers.group.visible = savedRemoteVis;
       this.monsterView.group.visible = savedMonsterVis;
       this.playerRig.root.visible = savedPlayerVis;
       this.playerRig.root.position.copy(savedPlayerPos);
       this.playerRig.root.rotation.copy(savedPlayerRot);
-      this.ally.rig.root.visible = savedAllyVis;
       this.fpHandRig.root.visible = savedFpHandVis;
       if (this.playerRig.flashlightPivot) {
         this.playerRig.flashlightPivot.visible = savedFlashPivotVis;
@@ -1594,19 +1377,16 @@ export class GameEngine {
     const room = this.controlRoom;
 
     const savedL1Vis = this.level1Scene.group.visible;
-    const savedL2Vis = this.level2Scene.group.visible;
     const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
     const savedControlVis = room.group.visible;
     const savedPrologueVis = this.prologueStage.group.visible;
     const savedActorsVis = this.gameplayActorsGroup.visible;
-    const savedSelectVis = this.characterSelectGroup.visible;
     const savedTitleVis = this.titleScene.group.visible;
     const savedRemoteVis = this.remotePlayers.group.visible;
     const savedMonsterVis = this.monsterView.group.visible;
     const savedPlayerVis = this.playerRig.root.visible;
     const savedPlayerPos = this.playerRig.root.position.clone();
     const savedPlayerRot = this.playerRig.root.rotation.clone();
-    const savedAllyVis = this.ally.rig.root.visible;
     const savedFpHandVis = this.fpHandRig.root.visible;
     const savedFlashPivotVis = this.playerRig.flashlightPivot?.visible ?? true;
     const savedBg = this.sceneBgColor.clone();
@@ -1627,10 +1407,8 @@ export class GameEngine {
     this.isWarmingShaders = true;
     try {
       this.level1Scene.group.visible = false;
-      this.level2Scene.group.visible = false;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
       this.prologueStage.setVisible(false);
-      this.characterSelectGroup.visible = false;
       this.titleScene.group.visible = false;
       this.remotePlayers.group.visible = false;
       this.monsterView.group.visible = false;
@@ -1638,7 +1416,6 @@ export class GameEngine {
 
       this.gameplayActorsGroup.visible = true;
       this.playerRig.root.visible = true;
-      this.ally.rig.root.visible = false;
       this.fpHandRig.root.visible = false;
       if (this.playerRig.flashlightPivot) {
         this.playerRig.flashlightPivot.visible = false;
@@ -1685,19 +1462,16 @@ export class GameEngine {
       // Optional warmup: never block match entry
     } finally {
       this.level1Scene.group.visible = savedL1Vis;
-      this.level2Scene.group.visible = savedL2Vis;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
       room.group.visible = savedControlVis;
       this.prologueStage.setVisible(savedPrologueVis);
       this.gameplayActorsGroup.visible = savedActorsVis;
-      this.characterSelectGroup.visible = savedSelectVis;
       this.titleScene.group.visible = savedTitleVis;
       this.remotePlayers.group.visible = savedRemoteVis;
       this.monsterView.group.visible = savedMonsterVis;
       this.playerRig.root.visible = savedPlayerVis;
       this.playerRig.root.position.copy(savedPlayerPos);
       this.playerRig.root.rotation.copy(savedPlayerRot);
-      this.ally.rig.root.visible = savedAllyVis;
       this.fpHandRig.root.visible = savedFpHandVis;
       if (this.playerRig.flashlightPivot) {
         this.playerRig.flashlightPivot.visible = savedFlashPivotVis;
@@ -1754,14 +1528,7 @@ export class GameEngine {
       await this.compilarEscena();
       if (this.disposed) return;
 
-      // 2. Selección (characterSelectGroup + pool backdrop + showcase lights)
       this.titleScene.leave(this.level1Scene, this.camera);
-      this.setActiveSceneVisibility('character_select');
-      this.selectBeamCone.visible = true;
-      this.camera.position.set(0, 1.06, 12.48);
-      this.camera.lookAt(0, 0.46, 9.25);
-      await this.compilarEscena();
-      if (this.disposed) return;
 
       // 3. Intro base pool shaders (day + night)
       this.setIntroSceneMode('pool_day');
@@ -1787,7 +1554,6 @@ export class GameEngine {
     } finally {
       this.isWarmingShaders = false;
       if (!this.disposed) {
-        this.selectBeamCone.visible = false;
         this.setActiveSceneVisibility('title');
         const w = this.container.clientWidth || window.innerWidth;
         const h = this.container.clientHeight || window.innerHeight;
@@ -1862,10 +1628,8 @@ export class GameEngine {
     this.introAssetsWarmPromise = (async () => {
       if (this.disposed || this.isWarmingShaders) return;
       const savedL1Vis = this.level1Scene.group.visible;
-      const savedL2Vis = this.level2Scene.group.visible;
       const savedOtherVis = this.level2OtherSide?.group.visible ?? false;
       const savedActorsVis = this.gameplayActorsGroup.visible;
-      const savedSelectVis = this.characterSelectGroup.visible;
       const savedTitleVis = this.titleScene.group.visible;
       const savedTitleCover = this.level1Scene.isTitleCoverMode();
       const savedWaterDarkness = this.level1Scene.getWaterDarkness();
@@ -1890,10 +1654,8 @@ export class GameEngine {
       this.isWarmingShaders = true;
       try {
         this.level1Scene.group.visible = true;
-        this.level2Scene.group.visible = false;
         if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
         this.gameplayActorsGroup.visible = false;
-        this.characterSelectGroup.visible = false;
         this.titleScene.group.visible = false;
         this.level1Scene.setDaylight(true);
         this.level1Scene.setCastVisible(true);
@@ -1933,15 +1695,13 @@ export class GameEngine {
         this.titleScene.forceWarmDemonVisible(false);
         this.titleScene.group.visible = savedTitleVis;
         this.level1Scene.group.visible = savedL1Vis;
-        this.level2Scene.group.visible = savedL2Vis;
         if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
         this.gameplayActorsGroup.visible = savedActorsVis;
-        this.characterSelectGroup.visible = savedSelectVis;
         this.level1Scene.setDaylight(savedDaylight);
         this.level1Scene.introActorsGroup.visible = savedIntroActorsVis;
         this.level1Scene.demonRoot.visible = savedDemonVis;
         // Restore title cover ONLY if the player is still on the title screen and not transitioning out
-        if (savedTitleCover && this.screen === 'title' && !this.titleToSelectActive) {
+        if (savedTitleCover && this.screen === 'title') {
           this.level1Scene.setWaterDarkness(savedWaterDarkness);
           this.level1Scene.setTitleCoverMode(true);
           this.level1Scene.setAllLamps(0, 0);
@@ -1972,123 +1732,11 @@ export class GameEngine {
     return this.introAssetsWarmPromise;
   }
 
-  private buildCharacterSelectScene(): void {
-    this.characterSelectGroup.visible = false;
-
-    // Soft radial halo on the south concrete deck tinted with the selected cat's accentHex
-    const haloGeo = new THREE.PlaneGeometry(2.15, 2.15);
-    haloGeo.rotateX(-Math.PI / 2);
-    this.selectHaloMat = new THREE.MeshBasicMaterial({
-      map: this.textures.softHalo,
-      color: new THREE.Color(getCatProfile(this.selectedCatId).accentHex),
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.selectHaloMesh = new THREE.Mesh(haloGeo, this.selectHaloMat);
-    this.selectHaloMesh.position.set(0, 0.018, 9.5);
-    this.characterSelectGroup.add(this.selectHaloMesh);
-
-    // Soft warm key spotlight tracking the selected cat (gently brighter than unselected cats without washing out Kira)
-    this.selectSpotLight = new THREE.SpotLight(0xfff0db, 4.8, 15, Math.PI / 5.2, 0.78, 1.35);
-    this.selectSpotLight.position.set(0, 4.3, 12.5);
-    this.selectSpotLight.castShadow = !this.isSoftwareGl;
-    this.selectSpotLight.shadow.mapSize.set(512, 512);
-    this.selectSpotLight.shadow.bias = -0.0005;
-    this.selectSpotLight.target = this.selectSpotTarget;
-    this.characterSelectGroup.add(this.selectSpotLight, this.selectSpotTarget);
-
-    // Gentle cool twilight fill so unselected cats stay recognizable in penumbra
-    const twilightFill = new THREE.PointLight(0x6c94c8, 3.6, 18, 1.5);
-    twilightFill.position.set(0, 2.9, 13.8);
-    this.characterSelectGroup.add(twilightFill);
-
-    // Subtle red rim tucked far back among the pines behind the pool (not on the floor)
-    const distantPineRim = new THREE.PointLight(0xdc2626, 6.2, 24, 1.5);
-    distantPineRim.position.set(6.5, 4.6, -13.5);
-    this.characterSelectGroup.add(distantPineRim);
-
-    // Subtle volumetric cone for the selected cat's active flashlight
-    const selConeGeo = new THREE.ConeGeometry(0.62, 3.6, 14, 1, true);
-    selConeGeo.translate(0, -1.8, 0);
-    selConeGeo.rotateX(-Math.PI / 2);
-    const selConeMat = createVolumetricBeamMaterial({
-      color: 0xe0f2fe,
-      opacity: 0.065,
-      waterClip: false,
-    });
-    this.selectBeamCone = new THREE.Mesh(selConeGeo, selConeMat);
-    this.selectBeamCone.visible = false;
-    this.characterSelectGroup.add(this.selectBeamCone);
-
-    // All 5 cats standing on the south pool deck (z ≈ 9.3, y = 0) in a gentle arc facing +Z
-    const arcPositions: [number, number, number][] = [
-      [-2.75, 9.58, 0.3],
-      [-1.38, 9.28, 0.14],
-      [0.0, 9.16, 0.0],
-      [1.38, 9.28, -0.14],
-      [2.75, 9.58, -0.3],
-    ];
-
-    const hitboxMat = new THREE.MeshBasicMaterial({ visible: false });
-    const hitboxGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.75, 10);
-
-    CAT_ROSTER.forEach((profile, index) => {
-      const [bx, bz, yaw] = arcPositions[index];
-      const isInitSelected = profile.id === this.selectedCatId;
-      const rig = this.library.createCatRig(profile.id, this.textures.contactShadow, {
-        withBat: false,
-        showFlashlight: true,
-      });
-      if (rig.flashlightPivot) {
-        rig.flashlightPivot.visible = isInitSelected;
-      }
-      rig.root.position.set(bx, 0, bz + (isInitSelected ? 0.46 : 0));
-      rig.root.rotation.y = yaw;
-      rig.root.traverse((obj) => {
-        obj.userData.selectCatId = profile.id;
-      });
-      this.characterSelectGroup.add(rig.root);
-
-      const hitbox = new THREE.Mesh(hitboxGeo, hitboxMat);
-      hitbox.position.set(bx, 0.88, bz + (isInitSelected ? 0.46 : 0));
-      hitbox.userData.selectCatId = profile.id;
-      this.characterSelectGroup.add(hitbox);
-
-      this.selectPickTargets.push(hitbox, rig.root);
-      this.showcaseCats.push({
-        id: profile.id,
-        accentColor: new THREE.Color(profile.accentHex),
-        rig,
-        hitbox,
-        baseX: bx,
-        baseZ: bz,
-        baseYaw: yaw,
-        selectWeight: isInitSelected ? 1 : 0,
-      });
-    });
-
-    const initialEntry =
-      this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
-    if (initialEntry) {
-      this.selectHaloMesh.position.set(initialEntry.baseX, 0.018, initialEntry.baseZ + 0.46);
-      this.selectSpotTarget.position.set(initialEntry.baseX, 0.72, initialEntry.baseZ + 0.46);
-      this.selectSpotLight.position.set(initialEntry.baseX * 0.7, 4.3, 12.6);
-      this.selectCamX = initialEntry.baseX;
-      this.selectLookX = initialEntry.baseX;
-    }
-  }
-
   private applySelectedCharacters(catId: CatModelId): void {
     const profile = getCatProfile(catId);
-    const allyId = getAllyCatId(catId);
-    const allyProfile = getCatProfile(allyId);
 
     this.selectedCatId = profile.id;
     this.playerName = profile.name;
-    this.allyCatId = allyProfile.id;
-    this.allyName = allyProfile.name;
 
     saveProgress({ selectedCat: profile.id });
 
@@ -2109,9 +1757,6 @@ export class GameEngine {
     });
     this.playerRig.root.position.copy(prevPos);
     this.playerRig.root.rotation.copy(prevRot);
-    if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = this.hasBat && this.postura === 'de_pie';
-    }
     if (this.playerHiddenInFp) {
       setCharacterRigFirstPersonHidden(this.playerRig, true);
     }
@@ -2126,7 +1771,6 @@ export class GameEngine {
     this.gameplayActorsGroup.add(this.fpHandRig.root);
 
     // Sync ally & Level 1 pool scene (each disposes its replaced rig internally)
-    this.ally.setCharacters(this.allyCatId, this.allyName, this.playerName);
     this.level1Scene.setCharacters(this.selectedCatId);
   }
 
@@ -2137,10 +1781,6 @@ export class GameEngine {
     this.camera.fov = fov;
     this.camera.near = near;
     this.camera.updateProjectionMatrix();
-  }
-
-  private setCameraFov(fov: number): void {
-    this.setCameraProjection(fov, CAMERA_BALANCE.thirdPersonNear);
   }
 
   private setPlayerFirstPersonVisibility(hidden: boolean): void {
@@ -2181,19 +1821,11 @@ export class GameEngine {
     if (this.isInLab()) {
       return this.labStage!.world;
     }
-    return this.isInOtherSide() ? this.level2OtherSide!.world : this.level2Scene.world;
-  }
-
-  private getActivePortalPosition(): THREE.Vector3 {
-    return this.isInOtherSide()
-      ? this.level2OtherSide!.portalPosition
-      : this.level2Scene.portalPosition;
+    return this.level2OtherSide?.world ?? this.mundoLibre;
   }
 
   private setIntroSceneMode(mode: IntroSceneMode): void {
-    this.titleToSelectActive = false;
     this.titleScene.leave(this.level1Scene, this.camera);
-    this.characterSelectGroup.visible = false;
     this.fpHandRig.root.visible = false;
     this.setPlayerFirstPersonVisibility(false);
     this.setCameraProjection(CAMERA_BALANCE.thirdPersonFov, CAMERA_BALANCE.thirdPersonNear);
@@ -2210,7 +1842,6 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level1Scene.setDaylight(true);
-      this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       // Crisp sunlit summer afternoon with clear directional shadows & balanced fill (Kira stays non-blown-out)
       this.sceneBgColor.setHex(0x74c0f0);
@@ -2230,7 +1861,6 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level1Scene.setDaylight(true);
-      this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       this.sceneBgColor.setHex(0x0c4a6e);
       this.sceneFog.color.setHex(0x0b4363);
@@ -2247,7 +1877,6 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level1Scene.setDaylight(false);
-      this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       const mood = LEVEL_BLUEPRINTS.level1_pool.environmentMood;
       this.sceneBgColor.setHex(mood.skyColor);
@@ -2265,7 +1894,6 @@ export class GameEngine {
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
       this.level1Scene.setDaylight(false);
-      this.level2Scene.group.visible = false;
       this.gameplayActorsGroup.visible = false;
       this.sceneBgColor.setHex(0x02121f);
       this.sceneFog.color.setHex(0x031829);
@@ -2277,28 +1905,10 @@ export class GameEngine {
       this.moonLight.intensity = 0.35;
       this.moonLight.position.set(16, 26, 12);
       this.moonLight.target.position.set(0, 0, 0);
-    } else {
-      this.introDaylightActive = false;
-      this.levelId = 'level2_forest';
-      this.level1Scene.group.visible = false;
-      this.level1Scene.setDaylight(false);
-      this.level2Scene.group.visible = true;
-      this.gameplayActorsGroup.visible = true;
-      const mood = LEVEL_BLUEPRINTS.level2_forest.environmentMood;
-      this.sceneBgColor.setHex(mood.skyColor);
-      this.sceneFog.color.setHex(mood.fogColor);
-      this.sceneFog.density = mood.fogDensity;
-      this.hemiLight.color.setHex(mood.hemiSkyColor);
-      this.hemiLight.groundColor.setHex(mood.hemiGroundColor);
-      this.hemiLight.intensity = 0.65;
-      this.moonLight.color.setHex(mood.keyLightColor);
-      this.moonLight.intensity = 0.9;
-      this.moonLight.position.set(16, 26, 12);
-      this.moonLight.target.position.set(0, 0, 0);
     }
   }
 
-  private setActiveSceneVisibility(target: LevelId | 'character_select' | 'title'): void {
+  private setActiveSceneVisibility(target: LevelId | 'title'): void {
     if (this.activeSceneTarget !== target) {
       this.activeSceneTarget = target;
       this.sceneSettledAtSec = performance.now() / 1000 + ADAPTIVE_RES.sceneSettleSeconds;
@@ -2307,18 +1917,15 @@ export class GameEngine {
     this.introDaylightActive = false;
     this.level1Scene.setDaylight(false);
     const isPlayableLevel2 =
-      target === 'level2_forest' || target === 'level2_other_side' || target === 'level3_town' || target === 'level4_lab';
+      target === 'level2_other_side' || target === 'level3_town' || target === 'level4_lab';
     if (!isPlayableLevel2) {
       this.fpHandRig.root.visible = false;
       this.setPlayerFirstPersonVisibility(false);
     }
 
     if (target === 'title') {
-      this.titleToSelectActive = false;
-      this.characterSelectGroup.visible = false;
       this.levelId = 'level1_pool';
       this.level1Scene.group.visible = true;
-      this.level2Scene.group.visible = false;
       if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
       if (this.townStage) this.townStage.setVisible(false);
       this.labStage?.setVisible(false);
@@ -2352,49 +1959,8 @@ export class GameEngine {
     this.scene.environmentIntensity = 0.24;
     this.audio.setTitleFlickerState(false, 1.0, false);
     this.level1Scene.setTitleCoverLampFactor(1.0);
-    if (!this.titleToSelectActive) {
-      this.titleScene.leave(this.level1Scene, this.camera, this.audio);
-    }
-    this.characterSelectGroup.visible = target === 'character_select';
+    this.titleScene.leave(this.level1Scene, this.camera, this.audio);
 
-    if (target === 'character_select') {
-      // Use the Level 1 pool scene as the backdrop with swimmer & demon hidden
-      this.level1Scene.group.visible = true;
-      this.level1Scene.setTitleCoverMode(false);
-      if (!this.titleToSelectActive) {
-        this.level1Scene.reset();
-      }
-      this.level1Scene.setCastVisible(false);
-      this.level1Scene.setDemonVisible(false);
-      this.level1Scene.setAllLamps(4.4, 2.0);
-      this.level1Scene.setUnderwaterLightPosition(0, -1.4, -2);
-      this.level1Scene.setUnderwaterLight(4.4);
-      this.level1Scene.setEmergencyLight(0.18, 0.25);
-      this.level1Scene.setWaterDarkness(0.2);
-
-      this.level2Scene.group.visible = false;
-      if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
-      if (this.townStage) this.townStage.setVisible(false);
-      this.labStage?.setVisible(false);
-      this.scene.fog = this.sceneFog;
-      this.gameplayActorsGroup.visible = false;
-      if (!this.titleToSelectActive) {
-        this.setCameraFov(54);
-      }
-      this.sceneBgColor.setHex(0x050b16);
-      this.sceneFog.color.setHex(0x060d1b);
-      this.sceneFog.density = 0.028;
-      this.hemiLight.color.setHex(0x284770);
-      this.hemiLight.groundColor.setHex(0x060a14);
-      this.hemiLight.intensity = 0.52;
-      this.moonLight.color.setHex(0x88b4e6);
-      this.moonLight.intensity = 0.58;
-      this.moonLight.position.set(14, 22, 16);
-      this.moonLight.target.position.set(0, 0, 9.3);
-      return;
-    }
-
-    this.titleToSelectActive = false;
     if (isPlayableLevel2) {
       const easedV = easeInOutCubic(this.viewBlend);
       this.setCameraProjection(
@@ -2409,7 +1975,6 @@ export class GameEngine {
     if (target === 'level1_pool') {
       this.level1Scene.setCastVisible(true);
     }
-    this.level2Scene.group.visible = target === 'level2_forest';
     if (this.level2OtherSide) {
       this.level2OtherSide.group.visible = target === 'level2_other_side' && !this.controlRoomActive;
     }
@@ -2607,317 +2172,7 @@ export class GameEngine {
     });
   }
 
-  private restoreLevel2FromProgress(checkpointId: string | null, savedHasBat: boolean): void {
-    this.health = this.maxHealth;
-    this.stamina = this.maxStamina;
-    this.exhausted = false;
-    this.agitatedBreathTimer = 0;
-    this.postura = 'de_pie';
-    this.crouchWeight = 0;
-    this.proneWeight = 0;
-    this.lowCeilingSquish = 0;
-    this.visualWallPullback = 0;
-    this.resetHidingState();
-    this.playerVelY = 0;
-    this.postureBlockedCueCooldown = 0;
-    this.activeInteractPrompt = null;
-    this.activeInteractTarget = null;
-    this.showDebugStats = false;
-    this.battery = this.maxBattery;
-    this.flashlightOn = true;
-    this.flashlightFocused = false;
-    this.hasBat = savedHasBat;
-    if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = this.hasBat;
-    }
-    if (this.playerRig.flashlightPivot) {
-      this.playerRig.flashlightPivot.visible = true;
-    }
-    this.viewBlend = this.settings.cameraView === 'first_person' ? 1 : 0;
-    const startInFp = this.viewBlend > 0.5;
-    this.setPlayerFirstPersonVisibility(startInFp);
-    this.fpHandRig.root.visible = startInFp;
-    this.playerCastsShadow = startInFp;
-    setCharacterRigCastShadow(this.playerRig, startInFp);
-
-    this.damageFlash = 0;
-    this.damageShakeTimer = 0;
-    this.cameraObstacleFactor = 1.0;
-    this.setPlayerNearFade(1.0);
-    this.lastFootstepStep = 0;
-    this.enemyAudioTimers.clear();
-    this.batCooldown = 0;
-    this.batSwingTimer = 0;
-    this.batHitEvaluated = false;
-    this.enemiesStunnedCount = 0;
-    this.showedUnstunnedTip = false;
-    this.showedPhantomBatTip = false;
-    this.audio.setSilence(false);
-    this.audio.setUnderwaterFilter(false);
-    this.level2Scene.setLairRootsState(false, 0, 0);
-
-    // Reset checkpoints
-    let spawnX = this.level2Scene.playerStart.x;
-    let spawnZ = this.level2Scene.playerStart.z;
-    this.activeCheckpointId = null;
-    this.activeCheckpointLabel = 'Guarida del Umbral';
-
-    for (const cp of this.level2Scene.checkpoints) {
-      const isReached =
-        checkpointId !== null &&
-        (cp.data.id === checkpointId || (checkpointId === 'cp_torres' && cp.data.id === 'cp_arroyo'));
-      cp.data.activated = isReached;
-      this.updateCheckpointVisual(cp.rig.bulbMat, cp.rig.light, isReached);
-      if (cp.data.id === checkpointId) {
-        this.activeCheckpointId = cp.data.id;
-        this.activeCheckpointLabel = cp.data.label;
-        spawnX = cp.data.x + 1.4;
-        spawnZ = cp.data.z + 1.2;
-      }
-    }
-
-    // Reset pickups (keep bat collected if respawning after picking it up)
-    this.batteriesCollected = 0;
-    for (const p of this.level2Scene.pickups) {
-      const alreadyCollected = p.data.kind === 'bat' && this.hasBat;
-      p.data.collected = alreadyCollected;
-      p.mesh.visible = !alreadyCollected;
-    }
-
-    // Place protagonist & snap camera behind (3P) or at eye height (1P) facing -Z
-    const y = this.level2Scene.world.floorHeightAt(spawnX, spawnZ, 0);
-    this.playerPos.set(spawnX, y, spawnZ);
-    this.playerRig.root.position.copy(this.playerPos);
-    this.playerYaw = Math.PI;
-    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
-    resetCharacterRigPose(this.playerRig);
-    this.cameraYaw = 0;
-    this.cameraPitch = startInFp ? 0.04 : 0.24;
-    this.currentAimTwistYaw = 0;
-    this.currentAimPitch = this.cameraPitch;
-
-    this.computeChaseCamera(
-      this.playerPos,
-      this.cameraYaw,
-      this.cameraPitch,
-      this.playerRig.height,
-      0,
-      0,
-      false,
-      this.cameraCurrentPos,
-      this.cameraLookAtCurrent,
-    );
-
-    // Reset ally, enemies & scripted pacing events
-    this.ally.resetNear(this.playerPos, this.level2Scene.world, checkpointId !== null);
-    for (const enemy of this.enemies) {
-      enemy.reset();
-      enemy.rig.root.visible = true;
-    }
-    this.level2Scene.resetPacingEvents(spawnZ);
-  }
-
-  private updateCheckpointVisual(
-    bulbMat: THREE.MeshStandardMaterial,
-    light: THREE.PointLight,
-    activated: boolean,
-  ): void {
-    const color = activated ? 0x38bdf8 : 0xdc2626;
-    bulbMat.color.setHex(color);
-    bulbMat.emissive.setHex(color);
-    bulbMat.emissiveIntensity = activated ? 2.8 : 1.5;
-    light.color.setHex(color);
-    light.intensity = activated ? 5.2 : 2.2;
-  }
-
   // --- Public UI Controls ---
-
-  public openCharacterSelect(): void {
-    const comingFromTitle = this.screen === 'title';
-    this.audio.unlock();
-    this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('title');
-    this.clearInputs();
-    this.cinematicFade = 0;
-    this.selectedDragYaw = 0;
-
-    // Target camera framing on south pool deck for selected cat
-    const entry =
-      this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
-    const aspect = this.camera.aspect || 1.6;
-    const isPortrait = aspect < 0.85;
-    const targetCamX = entry && isPortrait ? entry.baseX : 0;
-    const targetLookX = entry && isPortrait ? entry.baseX : 0;
-    const targetCamZ = entry && isPortrait ? entry.baseZ + 3.08 : 12.48;
-    const targetCamY = isPortrait ? 1.08 : 1.06;
-    const targetLookY = isPortrait ? 0.44 : 0.46;
-
-    if (entry) {
-      this.selectCamX = targetCamX;
-      this.selectLookX = targetLookX;
-      this.selectCamZ = targetCamZ;
-      this.selectHaloMat.color.copy(entry.accentColor);
-    }
-
-    if (comingFromTitle && !this.reducedMotion) {
-      // Smooth continuous camera glide from diving-board cover to south-deck character selector
-      const snap = this.titleScene.getCameraSnapshot();
-      this.glideStartPos.copy(snap.position);
-      this.glideStartLook.copy(snap.lookAt);
-      this.glideEndPos.set(targetCamX, targetCamY, targetCamZ);
-      this.glideEndLook.set(targetLookX, targetLookY, 9.25);
-      // Sweeping arc across the east side of the pool so we never clip through water or characters
-      this.glideMidPos.set(4.8, 2.1, 8.2);
-      this.glideStartFov = snap.fov;
-      this.glideStartOffsetX = 0;
-      this.glideStartOffsetY = 0;
-      this.titleToSelectElapsed = 0;
-      this.titleToSelectActive = true;
-    } else {
-      this.titleToSelectActive = false;
-    }
-
-    this.setActiveSceneVisibility('character_select');
-    this.screen = 'character_select';
-    this.subtitle = null;
-    this.emitHud();
-  }
-
-  public selectCat(catId: CatModelId): void {
-    this.audio.unlock();
-    const changed = catId !== this.selectedCatId;
-    const profile = getCatProfile(catId);
-    const allyId = getAllyCatId(catId);
-    const allyProfile = getCatProfile(allyId);
-
-    this.selectedCatId = profile.id;
-    this.playerName = profile.name;
-    this.allyCatId = allyProfile.id;
-    this.allyName = allyProfile.name;
-    this.selectedDragYaw = 0;
-
-    saveProgress({ selectedCat: profile.id });
-    if (changed) {
-      this.audio.playSelectTick();
-    }
-    // Do NOT rebuild Level 1 & Level 2 rigs here; rebuild once on confirm
-    this.emitHud();
-  }
-
-  public cycleCat(delta: number): void {
-    const idx = CAT_ROSTER.findIndex((c) => c.id === this.selectedCatId);
-    const nextIdx = (idx + delta + CAT_ROSTER.length) % CAT_ROSTER.length;
-    this.selectCat(CAT_ROSTER[nextIdx].id);
-  }
-
-  public confirmCharacterAndStartStory(): void {
-    this.audio.unlock();
-    this.clearInputs();
-    const seq = ++this.storyStartSeq;
-
-    const needsIntro =
-      !this.level1Scene.isIntroAssetsLoaded() ||
-      (!this.introAssetsShadersWarmed && !this.isSoftwareGl);
-    const needsForest = !this.level2ForestWarmedUp && !this.isSoftwareGl;
-
-    if (!needsIntro && !needsForest) {
-      this.launchSinglePlayerIntro();
-      return;
-    }
-
-    // Show opaque loading overlay while preparing intro assets and/or single-player forest shaders
-    this.mapLoadingProgress = needsIntro ? 0.06 : 0.86;
-    this.mapLoadingLabel = needsIntro ? 'Cargando piscina y bosque...' : 'Preparando el bosque...';
-    this.emitHud();
-
-    void (async () => {
-      if (needsIntro) {
-        await this.ensureIntroAssetsReady((progress, label) => {
-          if (this.disposed || this.storyStartSeq !== seq) return;
-          this.mapLoadingProgress = Math.max(0.06, Math.min(0.84, progress * 0.84));
-          this.mapLoadingLabel = label;
-          this.emitHud();
-        }, true);
-        if (this.disposed || this.storyStartSeq !== seq) return;
-      }
-
-      if (!this.level2ForestWarmedUp && !this.isSoftwareGl) {
-        this.mapLoadingProgress = 0.92;
-        this.mapLoadingLabel = 'Preparando el bosque...';
-        this.emitHud();
-        await this.esperarCuadro();
-        if (this.disposed || this.storyStartSeq !== seq) return;
-        await this.warmUpLevel2ForestShaders();
-      }
-    })()
-      .catch(() => {
-        // Non-fatal: proceed even if an optional asset failed
-      })
-      .finally(() => {
-        if (this.disposed || this.storyStartSeq !== seq) return;
-        this.mapLoadingProgress = null;
-        this.mapLoadingLabel = '';
-        this.launchSinglePlayerIntro();
-      });
-  }
-
-  private launchSinglePlayerIntro(): void {
-    this.audio.setUnderwaterFilter(false);
-    this.audio.stopIntroSummerAudio();
-    this.audio.setMode('pool_day');
-    clearCheckpointProgress('level1_pool');
-
-    // Rebuild Level 1 & Level 2 rigs once on confirmation
-    this.applySelectedCharacters(this.selectedCatId);
-    const introCast = buildSinglePlayerIntroCast(this.selectedCatId);
-    this.level1Scene.setIntroCast(introCast.catIds, introCast.capturedCatId);
-    this.restoreLevel2FromProgress(null, false);
-    for (const enemy of this.enemies) {
-      enemy.rig.root.visible = false;
-    }
-
-    this.level1Scene.reset();
-    this.level1Scene.setCastVisible(true);
-    this.level2Scene.setLairRootsState(false, 0, 0);
-    this.cinematicFade = 0;
-    this.cinematicProgress = 0;
-    this.cinematicPhaseLabel = 'Valdeluna · Verano de 1984';
-    this.introPlayer.reset();
-    this.setIntroSceneMode('pool_day');
-    this.screen = 'cinematic_pool';
-    this.subtitle = null;
-    this.emitHud();
-  }
-
-  public startNewCampaign(): void {
-    this.openCharacterSelect();
-  }
-
-  public startLevel2Direct(fromCheckpoint = false): void {
-    this.audio.unlock();
-    this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('forest');
-    this.cinematicFade = 0;
-    const saved = loadProgress();
-    this.applySelectedCharacters(saved.selectedCat);
-    if (!fromCheckpoint) {
-      clearCheckpointProgress('level2_forest');
-      this.restoreLevel2FromProgress(null, false);
-    } else {
-      this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
-    }
-    this.setActiveSceneVisibility('level2_forest');
-    this.screen = 'playing';
-    this.showSubtitle(
-      {
-        speaker: 'Capítulo 2 · Bosque Invertido',
-        text: 'Avanza hacia el portal azul entre la niebla. Apunta la linterna en modo intenso para aturdir.',
-        tone: 'system',
-      },
-      5.0,
-    );
-    this.emitHud();
-  }
 
   public attachMultiplayerClient(
     client: MultiplayerClient,
@@ -3887,7 +3142,6 @@ export class GameEngine {
     this.holdingMap = open;
     if (open) {
       this.flashlightFocused = false;
-      this.batSwingTimer = 0;
     }
     this.syncHoldingMapVisuals();
   }
@@ -4066,11 +3320,9 @@ export class GameEngine {
     this.disposeTownStage();
     this.resetMultiplayerIntroState();
     this.monsterView.clear();
-    if (!this.soloLoadingActive) {
-      this.mapLoadingProgress = null;
-      this.mapLoadingLabel = '';
-      this.mapLoadingError = null;
-    }
+    this.mapLoadingProgress = null;
+    this.mapLoadingLabel = '';
+    this.mapLoadingError = null;
     this.isMultiplayer = false;
     this.emitHud();
   }
@@ -4373,7 +3625,6 @@ export class GameEngine {
     this.damageShakeTimer = 0;
     this.oculto = false;
     this.mpSendAccum = 0;
-    this.ally.rig.root.visible = false;
     this.fpHandRig.root.visible = false;
     if (this.playerRig.flashlightPivot) this.playerRig.flashlightPivot.visible = true;
     this.remotePlayers.applyQuality(this.activeQuality);
@@ -5001,7 +4252,6 @@ export class GameEngine {
         if (seq !== this.mpLoadSeq || this.disposed) return;
       }
 
-      this.ally.rig.root.visible = false;
       this.fpHandRig.root.visible = false;
       if (ok && this.controlRoom?.isLoaded) {
         this.enterControlRoomScene(false);
@@ -5139,7 +4389,6 @@ export class GameEngine {
     if (this.playerRig.flashlightPivot) {
       this.playerRig.flashlightPivot.visible = true;
     }
-    this.ally.rig.root.visible = false;
 
     this.remotePlayers.applyQuality(this.activeQuality);
     this.monsterView.applyQuality(this.activeQuality);
@@ -5229,7 +4478,7 @@ export class GameEngine {
     }
 
     if (this.otherSideLoadPromise) {
-      if (this.mpLoadingActive || this.soloLoadingActive) {
+      if (this.mpLoadingActive) {
         if (this.mapLoadingProgress === null) {
           this.mapLoadingProgress = 0.05;
           this.mapLoadingLabel = 'Cargando El Otro Lado...';
@@ -5240,7 +4489,7 @@ export class GameEngine {
     }
 
     const sceneRef = this.level2OtherSide;
-    if (this.mpLoadingActive || this.soloLoadingActive) {
+    if (this.mpLoadingActive) {
       this.mapLoadingProgress = 0.02;
       this.mapLoadingLabel = 'Cargando El Otro Lado...';
       this.emitHud();
@@ -5249,7 +4498,7 @@ export class GameEngine {
     this.otherSideLoadPromise = (async () => {
       try {
         await sceneRef.load((info) => {
-          if (this.mpLoadingActive || this.soloLoadingActive) {
+          if (this.mpLoadingActive) {
             this.mapLoadingProgress = info.progress;
             this.mapLoadingLabel = info.label;
             this.emitHud();
@@ -5257,7 +4506,7 @@ export class GameEngine {
         });
         return true;
       } catch (err) {
-        if (this.mpLoadingActive || this.soloLoadingActive) {
+        if (this.mpLoadingActive) {
           this.mapLoadingProgress = null;
           this.mapLoadingLabel = '';
           this.showSubtitle(
@@ -5276,7 +4525,7 @@ export class GameEngine {
         return false;
       } finally {
         this.otherSideLoadPromise = null;
-        if (!this.mpLoadingActive && !this.soloLoadingActive) {
+        if (!this.mpLoadingActive) {
           this.mapLoadingProgress = null;
           this.mapLoadingLabel = '';
         }
@@ -5310,10 +4559,8 @@ export class GameEngine {
     this.prologueWarmPromise = (async () => {
       let enteredWarm = false;
       let savedL1Vis = false;
-      let savedL2Vis = false;
       let savedOtherVis = false;
       let savedActorsVis = false;
-      let savedSelectVis = false;
       let savedTitleVis = false;
       let savedTitleCover = false;
       let savedWaterDarkness = 0;
@@ -5330,10 +4577,8 @@ export class GameEngine {
         if (this.disposed || this.isWarmingShaders) return;
         enteredWarm = true;
         savedL1Vis = this.level1Scene.group.visible;
-        savedL2Vis = this.level2Scene.group.visible;
         savedOtherVis = this.level2OtherSide?.group.visible ?? false;
         savedActorsVis = this.gameplayActorsGroup.visible;
-        savedSelectVis = this.characterSelectGroup.visible;
         savedTitleVis = this.titleScene.group.visible;
         savedTitleCover = this.level1Scene.isTitleCoverMode();
         savedWaterDarkness = this.level1Scene.getWaterDarkness();
@@ -5348,10 +4593,8 @@ export class GameEngine {
 
         this.isWarmingShaders = true;
         this.level1Scene.group.visible = true;
-        this.level2Scene.group.visible = false;
         if (this.level2OtherSide) this.level2OtherSide.group.visible = false;
         this.gameplayActorsGroup.visible = false;
-        this.characterSelectGroup.visible = false;
         this.titleScene.group.visible = false;
         this.level1Scene.setDaylight(true);
         this.level1Scene.setCastVisible(false);
@@ -5372,14 +4615,12 @@ export class GameEngine {
           this.prologueStage.setVisible(savedPrologueVis);
           this.titleScene.group.visible = savedTitleVis;
           this.level1Scene.group.visible = savedL1Vis;
-          this.level2Scene.group.visible = savedL2Vis;
           if (this.level2OtherSide) this.level2OtherSide.group.visible = savedOtherVis;
           this.gameplayActorsGroup.visible = savedActorsVis;
-          this.characterSelectGroup.visible = savedSelectVis;
           this.level1Scene.setDaylight(savedDaylight);
           this.level1Scene.introActorsGroup.visible = savedIntroActorsVis;
           this.level1Scene.demonRoot.visible = savedDemonVis;
-          if (savedTitleCover && this.screen === 'title' && !this.titleToSelectActive) {
+          if (savedTitleCover && this.screen === 'title') {
             this.level1Scene.setWaterDarkness(savedWaterDarkness);
             this.level1Scene.setTitleCoverMode(true);
             this.level1Scene.setAllLamps(0, 0);
@@ -5633,7 +4874,7 @@ export class GameEngine {
   private getPrologueCapturedCatId(): CatModelId {
     const room = this.mpClient?.getState().room;
     const cap = room?.players.find((p) => p.role === 'capturado');
-    return cap?.catId ?? this.allyCatId;
+    return cap?.catId ?? getAllyCatId(this.selectedCatId);
   }
 
   private computePrologueInteractTarget(): {
@@ -5977,7 +5218,6 @@ export class GameEngine {
 
     this.gameplayActorsGroup.visible = true;
     this.playerRig.root.visible = true;
-    this.ally.rig.root.visible = false;
     this.remotePlayers.group.visible = true;
     this.fpHandRig.root.visible = false;
     this.setPlayerFirstPersonVisibility(false);
@@ -5992,7 +5232,6 @@ export class GameEngine {
     this.flashlightFocused = false;
     this.flashlight.intensity = 0;
     this.flashlightBeamCone.visible = false;
-    this.hasBat = false;
     this.holdingMap = false;
     if (this.localHoldingMapNode) {
       this.localHoldingMapNode.visible = false;
@@ -6286,7 +5525,7 @@ export class GameEngine {
 
     const canControl = !pausedOverlay && !this.prologoSinking && !this.prologoCrossed;
     const isTurningValve = this.prologoActiveValve !== null;
-    const input = canControl ? this.collectInput() : null;
+    const input = canControl ? this.collectInput(dt) : null;
 
     let moveMag = 0;
     let isSprinting = false;
@@ -6809,7 +6048,6 @@ export class GameEngine {
 
         if (this.mpIntroRole === 'capturado') {
           this.audio.setMode('paused');
-          this.level2Scene.group.visible = false;
           if (this.level2OtherSide) {
             this.level2OtherSide.group.visible = false;
           }
@@ -6844,7 +6082,6 @@ export class GameEngine {
           this.playerRig.root.position.copy(this.playerPos);
           this.playerRig.root.rotation.set(0, this.playerYaw, 0);
           this.playerRig.root.visible = true;
-          this.ally.rig.root.visible = false;
           this.setPlayerFirstPersonVisibility(false);
           this.fpHandRig.root.visible = false;
           this.setActiveSceneVisibility('level2_other_side');
@@ -7152,7 +6389,6 @@ export class GameEngine {
       this.levelId = 'level2_other_side';
       this.remotePlayers.clear();
       this.monsterView.clear();
-      this.ally.rig.root.visible = false;
       this.fpHandRig.root.visible = false;
       this.resetHidingState();
       this.closeTornMapPanel();
@@ -7226,7 +6462,6 @@ export class GameEngine {
     this.playerRig.root.visible = true;
 
     // Hide AI ally whenever real players are in the match
-    this.ally.rig.root.visible = false;
 
     // Place local cat at server-assigned spawn/current position
     this.playerPos.set(spawn.x, spawn.y, spawn.z);
@@ -7407,19 +6642,16 @@ export class GameEngine {
 
     // Hide forest and other scenes; keep only control room & local cat visible
     this.level1Scene.group.visible = false;
-    this.level2Scene.group.visible = false;
     if (this.level2OtherSide) {
       this.level2OtherSide.group.visible = false;
     }
     if (this.townStage) {
       this.townStage.setVisible(false);
     }
-    this.characterSelectGroup.visible = false;
     room.group.visible = true;
 
     this.gameplayActorsGroup.visible = true;
     this.playerRig.root.visible = true;
-    this.ally.rig.root.visible = false;
     this.remotePlayers.group.visible = false;
     this.fpHandRig.root.visible = false;
     this.setPlayerFirstPersonVisibility(false);
@@ -7434,7 +6666,6 @@ export class GameEngine {
     this.flashlightFocused = false;
     this.flashlight.intensity = 0;
     this.flashlightBeamCone.visible = false;
-    this.hasBat = false;
     this.holdingMap = false;
     if (this.localHoldingMapNode) {
       this.localHoldingMapNode.visible = false;
@@ -7509,7 +6740,6 @@ export class GameEngine {
     this.controlRoomInteractTarget = null;
     this.controlRoomInteractPrompt = null;
     this.playerRig.root.visible = false;
-    this.ally.rig.root.visible = false;
     this.fpHandRig.root.visible = false;
     this.remotePlayers.group.visible = false;
     if (this.level2OtherSide) {
@@ -7564,7 +6794,6 @@ export class GameEngine {
     }
     this.remotePlayers.clear();
     this.monsterView.clear();
-    this.ally.rig.root.visible = false;
     this.fpHandRig.root.visible = false;
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -7676,7 +6905,7 @@ export class GameEngine {
 
     // Consume inputs strictly when walking (no console overlay, no pause modal)
     const canControl = !pausedOverlay && !this.controlRoomConsoleOpen && !this.controlRoomRoleSwitching;
-    const input = canControl ? this.collectInput() : null;
+    const input = canControl ? this.collectInput(dt) : null;
 
     let moveMag = 0;
     let isSprinting = false;
@@ -8027,7 +7256,6 @@ export class GameEngine {
     this.monsterView.clear();
     this.level2OtherSide?.clearHouseBlackout();
     this.level2OtherSide?.clearTornMap(true);
-    this.ally.rig.root.visible = true;
     this.returnToTitle();
     if (reopenLobby) {
       this.logGpuMetrics('regreso a la sala', 'regreso_sala');
@@ -8035,74 +7263,6 @@ export class GameEngine {
       this.mpOnReturnToLobby?.();
     } else {
       this.matchMomentsLogged.clear();
-    }
-  }
-
-  public async startOtherSideExploration(): Promise<void> {
-    this.audio.unlock();
-    this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('forest');
-    this.cinematicFade = 0;
-    this.clearInputs();
-
-    this.mpLoadSeq += 1;
-    this.mpLoadingActive = false;
-    this.soloLoadingActive = true;
-    this.isMultiplayer = false;
-    this.mpFlashlightLockTimer = 0;
-    this.mpRespawnFadeTimer = 0;
-    this.mpBlackoutCreakDelays.length = 0;
-    this.remotePlayers.clear();
-    this.monsterView.clear();
-    this.ally.rig.root.visible = true;
-    this.playerRig.root.visible = true;
-
-    const saved = loadProgress();
-    this.applySelectedCharacters(saved.selectedCat);
-
-    const loaded = await this.ensureOtherSideLoaded();
-    this.soloLoadingActive = false;
-    if (!loaded || !this.level2OtherSide) return;
-
-    this.level2OtherSide.setQuality(this.activeQuality);
-    this.level2OtherSide.setExplorationMode();
-    this.resetOtherSideState();
-    this.setActiveSceneVisibility('level2_other_side');
-    this.screen = 'playing';
-    this.showSubtitle(
-      {
-        speaker: 'El Otro Lado · Exploración',
-        text: 'Modo de prueba: recorre la piscina, la casa y el bosque hacia el portal. No guarda progreso.',
-        tone: 'system',
-      },
-      4.8,
-    );
-    this.emitHud();
-  }
-
-  private rebuildAllyAvoidBoxes(): void {
-    this._allyAvoidBoxes.length = 0;
-    if (!this.level2OtherSide) return;
-    for (const door of this.level2OtherSide.doors) {
-      const box = door.worldBox.clone();
-      box.min.x -= 0.55;
-      box.max.x += 0.55;
-      box.min.z -= 0.55;
-      box.max.z += 0.55;
-      this._allyAvoidBoxes.push(box);
-    }
-    if (this.level2OtherSide.ladder) {
-      const { bottomPos, topPos } = this.level2OtherSide.ladder;
-      this._allyAvoidBoxes.push(
-        new THREE.Box3(
-          new THREE.Vector3(bottomPos.x - 0.75, bottomPos.y - 0.5, bottomPos.z - 0.75),
-          new THREE.Vector3(bottomPos.x + 0.75, bottomPos.y + 2.0, bottomPos.z + 0.75),
-        ),
-        new THREE.Box3(
-          new THREE.Vector3(topPos.x - 0.75, topPos.y - 0.5, topPos.z - 0.75),
-          new THREE.Vector3(topPos.x + 0.75, topPos.y + 2.0, topPos.z + 0.75),
-        ),
-      );
     }
   }
 
@@ -8294,8 +7454,6 @@ export class GameEngine {
     this.postureBlockedCueCooldown = 0;
     this.activeInteractPrompt = null;
     this.activeInteractTarget = null;
-    this.notifiedOtherSidePortal = false;
-    this.rebuildAllyAvoidBoxes();
     const startInFp = this.settings.cameraView === 'first_person';
     this.viewBlend = startInFp ? 1 : 0;
     this.fpHandRig.root.visible = startInFp;
@@ -8303,7 +7461,6 @@ export class GameEngine {
     this.battery = this.maxBattery;
     this.flashlightOn = true;
     this.flashlightFocused = false;
-    this.hasBat = false;
     if (this.playerRig.batMesh) {
       this.playerRig.batMesh.visible = false;
     }
@@ -8312,8 +7469,6 @@ export class GameEngine {
     this.damageShakeTimer = 0;
     this.cameraObstacleFactor = 1.0;
     this.setPlayerNearFade(1.0);
-    this.activeCheckpointId = null;
-    this.activeCheckpointLabel = 'Piscina vacía';
     this.audio.setSilence(false);
     this.audio.setUnderwaterFilter(false);
 
@@ -8339,113 +7494,10 @@ export class GameEngine {
       this.cameraCurrentPos,
       this.cameraLookAtCurrent,
     );
-    this.ally.resetNear(this.playerPos, this.level2OtherSide.world, true);
-  }
-
-  private teleportOtherSideTestPoint(slot: number): void {
-    if (!this.isInOtherSide() || this.screen !== 'playing' || !this.level2OtherSide) return;
-    const world = this.level2OtherSide.world;
-    const pt = PUNTOS_PRUEBA.find((p) => p.tecla === slot);
-    if (!pt) return;
-    const x = pt.x;
-    const y = pt.y;
-    const z = pt.z;
-    const camYaw = pt.cameraYaw;
-    const label = `${pt.tecla} · ${pt.titulo}`;
-
-    this.resetHidingState();
-    this.playerPos.set(x, y, z);
-    this.playerVelY = 0;
-    this.postura = 'de_pie';
-    this.crouchWeight = 0;
-    this.proneWeight = 0;
-    this.lowCeilingSquish = 0;
-    this.visualWallPullback = 0;
-    this.cameraYaw = camYaw;
-    this.playerYaw = normalizeAngle(camYaw + Math.PI);
-    this.playerRig.root.position.copy(this.playerPos);
-    this.playerRig.root.rotation.set(0, this.playerYaw, 0);
-    this.activeCheckpointLabel = label.replace(/^\d+\s*·\s*/, '');
-    this.cameraObstacleFactor = 1.0;
-
-    this.computeChaseCamera(
-      this.playerPos,
-      this.cameraYaw,
-      this.cameraPitch,
-      this.playerRig.height,
-      0,
-      0,
-      false,
-      this.cameraCurrentPos,
-      this.cameraLookAtCurrent,
-    );
-    this.ally.resetNear(this.playerPos, world, true);
-    this.showSubtitle(
-      { speaker: 'Teletransporte (prueba)', text: label, tone: 'system' },
-      2.2,
-    );
-    this.emitHud();
   }
 
   public skipIntro(): void {
-    if ((this.mpIntroActive || this.prologoActive || this.isMultiplayer) && this.mpClient) {
-      this.mpClient.voteSkipIntro();
-      return;
-    }
-    this.cinematicFade = 0;
-    this.introDaylightActive = false;
-    this.introPlayer.reset();
-    this.level1Scene.setDaylight(false);
-    this.level1Scene.reset();
-    this.audio.stopIntroSummerAudio();
-    this.audio.setUnderwaterFilter(false);
-    this.level2Scene.setLairRootsState(false, 1, 0);
-    this.ally.setFlashlightVisible(false, 0);
-    if (this.playerRig.flashlightPivot) {
-      this.playerRig.flashlightPivot.visible = true;
-    }
-    for (const enemy of this.enemies) {
-      enemy.rig.root.visible = true;
-    }
-    saveProgress({ completedIntro: true, levelId: 'level2_forest', selectedCat: this.selectedCatId });
-    this.startLevel2Direct(false);
-  }
-
-  public retryFromCheckpoint(): void {
-    if (this.isInOtherSide()) {
-      this.resetOtherSideState();
-      this.setActiveSceneVisibility('level2_other_side');
-      this.screen = 'playing';
-      this.showSubtitle(
-        {
-          speaker: 'El Otro Lado · Exploración',
-          text: 'Regresaste a la piscina vacía.',
-          tone: 'system',
-        },
-        3.2,
-      );
-      this.emitHud();
-      return;
-    }
-
-    this.audio.unlock();
-    this.audio.setUnderwaterFilter(false);
-    this.audio.setMode('forest');
-    this.cinematicFade = 0;
-    const saved = loadProgress();
-    this.applySelectedCharacters(saved.selectedCat);
-    this.restoreLevel2FromProgress(saved.checkpointId, saved.hasBat);
-    this.setActiveSceneVisibility('level2_forest');
-    this.screen = 'playing';
-    this.showSubtitle(
-      {
-        speaker: 'Punto de control',
-        text: `Reintentando desde ${this.activeCheckpointLabel}.`,
-        tone: 'system',
-      },
-      3.5,
-    );
-    this.emitHud();
+    this.mpClient?.voteSkipIntro();
   }
 
   private clearInputs(): void {
@@ -8460,13 +7512,8 @@ export class GameEngine {
     this.mouseFocusHeld = false;
     this.isMouseDragging = false;
     this.pendingPointerLockDrag = false;
-    this.selectPointerActive = false;
-    this.selectPointerId = -1;
-    this.selectDidDrag = false;
     this.pendingLookX = 0;
     this.pendingLookY = 0;
-    this.pendingAttack = false;
-    this.pendingDistract = false;
     this.pendingFlashlightToggle = false;
     this.pendingCrouchToggle = false;
     this.pendingProneToggle = false;
@@ -8508,7 +7555,6 @@ export class GameEngine {
     this.cancelPoolGpuRelease();
     this.cancelMatch5sMetricLog();
     this.pendingWakeMetricLog = false;
-    this.storyStartSeq += 1;
     this.mapLoadingProgress = null;
     this.mapLoadingLabel = '';
     this.clearInputs();
@@ -8528,8 +7574,6 @@ export class GameEngine {
     this.mpHidingOccupancy.clear();
     this.resetHidingState();
     this.remotePlayers.clear();
-    this.ally.rig.root.visible = true;
-    this.titleToSelectActive = false;
     this.cinematicFade = 0;
     this.dangerLevel = 0;
     this.damageFlash = 0;
@@ -8539,16 +7583,10 @@ export class GameEngine {
     this.audio.stopIntroSummerAudio();
     this.audio.setUnderwaterFilter(false);
     this.introDaylightActive = false;
-    this.introPlayer.reset();
     this.level1Scene.setDaylight(false);
     this.level1Scene.reset();
-    this.level2Scene.setLairRootsState(false, 0, 0);
-    this.ally.setFlashlightVisible(false, 0);
     if (this.playerRig.flashlightPivot) {
       this.playerRig.flashlightPivot.visible = true;
-    }
-    for (const enemy of this.enemies) {
-      enemy.rig.root.visible = true;
     }
     this.camera.clearViewOffset();
     this.setActiveSceneVisibility('title');
@@ -8653,7 +7691,6 @@ export class GameEngine {
       this.postProcess.setSize(w, h, pixelRatio);
     }
     this.level1Scene.setParticlePixelRatio(pixelRatio);
-    this.level2Scene.setParticlePixelRatio(pixelRatio);
   }
 
   private applyQualityTier(quality: QualityLevel): void {
@@ -8665,7 +7702,6 @@ export class GameEngine {
     const moonShadow = preset.moonShadow && !this.isSoftwareGl;
     const moonShadowSize = preset.moonShadowSize;
     const flashShadow = preset.flashShadow && !this.isSoftwareGl;
-    const selectShadow = preset.selectShadow && !this.isSoftwareGl;
 
     this.moonLight.castShadow = moonShadow;
     if (
@@ -8679,9 +7715,6 @@ export class GameEngine {
       this.moonLight.shadow.needsUpdate = true;
     }
     this.flashlight.castShadow = flashShadow;
-    if (this.selectSpotLight) {
-      this.selectSpotLight.castShadow = selectShadow;
-    }
 
     if (this.postProcess) {
       this.postProcess.setEnabled(enablePost);
@@ -8692,7 +7725,6 @@ export class GameEngine {
 
     this.applyResolutionSize();
     this.level1Scene.setParticleQualityScale(preset.particleScale);
-    this.level2Scene.setParticleQualityScale(preset.particleScale);
     this.level2OtherSide?.setQuality(tier);
     this.townStage?.setQuality(tier);
     this.labStage?.setCalidad(tier);
@@ -8805,16 +7837,6 @@ export class GameEngine {
   public triggerToggleView(): void {
     this.audio.unlock();
     this.pendingViewToggle = true;
-  }
-
-  public triggerBatAttack(): void {
-    this.audio.unlock();
-    this.pendingAttack = true;
-  }
-
-  public triggerAllyDistract(): void {
-    this.audio.unlock();
-    this.pendingDistract = true;
   }
 
   public triggerInteract(): void {
@@ -8932,7 +7954,7 @@ export class GameEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / Math.max(1, h);
-    if (this.screen !== 'title' && !this.titleToSelectActive) {
+    if (this.screen !== 'title') {
       this.camera.clearViewOffset();
     }
     this.camera.updateProjectionMatrix();
@@ -8996,23 +8018,6 @@ export class GameEngine {
       if (e.code === 'KeyC' && !e.repeat) this.pendingCrouchToggle = true;
       if (e.code === 'KeyX' && !e.repeat) this.pendingProneToggle = true;
       if (e.code === 'KeyR' && !e.repeat) this.pendingInteract = true;
-      return;
-    }
-
-    if (this.screen === 'character_select') {
-      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-        e.preventDefault();
-        this.cycleCat(-1);
-      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-        e.preventDefault();
-        this.cycleCat(1);
-      } else if (e.code === 'Enter' || e.code === 'Space') {
-        e.preventDefault();
-        this.confirmCharacterAndStartStory();
-      } else if (e.code === 'Escape') {
-        e.preventDefault();
-        this.returnToTitle();
-      }
       return;
     }
 
@@ -9087,12 +8092,7 @@ export class GameEngine {
       this.pendingViewToggle = true;
     }
     if (e.code === 'Space') {
-      // Con el bate en la mano, Espacio golpea; sin bate, salta
-      if (this.hasBat && !this.prologoActive) this.pendingAttack = true;
-      else if (!e.repeat) this.pendingJump = true;
-    }
-    if (e.code === 'KeyE') {
-      this.pendingDistract = true;
+      if (!e.repeat) this.pendingJump = true;
     }
     if (e.code === 'KeyR' && !e.repeat) {
       this.pendingInteract = true;
@@ -9105,16 +8105,11 @@ export class GameEngine {
       this.triggerToggleMap();
     }
 
-    // Exploration test tools (P debug stats in Other Side / Valdeluna; Digit1..9 ONLY in solo El Otro Lado)
+    // Exploration test tools (P: datos)
     if ((this.isInOtherSide() || this.isInTown() || this.isInLab()) && !e.repeat) {
       if (e.code === 'KeyP') {
         this.showDebugStats = !this.showDebugStats;
         this.emitHud();
-      } else if (this.isInOtherSide() && !this.isMultiplayer && e.code.startsWith('Digit')) {
-        const slot = Number(e.code.slice(5));
-        if (slot >= 1 && slot <= 9) {
-          this.teleportOtherSideTestPoint(slot);
-        }
       }
     }
   };
@@ -9210,20 +8205,6 @@ export class GameEngine {
     }
   };
 
-  private raycastSelectCatAt(clientX: number, clientY: number): CatModelId | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    this._ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this._ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this._raycaster.setFromCamera(this._ndc, this.camera);
-    const hits = this._raycaster.intersectObjects(this.selectPickTargets, true);
-    for (const hit of hits) {
-      const catId = hit.object.userData?.selectCatId as CatModelId | undefined;
-      if (catId) return catId;
-    }
-    return null;
-  }
-
   private readonly onCanvasPointerDown = (e: PointerEvent) => {
     // Allow touching/clicking the 3D table map sheet when zoomed into `table`
     if (
@@ -9279,15 +8260,6 @@ export class GameEngine {
       return;
     }
 
-    if (this.screen !== 'character_select') return;
-    this.selectPointerActive = true;
-    this.selectPointerId = e.pointerId;
-    this.selectDownX = e.clientX;
-    this.selectDownY = e.clientY;
-    this.selectLastX = e.clientX;
-    this.selectDidDrag = false;
-    const hitCat = this.raycastSelectCatAt(e.clientX, e.clientY);
-    this.selectDragHitSelected = hitCat === this.selectedCatId;
   };
 
   private readonly onCanvasPointerMove = (e: PointerEvent) => {
@@ -9300,52 +8272,6 @@ export class GameEngine {
       return;
     }
 
-    if (this.screen !== 'character_select' || !this.selectPointerActive) return;
-    if (e.pointerId !== this.selectPointerId) return;
-
-    const totalDx = e.clientX - this.selectDownX;
-    const totalDy = e.clientY - this.selectDownY;
-    const stepDx = e.clientX - this.selectLastX;
-    this.selectLastX = e.clientX;
-
-    if (!this.selectDidDrag && Math.hypot(totalDx, totalDy) > 8) {
-      this.selectDidDrag = true;
-    }
-
-    if (this.selectDidDrag) {
-      const isPortrait = (this.camera.aspect || 1.6) < 0.85;
-      // On desktop (or when dragging directly on the selected cat in portrait), rotate the selected cat
-      if (!isPortrait || this.selectDragHitSelected) {
-        this.selectedDragYaw += stepDx * 0.011;
-      }
-    }
-  };
-
-  private readonly onCanvasPointerUp = (e: PointerEvent) => {
-    if (this.screen !== 'character_select' || !this.selectPointerActive) return;
-    if (e.pointerId !== this.selectPointerId) return;
-
-    const totalDx = e.clientX - this.selectDownX;
-    const wasDrag = this.selectDidDrag;
-    const hitSelectedOnDown = this.selectDragHitSelected;
-
-    this.selectPointerActive = false;
-    this.selectPointerId = -1;
-    this.selectDidDrag = false;
-
-    if (!wasDrag) {
-      const clickedCat = this.raycastSelectCatAt(e.clientX, e.clientY);
-      if (clickedCat) {
-        this.selectCat(clickedCat);
-      }
-      return;
-    }
-
-    // In portrait mode, swiping outside the selected cat switches characters
-    const isPortrait = (this.camera.aspect || 1.6) < 0.85;
-    if (isPortrait && !hitSelectedOnDown && Math.abs(totalDx) > 46) {
-      this.cycleCat(totalDx < 0 ? 1 : -1);
-    }
   };
 
   private readonly onMouseDown = (e: MouseEvent) => {
@@ -9385,7 +8311,6 @@ export class GameEngine {
         }
       }
     } else if (e.button === 2) {
-      this.pendingAttack = true;
       this.armaMouse = true;
     }
   };
@@ -9435,8 +8360,6 @@ export class GameEngine {
     document.addEventListener('pointerlockerror', this.onPointerLockError);
     this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
     window.addEventListener('pointermove', this.onCanvasPointerMove);
-    window.addEventListener('pointerup', this.onCanvasPointerUp);
-    window.addEventListener('pointercancel', this.onCanvasPointerUp);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -9444,7 +8367,51 @@ export class GameEngine {
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
   }
 
-  private collectInput(): InputState {
+  private mandoEnMenu(): boolean {
+    const st = this.mpClient?.getState();
+    return (
+      this.screen !== 'playing' ||
+      this.labPanel !== null ||
+      this.tornMapOpenZona !== null ||
+      this.controlRoomConsoleOpen ||
+      Boolean(st?.victory || st?.cierre) ||
+      (this.labActive && st?.myRole === 'capturado')
+    );
+  }
+
+  private accionMando(a: AccionMando): void {
+    if (a === 'pausa') {
+      if (this.screen === 'playing') this.setPaused(true);
+      else if (this.screen === 'paused') this.setPaused(false);
+      return;
+    }
+    if (a === 'cerrar') {
+      if (this.screen === 'playing' && this.labPanel) this.cerrarPanelLab();
+      else if (this.screen === 'playing' && this.tornMapOpenZona) this.closeTornMapPanel();
+      else if (this.screen === 'playing' && this.controlRoomConsoleOpen) this.closeControlRoomConsole();
+      else if (this.screen !== 'playing') document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+      return;
+    }
+    if (a === 'agacharse') return this.triggerToggleCrouch();
+    if (a === 'acostarse') return this.triggerToggleProne();
+    // En la sala de control solo se camina, se agacha y se usa
+    if (this.controlRoomActive) return;
+    if (a === 'saltar') this.triggerJump();
+    if (this.prologoActive) return;
+    if (a === 'linterna') this.triggerToggleFlashlight();
+    else if (a === 'maullar') this.triggerMeow();
+    else if (a === 'mapa') this.triggerToggleMap();
+    else if (a === 'vista') this.triggerToggleView();
+  }
+
+  private usarMando(si: boolean): void {
+    if (this.prologoActive || this.labActive) this.setPrologueInteractHold(si);
+    else if (si) this.triggerInteract();
+  }
+
+  private collectInput(dt: number): InputState {
+    const m = this.mando;
+    if (m.miraX || m.miraY) this.addLookDelta(m.miraX * 3 * dt, m.miraY * 2 * dt);
     const kbX =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
@@ -9453,18 +8420,16 @@ export class GameEngine {
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
 
     const input: InputState = {
-      moveX: Math.abs(this.virtualMoveX) > 0.05 ? this.virtualMoveX : kbX,
-      moveY: Math.abs(this.virtualMoveY) > 0.05 ? this.virtualMoveY : kbY,
-      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprintHeld,
+      moveX: Math.abs(this.virtualMoveX) > 0.05 ? this.virtualMoveX : m.x || kbX,
+      moveY: Math.abs(this.virtualMoveY) > 0.05 ? this.virtualMoveY : m.y || kbY,
+      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprintHeld || m.correr,
       crouchTogglePressed: this.pendingCrouchToggle,
       proneTogglePressed: this.pendingProneToggle,
       viewTogglePressed: this.pendingViewToggle,
       lookDeltaX: this.pendingLookX,
       lookDeltaY: this.pendingLookY,
       flashlightTogglePressed: this.pendingFlashlightToggle,
-      flashlightFocusHeld: this.virtualFocusHeld || this.mouseFocusHeld || this.keys.has('KeyF'),
-      attackPressed: this.pendingAttack,
-      distractPressed: this.pendingDistract,
+      flashlightFocusHeld: this.virtualFocusHeld || this.mouseFocusHeld || this.keys.has('KeyF') || m.haz,
       interactPressed: this.pendingInteract,
     };
 
@@ -9474,240 +8439,8 @@ export class GameEngine {
     this.pendingCrouchToggle = false;
     this.pendingProneToggle = false;
     this.pendingViewToggle = false;
-    this.pendingAttack = false;
-    this.pendingDistract = false;
     this.pendingInteract = false;
     return input;
-  }
-
-  private updateCharacterSelectScene(dt: number): void {
-    // Animate pool water & low mist in the background
-    this.level1Scene.updateWater(this.elapsed, 0.55);
-    this.level1Scene.updateSpores(dt, this.elapsed, 0.34);
-
-    const aspect = this.camera.aspect || 1.6;
-    const isPortrait = aspect < 0.85;
-    const selectedEntry =
-      this.showcaseCats.find((c) => c.id === this.selectedCatId) ?? this.showcaseCats[0];
-
-    const stepRate = this.reducedMotion ? 100 : 1 / SELECT_TRANSITION_DURATION;
-    const camSmooth = this.reducedMotion ? 1 : Math.min(1, dt / (SELECT_TRANSITION_DURATION * 0.48));
-
-    // Camera framing: ~50% screen height, feet visible above bottom gradient; portrait shows 1 cat
-    const desiredCamX = isPortrait ? selectedEntry.baseX : 0;
-    const desiredLookX = isPortrait ? selectedEntry.baseX : 0;
-    const desiredCamZ = isPortrait ? selectedEntry.baseZ + 3.08 : 12.48;
-    const desiredCamY = isPortrait ? 1.08 : 1.06;
-    const desiredLookY = isPortrait ? 0.44 : 0.46;
-    const swayX = this.reducedMotion ? 0 : Math.sin(this.elapsed * 0.42) * (isPortrait ? 0.04 : 0.1);
-
-    this.selectCamX += (desiredCamX - this.selectCamX) * camSmooth;
-    this.selectLookX += (desiredLookX - this.selectLookX) * camSmooth;
-    this.selectCamZ += (desiredCamZ - this.selectCamZ) * camSmooth;
-
-    if (this.titleToSelectActive) {
-      this.titleToSelectElapsed += dt;
-      const rawP = Math.min(1, this.titleToSelectElapsed / this.titleToSelectDuration);
-      const p = easeInOutCubic(rawP);
-
-      // Hide diving-board cat cleanly once the camera swings away from the board
-      if (rawP >= 0.45 && this.titleScene.group.visible) {
-        this.titleScene.group.visible = false;
-      }
-
-      // Smoothly restore pool water opacity from cover (0.38) to selector (0.82)
-      this.level1Scene.setWaterOpacity(THREE.MathUtils.lerp(0.38, 0.82, p));
-
-      // Quadratic Bezier glide from diving-board vantage -> mid-pool arc -> south pool deck
-      this.glideEndPos.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
-      this.glideEndLook.set(this.selectLookX, desiredLookY, 9.25);
-
-      const inv = 1 - p;
-      this.glideCurPos.set(
-        inv * inv * this.glideStartPos.x + 2 * inv * p * this.glideMidPos.x + p * p * this.glideEndPos.x,
-        inv * inv * this.glideStartPos.y + 2 * inv * p * this.glideMidPos.y + p * p * this.glideEndPos.y,
-        inv * inv * this.glideStartPos.z + 2 * inv * p * this.glideMidPos.z + p * p * this.glideEndPos.z,
-      );
-      this.glideCurLook.lerpVectors(this.glideStartLook, this.glideEndLook, p);
-
-      const fov = THREE.MathUtils.lerp(this.glideStartFov, 54, p);
-      this.camera.fov = fov;
-      this.camera.clearViewOffset();
-      this.camera.updateProjectionMatrix();
-
-      if (rawP >= 1) {
-        this.titleToSelectActive = false;
-        this.titleScene.leave(this.level1Scene, this.camera, this.audio);
-        this.setCameraFov(54);
-        this.camera.position.copy(this.glideEndPos);
-        this.camera.lookAt(this.glideEndLook);
-      } else {
-        this.camera.position.copy(this.glideCurPos);
-        this.camera.lookAt(this.glideCurLook);
-      }
-    } else {
-      this.camera.position.set(this.selectCamX + swayX, desiredCamY, this.selectCamZ);
-      this.camera.lookAt(this.selectLookX, desiredLookY, 9.25);
-    }
-
-    for (let i = 0; i < this.showcaseCats.length; i++) {
-      const entry = this.showcaseCats[i];
-      const isSelected = entry.id === this.selectedCatId;
-
-      // 0.35s smooth transition weight (instant under prefers-reduced-motion)
-      const targetWeight = isSelected ? 1 : 0;
-      if (entry.selectWeight < targetWeight) {
-        entry.selectWeight = Math.min(1, entry.selectWeight + dt * stepRate);
-      } else if (entry.selectWeight > targetWeight) {
-        entry.selectWeight = Math.max(0, entry.selectWeight - dt * stepRate);
-      }
-      const w = easeOutCubic(entry.selectWeight);
-
-      // Selected cat steps forward toward camera
-      const targetZ = entry.baseZ + 0.48 * w;
-      entry.rig.root.position.set(entry.baseX, 0, targetZ);
-      entry.hitbox.position.set(entry.baseX, 0.88, targetZ);
-
-      // Selected cat turns toward camera + user drag rotation
-      const yawToCam = Math.atan2(
-        this.camera.position.x - entry.baseX,
-        this.camera.position.z - targetZ,
-      );
-      const baseAndGestureYaw = isSelected ? yawToCam + this.selectedDragYaw : entry.baseYaw;
-      const curYaw = entry.rig.root.rotation.y;
-      const yawDiff = normalizeAngle(baseAndGestureYaw - curYaw);
-      entry.rig.root.rotation.y = this.reducedMotion
-        ? baseAndGestureYaw
-        : curYaw + yawDiff * Math.min(1, dt * 10);
-
-      // Flashlight visibility & lens glow
-      const showLight = w > 0.28;
-      if (entry.rig.flashlightPivot) {
-        entry.rig.flashlightPivot.visible = showLight;
-      }
-      if (entry.rig.flashlightLensMat) {
-        entry.rig.flashlightLensMat.emissiveIntensity = showLight ? 1.35 * w : 0;
-      }
-
-      // Per-cat distinct idle gestures + selected flashlight raise & camera gaze
-      const rest = entry.rig.rest;
-      const t = this.elapsed;
-      const motion = this.reducedMotion ? 0.15 : 1.0;
-
-      let bodyRotX = 0;
-      let bodyRotY = 0;
-      let bodyRotZ = 0;
-      let headRotX = 0;
-      let headRotY = 0;
-      let headRotZ = 0;
-      let leftArmX = 0;
-      let leftArmZ = 0;
-      let rightArmX = 0;
-      let rightArmZ = 0;
-      let tailX = 0.06;
-      let tailY = Math.sin(t * 2.0 + i) * 0.2 * motion;
-
-      if (entry.id === 'gato_naranja') {
-        // Mono: looks around everywhere with restless energy
-        headRotY = (Math.sin(t * 1.35) * 0.52 + Math.sin(t * 2.9) * 0.22) * motion;
-        headRotX = Math.sin(t * 1.9 + 0.5) * 0.16 * motion;
-        bodyRotY = Math.sin(t * 1.1) * 0.14 * motion;
-        tailX = 0.24 + Math.sin(t * 3.1) * 0.08 * motion;
-        tailY = Math.sin(t * 4.2) * 0.42 * motion;
-      } else if (entry.id === 'gato_gris') {
-        // Ares: watches whoever stands next to him (Mono left, Kira right)
-        const watchSide = Math.sin(t * 0.65) > 0 ? 0.58 : -0.52;
-        headRotY = watchSide * (0.85 + Math.sin(t * 1.4) * 0.15) * motion;
-        headRotX = -0.04;
-        bodyRotY = watchSide * 0.18 * motion;
-        tailX = 0.12;
-        tailY = Math.sin(t * 1.7) * 0.18 * motion;
-      } else if (entry.id === 'gato_blanco') {
-        // Kira: bobs head rhythmically to headphones (~116 BPM)
-        const beat = Math.sin(t * 12.15);
-        const halfBeat = Math.sin(t * 6.075);
-        headRotX = (Math.abs(beat) * 0.19 - 0.06) * motion;
-        headRotZ = halfBeat * 0.09 * motion;
-        bodyRotZ = halfBeat * 0.045 * motion;
-        leftArmX = -0.14 + beat * 0.05 * motion;
-        tailY = halfBeat * 0.28 * motion;
-      } else {
-        // Canela: leans & glances back/down toward the pool water behind
-        const glance = (Math.sin(t * 0.72 - 0.6) * 0.5 + 0.5) * motion;
-        bodyRotY = -0.45 * glance;
-        bodyRotX = 0.1 * glance;
-        headRotY = -0.68 * glance;
-        headRotX = 0.24 * glance;
-        tailX = 0.15;
-        tailY = Math.sin(t * 2.2) * 0.25 * motion;
-      }
-
-      // Blend idle gesture into focused selected pose (looking at camera, raising arm with flashlight)
-      const idleBlend = 1 - w * 0.78;
-      entry.rig.body.position.y =
-        rest.body.position.y + Math.sin(t * 2.4 + i) * (0.014 + w * 0.008) * motion;
-      entry.rig.body.rotation.set(
-        rest.body.rotation.x + bodyRotX * idleBlend,
-        rest.body.rotation.y + bodyRotY * idleBlend,
-        rest.body.rotation.z + bodyRotZ * idleBlend,
-      );
-      entry.rig.head.rotation.set(
-        rest.head.rotation.x + headRotX * idleBlend - 0.06 * w,
-        rest.head.rotation.y + headRotY * idleBlend,
-        rest.head.rotation.z + headRotZ * (1 - w * 0.5),
-      );
-      entry.rig.leftArm.rotation.set(
-        rest.leftArm.rotation.x + leftArmX * idleBlend,
-        rest.leftArm.rotation.y,
-        rest.leftArm.rotation.z + leftArmZ,
-      );
-      // Raise right arm forward to aim flashlight when selected
-      entry.rig.rightArm.rotation.set(
-        rest.rightArm.rotation.x + rightArmX * idleBlend - 1.38 * w,
-        rest.rightArm.rotation.y,
-        rest.rightArm.rotation.z + rightArmZ - 0.08 * w,
-      );
-      entry.rig.leftLeg.rotation.copy(rest.leftLeg.rotation);
-      entry.rig.rightLeg.rotation.copy(rest.rightLeg.rotation);
-      entry.rig.tail.rotation.set(
-        rest.tail.rotation.x + tailX + 0.14 * w,
-        rest.tail.rotation.y + tailY,
-        rest.tail.rotation.z,
-      );
-
-      if (isSelected) {
-        this.selectHaloMesh.position.x += (entry.baseX - this.selectHaloMesh.position.x) * camSmooth;
-        this.selectHaloMesh.position.z += (targetZ - this.selectHaloMesh.position.z) * camSmooth;
-        this.selectHaloMat.color.lerp(entry.accentColor, camSmooth);
-
-        this.selectSpotLight.position.x +=
-          (entry.baseX * 0.85 - this.selectSpotLight.position.x) * camSmooth;
-        this.selectSpotTarget.position.x += (entry.baseX - this.selectSpotTarget.position.x) * camSmooth;
-        this.selectSpotTarget.position.z += (targetZ - this.selectSpotTarget.position.z) * camSmooth;
-
-        // Position soft showcase flashlight beam cone from selected cat's flashlightTip
-        if (showLight && entry.rig.flashlightTip) {
-          entry.rig.root.updateMatrixWorld(true);
-          entry.rig.flashlightTip.getWorldPosition(this._selectTipWorld);
-          const forwardYaw = entry.rig.root.rotation.y;
-          this._selectBeamTarget.set(
-            this._selectTipWorld.x + Math.sin(forwardYaw) * 4.5,
-            this._selectTipWorld.y - 0.25,
-            this._selectTipWorld.z + Math.cos(forwardYaw) * 4.5,
-          );
-          this.selectBeamCone.visible = true;
-          this.selectBeamCone.position.copy(this._selectTipWorld);
-          this.selectBeamCone.lookAt(this._selectBeamTarget);
-          setBeamMaterialOpacity(this.selectBeamCone.material, 0.065 * w);
-        } else {
-          this.selectBeamCone.visible = false;
-        }
-      }
-    }
-
-    const haloPulse = this.reducedMotion ? 1 : 0.96 + Math.sin(this.elapsed * 2.6) * 0.04;
-    this.selectHaloMesh.scale.set(haloPulse, haloPulse, 1);
-    this.audio.updateAmbience(dt, 0.12);
   }
 
   // --- Per-Frame Simulation ---
@@ -9726,7 +8459,7 @@ export class GameEngine {
         w,
         h,
         this.reducedMotion,
-        !this.isWarmingShaders && !this.titleToSelectActive,
+        !this.isWarmingShaders,
       );
       const lf = this.reducedMotion ? 1.0 : this.titleScene.getLampFactor();
       const normLf = THREE.MathUtils.clamp((lf - 0.03) / 0.97, 0, 1);
@@ -9759,92 +8492,8 @@ export class GameEngine {
       return;
     }
 
-    if (this.screen === 'character_select') {
-      this.updateCharacterSelectScene(dt);
-      return;
-    }
-
     if (this.screen === 'cinematic_pool') {
-      if (this.mpIntroActive) {
-        this.updateMultiplayerIntro(dt);
-        return;
-      }
-
-      const state = this.introPlayer.update(
-        dt,
-        this.introContext,
-        () => this.dangerLevel,
-        () => this.cinematicFade,
-      );
-      this.cinematicProgress = state.progress;
-      this.cinematicPhaseLabel = state.phaseLabel;
-      this.subtitle = state.subtitle;
-      this.dangerLevel = state.dangerLevel;
-      this.cinematicFade = state.fadeAlpha;
-      this.audio.updateAmbience(dt, state.dangerLevel);
-
-      if (state.finished) {
-        // Seamless Shot 8 -> gameplay handoff with zero cut or camera snap
-        this.cinematicFade = 0;
-        this.introDaylightActive = false;
-        this.level1Scene.setDaylight(false);
-        this.level1Scene.reset();
-        this.audio.stopIntroSummerAudio();
-        this.audio.setUnderwaterFilter(false);
-        this.audio.setMode('forest');
-        this.level2Scene.setLairRootsState(false, 1, 0);
-        this.ally.setFlashlightVisible(false, 0);
-        if (this.playerRig.flashlightPivot) {
-          this.playerRig.flashlightPivot.visible = true;
-        }
-        this.playerCastsShadow = false;
-        setCharacterRigCastShadow(this.playerRig, false);
-
-        for (const enemy of this.enemies) {
-          enemy.rig.root.visible = true;
-        }
-
-        this.playerPos.copy(this.level2Scene.playerStart);
-        this.playerRig.root.position.copy(this.playerPos);
-        this.playerYaw = Math.PI;
-        this.playerRig.root.rotation.set(0, Math.PI, 0);
-        this.postura = 'de_pie';
-        this.crouchWeight = 0;
-        this.proneWeight = 0;
-        this.lowCeilingSquish = 0;
-        // Start from Shot 7's exact 3P chase framing and glide into 1P over 0.3 s if 1P is chosen
-        this.viewBlend = 0;
-        this.setPlayerFirstPersonVisibility(false);
-        this.fpHandRig.root.visible = false;
-        this.cameraYaw = 0;
-        this.cameraPitch = 0.24;
-        this.currentAimTwistYaw = 0;
-        this.currentAimPitch = 0.24;
-        this.flashlightOn = true;
-        this.flashlightFocused = false;
-        this.computeChaseCamera(
-          this.playerPos,
-          this.cameraYaw,
-          this.cameraPitch,
-          this.playerRig.height,
-          0,
-          0,
-          false,
-          this.cameraCurrentPos,
-          this.cameraLookAtCurrent,
-        );
-        this.level2Scene.resetPacingEvents(this.playerPos.z);
-
-        saveProgress({
-          completedIntro: true,
-          levelId: 'level2_forest',
-          selectedCat: this.selectedCatId,
-        });
-        this.screen = 'playing';
-        this.subtitle = null;
-        this.subtitleTimer = 0;
-        this.emitHud();
-      }
+      if (this.mpIntroActive) this.updateMultiplayerIntro(dt);
       return;
     }
 
@@ -9965,7 +8614,7 @@ export class GameEngine {
     }
 
     // --- Level 2: Inverted Forest Playable Update ---
-    const input = this.collectInput();
+    const input = this.collectInput(dt);
 
     // 1. View mode toggle (V / touch button) & smooth 0.3 s 3P <-> 1P blend
     const isHiding = this.hidingState !== 'none';
@@ -10164,35 +8813,14 @@ export class GameEngine {
       this.proneWeight = Math.max(targetProne, this.proneWeight - postureStep);
     }
 
-    // Hide & disable the improvised bat whenever crouched, prone, hidden, or holding the map
-    const canUseBat = this.hasBat && this.postura === 'de_pie' && !isHiding && !this.holdingMap;
-    if (this.playerRig.batMesh) {
-      this.playerRig.batMesh.visible = canUseBat;
-    }
-    if (!canUseBat && this.batSwingTimer > 0) {
-      this.batSwingTimer = 0;
-      this.batHitEvaluated = true;
-    }
-
     const aimYaw = normalizeAngle(this.cameraYaw + Math.PI);
-
-    // Trigger bat melee swing (only while standing and not hidden)
-    this.batCooldown = Math.max(0, this.batCooldown - dt);
-    if (input.attackPressed && canUseBat && this.batCooldown <= 0) {
-      this.batCooldown = this.batMaxCooldown;
-      this.batSwingTimer = BAT_BALANCE.swingDuration;
-      this.batHitEvaluated = false;
-      this.batSwingForward.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)).normalize();
-      this.playerYaw = aimYaw;
-      this.audio.playBatSwing(false);
-    }
 
     // In 3P: only focused beam or active bat swing locks body facing to camera (cat faces movement otherwise).
     // In 1P: body aligns with look direction so the player's ground shadow matches their view.
     this.usandoArma =
       this.armas.mia !== null && this.armas.mia.carga > 0 && !isHiding && !lockMovementForPanel && this.postura !== 'acostado' &&
-      (this.armaTocada || this.armaMouse || this.keys.has('KeyE')) && (this.isInTown() || this.isInLab());
-    const isCombatAiming = this.flashlightFocused || this.batSwingTimer > 0 || this.usandoArma;
+      (this.armaTocada || this.armaMouse || this.keys.has('KeyE') || this.mando.arma) && (this.isInTown() || this.isInLab());
+    const isCombatAiming = this.flashlightFocused || this.usandoArma;
     const lockBodyToCamera = isCombatAiming || (inFirstPerson && !isHiding);
     let walkBackward = false;
 
@@ -10735,7 +9363,6 @@ export class GameEngine {
             } else {
               const res = otherSide.toggleDoor(door, [
                 { pos: this.playerPos, radius: PLAYER_BALANCE.actorRadius },
-                { pos: this.ally.rig.root.position, radius: 0.42 },
               ]);
               if (res.blocked) {
                 this.showSubtitle(
@@ -10948,19 +9575,6 @@ export class GameEngine {
     );
     this.playerRig.root.rotation.y = this.playerYaw;
 
-    // Find nearest active enemy for cat head tracking (when flashlight is off)
-    let nearestThreatPos: THREE.Vector3 | null = null;
-    let nearestThreatDist = 18;
-    const activeEnemies = isOtherSide || isTown ? [] : this.enemies;
-    for (const enemy of activeEnemies) {
-      if (enemy.state === 'defeated') continue;
-      const d = enemy.getPosition().distanceTo(this.playerPos);
-      if (d < nearestThreatDist) {
-        nearestThreatDist = d;
-        nearestThreatPos = enemy.getPosition();
-      }
-    }
-
     // Part A.7: Walk phase advances strictly by actual horizontal distance traveled so paws do not skate
     if (movedHorizDist > 0.0005) {
       const phasePerMeter = isSprinting
@@ -11010,102 +9624,8 @@ export class GameEngine {
       aimTwistYaw: this.currentAimTwistYaw,
       aimPitch: this.holdingMap ? -0.65 : this.currentAimPitch,
       walkBackward,
-      lookTargetWorld: lightActive ? null : nearestThreatPos,
-      skipLeftArm: this.batSwingTimer > 0,
+      lookTargetWorld: null,
     });
-
-    // Bat melee swing animation (relative to rest.leftArm) & hit evaluation at midpoint
-    let batSwingProgress = 0;
-    if (this.batSwingTimer > 0) {
-      this.batSwingTimer = Math.max(0, this.batSwingTimer - dt);
-      const swingP = 1 - this.batSwingTimer / BAT_BALANCE.swingDuration;
-      batSwingProgress = swingP;
-      const restLeftArm = this.playerRig.rest.leftArm.rotation;
-      this.playerRig.leftArm.rotation.x = restLeftArm.x - 1.55 + Math.sin(swingP * Math.PI) * 2.1;
-      this.playerRig.leftArm.rotation.z = restLeftArm.z + 0.45 - swingP * 0.85;
-
-      if (!this.batHitEvaluated && swingP >= BAT_BALANCE.hitWindowNormalized) {
-        this.batHitEvaluated = true;
-        let hitAny = false;
-        let hitUnstunnedOnly = false;
-        let hitBlockedPhantom = false;
-        for (const enemy of this.enemies) {
-          if (enemy.state === 'defeated') continue;
-          const ePos = enemy.getPosition();
-          const dx = ePos.x - this.playerPos.x;
-          const dz = ePos.z - this.playerPos.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist > BAT_BALANCE.range) continue;
-
-          // Frontal 100-degree arc check
-          const dot =
-            dist < 0.35
-              ? 1
-              : (dx * this.batSwingForward.x + dz * this.batSwingForward.z) / dist;
-          if (dot < BAT_BALANCE.arcHalfCos) continue;
-
-          // Trees and rocks block swings too
-          if (
-            enemy.archetype !== 'phantom' &&
-            !activeWorld.hasLineOfSight(
-              this.playerPos.x,
-              this.playerPos.y + 0.75,
-              this.playerPos.z,
-              ePos.x,
-              ePos.y + enemy.rig.height * 0.55,
-              ePos.z,
-            )
-          ) {
-            continue;
-          }
-
-          this._knockDir.set(dx, 0, dz);
-          if (this._knockDir.lengthSq() > 0.0001) {
-            this._knockDir.normalize();
-          } else {
-            this._knockDir.copy(this.batSwingForward);
-          }
-
-          const hitRes = enemy.applyBatHit(this._knockDir, activeWorld, this.playerPos);
-          if (hitRes.blockedByPhantom) {
-            hitBlockedPhantom = true;
-          } else if (hitRes.hit) {
-            hitAny = true;
-            if (!hitRes.wasStunned) hitUnstunnedOnly = true;
-            if (hitRes.defeated) {
-              this.showSubtitle(
-                { speaker: this.allyName, text: '¡Lo derribaste! ¡Sigue avanzando, no pares!', tone: 'ally' },
-                3.5,
-              );
-            }
-          }
-        }
-        if (hitAny) {
-          this.audio.playBatSwing(true);
-          if (hitUnstunnedOnly && !this.showedUnstunnedTip) {
-            this.showedUnstunnedTip = true;
-            this.showSubtitle(
-              {
-                speaker: this.allyName,
-                text: '¡Apenas lo empujaste! Atúrdelo primero con la linterna intensa para golpear con fuerza.',
-                tone: 'ally',
-              },
-              4.2,
-            );
-          }
-        } else if (hitBlockedPhantom && !this.showedPhantomBatTip) {
-          this.showedPhantomBatTip = true;
-          this.showSubtitle(
-            {
-              speaker: this.allyName,
-              text: '¡El bate lo atraviesa! Atúrdelo primero con el haz intenso de la linterna.',
-              tone: 'ally',
-            },
-            4.2,
-          );
-        }
-      }
-    }
 
     // 5. Camera update (3P chase camera + 1P eye camera blended smoothly over 0.3 s)
     const catH = this.playerRig.height;
@@ -11313,12 +9833,8 @@ export class GameEngine {
       const swayX = breathX + Math.cos(this.playerAnimPhase) * walkBobAmp;
       const swayY = breathY + Math.abs(Math.sin(this.playerAnimPhase)) * walkBobAmp * 0.85;
 
-      const showingBatInFp =
-        canUseBat &&
-        (this.batSwingTimer > 0 || !this.flashlightOn);
-
-      this.fpHandRig.pawPivot.visible = !showingBatInFp;
-      this.fpHandRig.batPivot.visible = showingBatInFp;
+      this.fpHandRig.pawPivot.visible = true;
+      this.fpHandRig.batPivot.visible = false;
 
       // Subtle raise & center pull when focusing flashlight in 1P
       const focusPull = this.flashlightFocused ? 1 : 0;
@@ -11331,19 +9847,6 @@ export class GameEngine {
         focusPull * 0.04 + swayY * 1.4,
         -focusPull * 0.06 - swayX * 1.1,
         swayX * 1.8,
-      );
-
-      // Bat viewmodel idle + decisive diagonal swing animation
-      const swingArc = this.batSwingTimer > 0 ? Math.sin(batSwingProgress * Math.PI) : 0;
-      this.fpHandRig.batPivot.position.set(
-        0.26 - swingArc * 0.28 + swayX,
-        -0.26 + swingArc * 0.09 + swayY + enterDropY,
-        -0.42 - swingArc * 0.14,
-      );
-      this.fpHandRig.batPivot.rotation.set(
-        -0.32 - swingArc * 1.18 + swayY * 1.2,
-        0.24 + swingArc * 1.25 - swayX * 1.1,
-        0.34 + swingArc * 0.78 + swayX * 1.4,
       );
 
       if (this.fpHandRig.flashlightLensMat) {
@@ -11458,297 +9961,13 @@ export class GameEngine {
     this.moonLight.position.set(this.playerPos.x + 14, this.playerPos.y + 24, this.playerPos.z + 10);
     this.moonLight.target.position.copy(this.playerPos);
 
-    // 8. Pickups collection (legacy Level 2 only)
-    if (!isOtherSide && !isTown) {
-      for (const p of this.level2Scene.pickups) {
-        if (p.data.collected) continue;
-        const d = Math.hypot(p.data.x - this.playerPos.x, p.data.z - this.playerPos.z);
-        if (d < 1.55) {
-          p.data.collected = true;
-          p.mesh.visible = false;
-          this.audio.playPickup();
-          if (p.data.kind === 'battery') {
-            this.battery = Math.min(this.maxBattery, this.battery + FLASHLIGHT_BALANCE.batteryPickupRestore);
-            this.batteriesCollected += 1;
-            this.showSubtitle(
-              {
-                speaker: 'Inventario',
-                text: `Pila recogida (+${FLASHLIGHT_BALANCE.batteryPickupRestore}% batería de linterna).`,
-                tone: 'system',
-              },
-              2.8,
-            );
-          } else if (p.data.kind === 'bat') {
-            this.hasBat = true;
-            if (this.playerRig.batMesh) {
-              this.playerRig.batMesh.visible = this.postura === 'de_pie';
-            }
-            saveProgress({ hasBat: true });
-            this.showSubtitle(
-              {
-                speaker: 'Arma opcional obtenida',
-                text: 'Bate improvisado recogido. Aturde primero con la linterna y golpea de frente con Espacio / Clic derecho.',
-                tone: 'system',
-              },
-              4.8,
-            );
-          }
-        }
-      }
+    // 12. Relampagos y ruidos del bosque
+    const bosque = isTown ? null : isOtherSide ? this.level2OtherSide : null;
+    const pacing = bosque?.updatePacingEvents(dt, this.playerPos.z, this.audio, false, '');
+    if (pacing?.cue) this.showSubtitle(pacing.cue, 4.8);
 
-      // 9. Checkpoints activation
-      for (const cp of this.level2Scene.checkpoints) {
-        if (cp.data.activated) continue;
-        const d = Math.hypot(cp.data.x - this.playerPos.x, cp.data.z - this.playerPos.z);
-        if (d < 3.6) {
-          cp.data.activated = true;
-          this.activeCheckpointId = cp.data.id;
-          this.activeCheckpointLabel = cp.data.label;
-          this.health = Math.min(this.maxHealth, this.health + FLASHLIGHT_BALANCE.checkpointHealAmount);
-          this.updateCheckpointVisual(cp.rig.bulbMat, cp.rig.light, true);
-          saveProgress({
-            levelId: 'level2_forest',
-            checkpointId: cp.data.id,
-            hasBat: this.hasBat,
-            completedIntro: true,
-            selectedCat: this.selectedCatId,
-          });
-          this.audio.playCheckpoint();
-          this.audio.playCatMeow(this.selectedCatId, 'relief');
-          this.showSubtitle(
-            {
-              speaker: 'Punto de control activado',
-              text: `${cp.data.label} guardado. Salud restaurada parcialmente.`,
-              tone: 'system',
-            },
-            4.0,
-          );
-        }
-      }
-    }
-
-    // 10. Manual Ally Distraction trigger
-    if (input.distractPressed && !isOtherSide && !isTown) {
-      const res = this.ally.triggerDistraction(
-        this.playerPos,
-        this.cameraYaw,
-        activeEnemies,
-        activeWorld,
-      );
-      if (res.success && res.cue) {
-        this.audio.playWalkieCue();
-        this.audio.playCatMeow(this.allyCatId, 'warn');
-        this.showSubtitle(res.cue, 3.8);
-      }
-    }
-
-    // 11. Update Enemies & Flashlight Cone Checks (normal beam reveals phantom; focused beam stuns)
-    const perception: PlayerPerceptionInput = {
-      playerPos: this.playerPos,
-      flashlightOn: lightActive,
-      flashlightFocused: this.flashlightFocused,
-      isMoving,
-      isSprinting,
-      postura: this.postura,
-    };
-
-    let minEnemyDist = 999;
-    let finalEnemyActive = false;
-    let anyEnemyChasing = false;
-    const stunConeCos = Math.cos(FLASHLIGHT_BALANCE.stunHalfAngleRad);
-    const revealConeCos = Math.cos(PHANTOM_BALANCE.flashlightRevealHalfAngleRad);
-
-    for (const enemy of activeEnemies) {
-      let inFocusedBeam = false;
-      let isIlluminatedByLight = false;
-      const ePos = enemy.getPosition();
-
-      if (lightActive && enemy.state !== 'defeated') {
-        this._toEnemy.subVectors(ePos, this._lightOrigin);
-        this._toEnemy.y += enemy.rig.height * 0.52;
-        const dist = this._toEnemy.length();
-        if (dist > 0.2 && dist < PHANTOM_BALANCE.flashlightRevealRange) {
-          this._toEnemy.divideScalar(dist);
-          const dot = this._toEnemy.dot(this._lightDir);
-          if (dot > revealConeCos) {
-            const clearLos = activeWorld.hasLineOfSight(
-              this._lightOrigin.x,
-              this._lightOrigin.y,
-              this._lightOrigin.z,
-              ePos.x,
-              ePos.y + enemy.rig.height * 0.55,
-              ePos.z,
-            );
-            if (clearLos) {
-              isIlluminatedByLight = true;
-              if (
-                this.flashlightFocused &&
-                dist < FLASHLIGHT_BALANCE.stunRange &&
-                dot > stunConeCos
-              ) {
-                inFocusedBeam = true;
-              }
-            }
-          }
-        }
-      }
-
-      const res = enemy.update(
-        dt,
-        perception,
-        inFocusedBeam,
-        isIlluminatedByLight,
-        activeWorld,
-      );
-      if (res.distanceToPlayer < minEnemyDist) {
-        minEnemyDist = res.distanceToPlayer;
-      }
-      if (enemy.state === 'chase' || enemy.state === 'attack') {
-        anyEnemyChasing = true;
-      }
-      if (
-        enemy.id === 'stalker_3' &&
-        (enemy.state === 'alert' || enemy.state === 'chase' || enemy.state === 'attack')
-      ) {
-        finalEnemyActive = true;
-      }
-
-      const soundPos = { x: ePos.x, y: ePos.y + enemy.rig.height * 0.5, z: ePos.z };
-      if (res.justAlerted) {
-        this.audio.playEnemyAlert(enemy.archetype, soundPos);
-      }
-      if (res.justStunned) {
-        this.enemiesStunnedCount += 1;
-        this.audio.playMonsterStun(soundPos);
-        this.showSubtitle(
-          {
-            speaker: this.allyName,
-            text: this.hasBat
-              ? '¡Está aturdido! ¡Golpéalo de frente o aprovecha para escapar!'
-              : '¡Bien hecho, la luz lo cegó! ¡Corre antes de que se recupere!',
-            tone: 'ally',
-          },
-          3.4,
-        );
-      }
-
-      // Periodic spatial locomotion & phantom whisper cues
-      if (enemy.state !== 'defeated' && enemy.state !== 'stunned') {
-        const prevTimer = this.enemyAudioTimers.get(enemy.id) ?? 0.6;
-        const nextTimer = prevTimer - dt;
-        if (nextTimer <= 0) {
-          if (enemy.archetype === 'phantom' && res.distanceToPlayer < 19.5) {
-            const prox = THREE.MathUtils.clamp(1 - res.distanceToPlayer / 19.5, 0.1, 1);
-            this.audio.playPhantomWhisper(soundPos, prox);
-            this.enemyAudioTimers.set(enemy.id, 1.9 + Math.random() * 1.3);
-          } else if (enemy.archetype === 'fast_weak' && res.distanceToPlayer < 18.0) {
-            const chasing = enemy.state === 'chase' || enemy.state === 'attack';
-            this.audio.playEnemyStep('fast_weak', soundPos, chasing);
-            this.enemyAudioTimers.set(enemy.id, chasing ? 0.34 : 0.72);
-          } else if (enemy.archetype === 'slow_heavy' && res.distanceToPlayer < 21.0) {
-            const chasing = enemy.state === 'chase' || enemy.state === 'attack';
-            this.audio.playEnemyStep('slow_heavy', soundPos, chasing);
-            this.enemyAudioTimers.set(enemy.id, chasing ? 0.62 : 1.05);
-          } else {
-            this.enemyAudioTimers.set(enemy.id, 0.8);
-          }
-        } else {
-          this.enemyAudioTimers.set(enemy.id, nextTimer);
-        }
-      }
-
-      if (res.didAttackPlayer) {
-        this.health = Math.max(0, this.health - res.damage);
-        this.damageFlash = 1.0;
-        this.damageShakeTimer = 0.36;
-        this.audio.playPlayerHit();
-        this.audio.playCatMeow(this.selectedCatId, 'hurt');
-        if (this.health <= 0) {
-          this.screen = 'gameover';
-          this.clearInputs();
-          this.audio.setSilence(false);
-          this.audio.playGameOver();
-          this.audio.setMode('paused');
-          this.exitPointerLockSafely();
-          this.emitHud();
-          return;
-        }
-      }
-    }
-
-    // 12. Scripted horror pacing moments (legacy Level 2 only)
-    const activeScene = isTown ? null : isOtherSide ? this.level2OtherSide! : this.level2Scene;
-    const pacing = activeScene
-      ? activeScene.updatePacingEvents(
-          dt,
-          this.playerPos.z,
-          this.audio,
-          finalEnemyActive,
-          this.allyName,
-        )
-      : { cue: null };
-    if (pacing.cue) {
-      this.showSubtitle(pacing.cue, 4.8);
-    }
-
-    // 13. Update Ally AI (single-player) OR Remote Players + 15 Hz sync (multiplayer)
-    const portalPosition = this.getActivePortalPosition();
-    const portalDistance = this.playerPos.distanceTo(portalPosition);
-    if (this.isMultiplayer) {
-      this.ally.rig.root.visible = false;
-      this.updateMultiplayerLive(dt, this.mpLastMoveMag, this.mpLastSprinting);
-    } else {
-      const allyOut = this.ally.update(
-        dt,
-        this.playerPos,
-        this.cameraYaw,
-        activeEnemies,
-        activeWorld,
-        this.hasBat,
-        this.battery,
-        portalDistance,
-        this.health,
-        this.postura,
-        this.lowCeilingSquish,
-        isOtherSide ? this._allyAvoidBoxes : undefined,
-        this.camera.position,
-      );
-      if (allyOut.triggeredDistraction) {
-        this.audio.playWalkieCue();
-        this.audio.playCatMeow(this.allyCatId, 'warn');
-      }
-      if (allyOut.hintCue && !pacing.cue) {
-        this.audio.playWalkieCue();
-        if (allyOut.hintCue.tone === 'warning') {
-          this.audio.playCatMeow(this.allyCatId, 'warn');
-        }
-        this.showSubtitle(allyOut.hintCue, 4.6);
-      }
-    }
-
-    // 14. Check Portal Goal Completion (legacy Level 2 completes prototype; test map notifies)
-    if (!isOtherSide && !isTown && portalDistance < 3.1) {
-      this.screen = 'prototype_complete';
-      this.clearInputs();
-      this.audio.setSilence(false);
-      this.audio.playPortalVictory();
-      this.audio.setMode('title');
-      this.exitPointerLockSafely();
-      this.emitHud();
-      return;
-    }
-    if (isOtherSide && portalDistance < 3.4 && !this.notifiedOtherSidePortal) {
-      this.notifiedOtherSidePortal = true;
-      this.audio.playCheckpoint();
-      this.showSubtitle(
-        {
-          speaker: 'El Otro Lado · Portal',
-          text: 'Llegaste al portal en las ruinas. Recorrido de exploración verificado.',
-          tone: 'system',
-        },
-        5.0,
-      );
-    }
+    // 13. Companeros y sincronizacion
+    this.updateMultiplayerLive(dt, this.mpLastMoveMag, this.mpLastSprinting);
 
     // 15. Atmosphere (Valdeluna night lighting/LOD OR Level 2 forest atmosphere), Danger Audio & Subtitle Decay
     if (isLab) {
@@ -11803,27 +10022,12 @@ export class GameEngine {
           this.emitHud();
         }
       }
-    } else if (activeScene) {
-      this._enemyTrailScratch.length = 0;
-      for (let i = 0; i < activeEnemies.length; i++) {
-        const e = activeEnemies[i];
-        const pos = e.getPosition();
-        const active = e.state !== 'defeated';
-        const movingFast = e.state === 'chase' || e.state === 'attack' || e.state === 'distracted';
-        this._enemyTrailScratch.push({
-          archetype: e.archetype,
-          x: pos.x,
-          y: pos.y,
-          z: pos.z,
-          active,
-          movingFast,
-        });
-      }
-      activeScene.updateAtmosphere(
+    } else if (bosque) {
+      bosque.updateAtmosphere(
         dt,
         this.elapsed,
         this.playerPos,
-        this._enemyTrailScratch,
+        [],
         this.reducedMotion,
         () =>
           this.audio.playDistantThunder({
@@ -11832,18 +10036,10 @@ export class GameEngine {
             z: this.playerPos.z - 42,
           }),
       );
-      if (this.isMultiplayer && activeScene === this.level2OtherSide) {
-        this.level2OtherSide.updateTornMap(
-          dt,
-          this.elapsed,
-          this.playerPos,
-          this.audio,
-          this.reducedMotion,
-        );
-      }
+      bosque.updateTornMap(dt, this.elapsed, this.playerPos, this.audio, this.reducedMotion);
 
       // Apply subtle distant crimson sky/fog pulse during red lightning flashes
-      const lFlash = activeScene.getLightningFlash();
+      const lFlash = bosque.getLightningFlash();
       const mood = LEVEL_BLUEPRINTS[this.levelId].environmentMood;
       this._forestBaseSky.setHex(mood.skyColor);
       this._forestBaseFog.setHex(mood.fogColor);
@@ -11856,8 +10052,8 @@ export class GameEngine {
       }
     }
 
-    this.dangerLevel = THREE.MathUtils.clamp(1 - (minEnemyDist - 3) / 16, 0, 1);
-    this.audio.updateAmbience(dt, this.dangerLevel, anyEnemyChasing);
+    this.dangerLevel = 0;
+    this.audio.updateAmbience(dt, this.dangerLevel, false);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.4);
 
     if (this.subtitleTimer > 0) {
@@ -12088,29 +10284,8 @@ export class GameEngine {
     const isOtherSide = this.isInOtherSide();
     const isLab = this.labActive;
     const isTown = this.townActive;
-    const totalBatteries = isOtherSide || isTown || isLab
-      ? 0
-      : this.level2Scene.pickups.filter((p) => p.data.kind === 'battery').length;
-    const portalDistance = Math.round(
-      this.playerPos.distanceTo(this.getActivePortalPosition()),
-    );
-
     const mpState = this.isMultiplayer && this.mpClient ? this.mpClient.getState() : null;
-    const objectiveText = mpState
-      ? this.textoObjetivo(mpState)
-      : isLab
-        ? (this.labEstado?.objetivo ?? 'Entren al laboratorio')
-        : isTown
-          ? (this.townEstado?.objetivo ?? 'Explora Valdeluna')
-          : this.levelId === 'level1_pool'
-            ? 'Intro cinematográfica: La Piscina'
-            : isOtherSide
-              ? portalDistance < 12
-                ? 'Llegaste a las ruinas del portal en El Otro Lado'
-                : 'Explora la piscina, la casa y el bosque hacia el portal'
-              : portalDistance < 20
-                ? 'Cruza la grieta azul para escapar del bosque'
-                : 'Alcanza el portal azul al final del Bosque Invertido';
+    const objectiveText = mpState ? this.textoObjetivo(mpState) : '';
     // La pista se guarda sola cuando avanzan o pasa el tiempo
     if (this.pista && (this.elapsed > this.pista.hasta || !mpState || (this.pista.con !== objectiveText && this.elapsed > this.pista.hasta - 55))) this.pista = null;
 
@@ -12122,8 +10297,6 @@ export class GameEngine {
       pista: this.pista?.texto ?? null,
       playerCatId: this.selectedCatId,
       playerName: this.playerName,
-      allyCatId: this.allyCatId,
-      allyName: this.allyName,
       health: Math.ceil(this.health),
       maxHealth: this.maxHealth,
       stamina: Math.round(this.stamina),
@@ -12135,16 +10308,6 @@ export class GameEngine {
       maxBattery: this.maxBattery,
       flashlightOn: this.flashlightOn,
       flashlightFocused: this.flashlightFocused,
-      hasBat: this.hasBat,
-      batCooldownRatio: this.batCooldown / this.batMaxCooldown,
-      allyDistractCooldown: this.ally.distractCooldown,
-      allyDistractMaxCooldown: this.ally.distractMaxCooldown,
-      allyState: this.ally.state,
-      activeCheckpointLabel: this.activeCheckpointLabel,
-      batteriesCollected: this.batteriesCollected,
-      totalBatteries,
-      enemiesStunnedCount: this.enemiesStunnedCount,
-      portalDistance,
       dangerLevel: this.dangerLevel,
       damageFlash: this.damageFlash,
       subtitle: this.subtitle,
@@ -12515,7 +10678,6 @@ export class GameEngine {
       nowSec < this.sceneSettledAtSec ||
       rawDt > 0.5 ||
       (this.screen !== 'title' &&
-        this.screen !== 'character_select' &&
         this.screen !== 'cinematic_pool' &&
         this.screen !== 'playing')
     ) {
@@ -12620,6 +10782,7 @@ export class GameEngine {
     }
 
     if (!this.isWarmingShaders) {
+      this.mando.leer(dt);
       this.updateFrame(dt);
       this.actualizarArmas(dt);
       this.audio.updateListener(this.camera);
@@ -12640,7 +10803,7 @@ export class GameEngine {
           myRole: st.myRole,
           radioIds: st.voiceRadioIds,
           voiceMode: this.settings.voiceMode,
-          pttHeld: this.voicePttKeyHeld || this.voicePttTouchHeld,
+          pttHeld: this.voicePttKeyHeld || this.voicePttTouchHeld || this.voicePttMandoHeld,
           windowFocused: this.windowFocused,
           docHidden: typeof document !== 'undefined' ? document.hidden : false,
           isWakeIntro: Boolean(st.room?.phase === 'intro' && !this.mpIntroIsPoolPhase),
@@ -12715,8 +10878,6 @@ export class GameEngine {
     document.removeEventListener('pointerlockerror', this.onPointerLockError);
     this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
     window.removeEventListener('pointermove', this.onCanvasPointerMove);
-    window.removeEventListener('pointerup', this.onCanvasPointerUp);
-    window.removeEventListener('pointercancel', this.onCanvasPointerUp);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('mousemove', this.onMouseMove);

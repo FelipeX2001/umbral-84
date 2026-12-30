@@ -67,7 +67,7 @@ function getDevInitialZonaFromUrl(): ZonaInicial | undefined {
     if (typeof window === 'undefined') return undefined;
     const params = new URLSearchParams(window.location.search);
     const zona = params.get('zona');
-    return zona === 'pueblo' || zona === 'laboratorio' ? zona : undefined;
+    return zona === 'bosque' || zona === 'pueblo' || zona === 'laboratorio' ? zona : undefined;
   } catch {
     return undefined;
   }

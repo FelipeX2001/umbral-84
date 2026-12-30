@@ -14,11 +14,9 @@ const TRAZOS = {
   maullar: <><path d="M3.5 19V8l3.5 3h4L14.5 8v11a0 0 0 0 1 0 0c-3 2.5-8 2.5-11 0z" /><path d="M7 14.500h.01M11 14.500h.01" strokeWidth="2.6" /><path d="M17.5 11c1.2 1.5 1.2 4 0 5.500M20 8.500c2.3 3 2.3 7.5 0 10.5" /></>,
   mapa: <path d="M3 6.5 9 4l6 2.500L21 4v13.500L15 20l-6-2.500L3 20zM9 4v13.500M15 6.500V20" />,
   microfono: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.500a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
-  bate: <><path d="M20.5 3.500c1.2 1.2.8 2.8-.5 4L11 15.5 8.5 13l8-9c1.2-1.3 2.8-1.7 4-.5z" /><path d="m8.5 13-5 5M11 15.500l-5 5M3 17.5 6.5 21" /></>,
   mano: <path d="M8 12.500V5.700a1.5 1.5 0 0 1 3 0V11V4.200a1.5 1.5 0 0 1 3 0V11V5.700a1.5 1.5 0 0 1 3 0V13V8.700a1.5 1.5 0 0 1 3 0V15a6.5 6.5 0 0 1-6.5 6.500h-1c-2.3 0-3.8-1-5-2.800L4 13.800a1.6 1.6 0 0 1 2.6-1.800z" />,
   puerta: <><path d="M6 21V3.500h12V21M3 21h18" /><path d="M14.5 12.500h.01" strokeWidth="2.8" /></>,
   girar: <><path d="M19.5 12a7.5 7.5 0 1 1-2.5-5.6" /><path d="M20 3v4.500h-4.5" /></>,
-  distraer: <path d="M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z" />,
 } as const;
 type IconoId = keyof typeof TRAZOS | 'agua';
 
@@ -124,8 +122,6 @@ interface TouchControlsProps {
   onToggleFlashlight: () => void;
   onToggleCrouch: () => void;
   onToggleProne: () => void;
-  onBatAttack: () => void;
-  onAllyDistract: () => void;
   onArma: (usar: boolean) => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
@@ -278,7 +274,6 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
     return () => { window.clearTimeout(id); setNombres(false); };
   }, [vistos]);
   const sostener = Boolean(mp?.prologoInteractIsHold);
-  const distraerListo = hud.allyDistractCooldown <= 0.1;
   const hayMapa = Boolean(mp && p.onToggleMap && !mp.isLab && (hud.tornMapView?.hasAnyFragment || hud.townMapView));
   const mapaAbierto = Boolean(hud.tornMapView?.open || hud.townMapView?.open);
   const cansado = hud.exhausted;
@@ -356,24 +351,10 @@ export const TouchControls: React.FC<TouchControlsProps> = (p) => {
         {!sinHerramientas && (
           <>
             <Boton icono="linterna" nombre="Linterna" x={100} y={200} tam={46} activo={hud.flashlightOn} onPulsar={p.onToggleFlashlight} />
-            {mp ? (
-              <Boton icono="maullar" nombre="Maullar" x={40} y={218} tam={46} onPulsar={p.onMeow} />
-            ) : (
-              <Boton
-                icono="distraer"
-                nombre="Distraer"
-                x={40}
-                y={218}
-                tam={46}
-                apagado={!distraerListo}
-                detalle={distraerListo ? undefined : String(Math.ceil(hud.allyDistractCooldown))}
-                onPulsar={p.onAllyDistract}
-              />
-            )}
+            <Boton icono="maullar" nombre="Maullar" x={40} y={218} tam={46} onPulsar={p.onMeow} />
             {hud.arma && hud.postura !== 'acostado' && (
               <Boton key={hud.arma.tipo} icono={hud.arma.tipo} nombre={ARMAS[hud.arma.tipo].nombre} corto="Agua" x={158} y={196} tam={56} tono="arma" activo={hud.arma.usando} apagado={hud.arma.carga < 1} carga={hud.arma.carga} onSostener={p.onArma} onMirar={mirar} />
             )}
-            {hud.hasBat && hud.postura === 'de_pie' && <Boton icono="bate" nombre="Bate" x={212} y={102} tam={54} tono="peligro" onPulsar={p.onBatAttack} onMirar={mirar} />}
             {hayMapa && <Boton icono="mapa" nombre={mapaAbierto ? 'Guardar mapa' : 'Mapa'} arriba x={30} y={82} tam={42} activo={mapaAbierto} onPulsar={p.onToggleMap} />}
           </>
         )}

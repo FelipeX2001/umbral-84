@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Compass,
   FastForward,
   Flame,
   Flashlight,
@@ -115,7 +114,6 @@ interface GameHudProps {
   onToggleMute: () => void;
   onPause: () => void;
   onSkipIntro: () => void;
-  onAllyDistract: () => void;
   onInteract: () => void;
   onInteractHoldChange?: (held: boolean) => void;
   onChatFocusChange?: (focused: boolean) => void;
@@ -136,7 +134,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onPause,
   onSkipIntro,
-  onAllyDistract,
   onInteract,
   onInteractHoldChange,
   onChatFocusChange,
@@ -983,7 +980,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
   const batteryPct = Math.max(0, Math.min(100, (hud.battery / hud.maxBattery) * 100));
-  const distractReady = hud.allyDistractCooldown <= 0.1;
   const isPrologo = Boolean(hud.multiplayer?.isPrologo);
   const isPueblo = Boolean(hud.multiplayer?.isPueblo);
   const prologoWaitingOthers = Boolean(hud.multiplayer?.prologoWaitingOthers);
@@ -1323,22 +1319,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             ) : null}
           </div>
         ) : (
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 truncate">
-            <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <span className="text-slate-200 font-medium whitespace-nowrap">
-              Portal a <span className="font-mono-tabular">{hud.portalDistance}m</span>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">Control: {hud.activeCheckpointLabel}</span>
-            {hud.totalBatteries > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">
-                  Pilas <span className="font-mono-tabular">{hud.batteriesCollected}/{hud.totalBatteries}</span>
-                </span>
-              </>
-            )}
-          </div>
+          <span />
         )}
 
         {/* Right Utility Actions */}
@@ -1381,11 +1362,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               <Mic className="w-3.5 h-3.5 shrink-0" />
               {showVoiceBars && <VoiceLevelBars nivel={voiceNivel} />}
               {hud.settings.voiceMode === 'ptt' && <span className="hidden sm:inline">G</span>}
-            </span>
-          )}
-          {!hud.multiplayer && (
-            <span className="md:hidden text-xs font-mono-tabular text-sky-300 mr-1 whitespace-nowrap">
-              {hud.portalDistance}m
             </span>
           )}
           {/* Solo queda Pausa: sonido, vista y controles estan en Opciones */}
@@ -1875,15 +1851,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <Flashlight className="w-3.5 h-3.5 inline -mt-0.5 text-sky-400" />{' '}
                     {hud.flashlightOn ? 'Encendida' : 'Apagada'}
                   </span>
-                  {hud.hasBat && hud.postura === 'de_pie' && (
-                    <>
-                      <span aria-hidden="true" className="text-slate-600">·</span>
-                      <span className="whitespace-nowrap text-amber-200">
-                        <strong>Espacio / Clic der.</strong> Golpear bate
-                      </span>
-                    </>
-                  )}
-                  {hud.levelId === 'level2_other_side' || hud.levelId === 'level3_town' || hud.levelId === 'level4_lab' ? (
+                  {(hud.levelId === 'level2_other_side' || hud.levelId === 'level3_town' || hud.levelId === 'level4_lab') && (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="whitespace-nowrap text-sky-200">
@@ -1897,42 +1865,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                           </span>
                         </>
                       )}
-                      {hud.multiplayer ? (
-                        <>
-                          <span aria-hidden="true" className="text-slate-600">·</span>
-                          <span className="whitespace-nowrap text-amber-200">
-                            <strong>M</strong> Maullar
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span aria-hidden="true" className="text-slate-600">·</span>
-                          <span className="whitespace-nowrap text-slate-400">
-                            <strong className="text-slate-200">1-9</strong> Zonas · <strong className="text-slate-200">P</strong> Datos
-                          </span>
-                        </>
-                      )}
-                    </>
-                  ) : (
-                    <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
-                      <button
-                        type="button"
-                        onClick={onAllyDistract}
-                        disabled={!distractReady}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          distractReady
-                            ? 'bg-slate-800 border-sky-500/60 text-sky-200 hover:bg-slate-700'
-                            : 'bg-slate-900 border-slate-800 text-slate-500'
-                        }`}
-                      >
-                        <Radio className="w-3.5 h-3.5" />
-                        <span>
-                          {distractReady
-                            ? `${hud.allyName}: Distraer (E)`
-                            : `${hud.allyName} recargando (${Math.ceil(hud.allyDistractCooldown)}s)`}
-                        </span>
-                      </button>
+                      <span className="whitespace-nowrap text-amber-200">
+                        <strong>M</strong> Maullar
+                      </span>
                     </>
                   )}
                 </>

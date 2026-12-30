@@ -1,3 +1,4 @@
+import './panelMenu.css';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -9,7 +10,6 @@ import {
   MicOff,
   Play,
   RotateCcw,
-  Users,
   Volume2,
   VolumeX,
   Wifi,
@@ -84,10 +84,11 @@ interface MultiplayerLobbyProps {
 
 const DIFFICULTY_LIST: DifficultyId[] = ['normal', 'hard', 'nightmare'];
 const ZONA_OPTIONS: { id: ZonaInicial; title: string; subtitle: string }[] = [
-  { id: 'bosque', title: 'La historia completa', subtitle: 'Prólogo, bosque, pueblo y laboratorio' },
-  { id: 'pueblo', title: 'Valdeluna', subtitle: 'Directo al pueblo' },
+  { id: 'historia', title: 'La historia completa', subtitle: 'Desde la piscina hasta el final' },
+  { id: 'bosque', title: 'Bosque Invertido', subtitle: 'Directo al capítulo 2' },
+  { id: 'pueblo', title: 'Valdeluna', subtitle: 'Directo al capítulo 3' },
   ...(LAB_TRAS_PUEBLO
-    ? [{ id: 'laboratorio' as const, title: 'Laboratorio', subtitle: 'Directo al final' }]
+    ? [{ id: 'laboratorio' as const, title: 'Laboratorio', subtitle: 'Directo al capítulo 4' }]
     : []),
 ];
 
@@ -212,26 +213,20 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
   return (
     <div
-      className={`pointer-events-auto fixed inset-0 z-40 ${
-        room?.phase === 'loading' ? 'bg-[#03060d]' : 'bg-[#03060d]/88'
-      } flex items-center justify-center p-4 sm:p-6 overflow-y-auto`}
+      className="pm-fondo"
+      style={room?.phase === 'loading' ? { background: '#03060d' } : undefined}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="mp-lobby-title"
-        className="w-full max-w-xl bg-[#070d1b] border border-slate-700/80 rounded-xl p-5 sm:p-6 space-y-5 shadow-2xl"
+        className="pm-caja pm-ancha"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="pm-cabeza">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-sky-400 uppercase">
-              <Users className="w-3.5 h-3.5" />
-              <span>Multijugador</span>
-            </div>
             <h2
               id="mp-lobby-title"
-              className="font-anton text-3xl font-normal uppercase tracking-[0.04em] text-slate-50 mt-0.5 leading-tight"
             >
               {room
                 ? room.phase === 'loading'
@@ -254,12 +249,13 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               type="button"
               onClick={room ? handleLeaveAndClose : onClose}
               aria-label="Cerrar sala multijugador"
-              className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 flex items-center justify-center transition-colors"
+              className="pm-cerrar"
             >
-              <X className="w-5 h-5" />
+              <X className="w-6 h-6" />
             </button>
           </div>
         </div>
+        <div className="pm-cuerpo space-y-5 pt-4">
 
         {/* Status / error banners */}
         {mpState.errorMessage && (
@@ -635,9 +631,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 </span>
               </div>
               <div
-                className={`grid grid-cols-1 gap-2 ${
-                  ZONA_OPTIONS.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
-                }`}
+                className="grid grid-cols-2 gap-2"
               >
                 {ZONA_OPTIONS.map((opt) => {
                   const active = room.zonaInicial === opt.id;
@@ -976,6 +970,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

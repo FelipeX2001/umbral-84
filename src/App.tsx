@@ -24,7 +24,6 @@ import {
 } from './game/assets/characterLibrary';
 import {
   DEFAULT_PLAYER_CAT,
-  getAllyCatId,
   getCatProfile,
 } from './game/characters';
 import { GameEngine } from './game/GameEngine';
@@ -32,8 +31,6 @@ import { getDefaultSettings } from './game/storage';
 import { GameHudState } from './game/types';
 
 const LabPantallas = lazy(() => import('./components/lab/LabPantallas'));
-
-const DEFAULT_ALLY_CAT = getAllyCatId(DEFAULT_PLAYER_CAT);
 
 const INITIAL_VOICE_UI: VoiceUiSnapshot = {
   micActive: false,
@@ -57,8 +54,6 @@ const INITIAL_HUD: GameHudState = {
   pista: null,
   playerCatId: DEFAULT_PLAYER_CAT,
   playerName: getCatProfile(DEFAULT_PLAYER_CAT).name,
-  allyCatId: DEFAULT_ALLY_CAT,
-  allyName: getCatProfile(DEFAULT_ALLY_CAT).name,
   health: 100,
   maxHealth: 100,
   stamina: 100,
@@ -70,16 +65,6 @@ const INITIAL_HUD: GameHudState = {
   maxBattery: 100,
   flashlightOn: true,
   flashlightFocused: false,
-  hasBat: false,
-  batCooldownRatio: 0,
-  allyDistractCooldown: 0,
-  allyDistractMaxCooldown: 14,
-  allyState: 'follow',
-  activeCheckpointLabel: 'Guarida del Umbral',
-  batteriesCollected: 0,
-  totalBatteries: 5,
-  enemiesStunnedCount: 0,
-  portalDistance: 102,
   dangerLevel: 0,
   damageFlash: 0,
   subtitle: null,
@@ -638,7 +623,6 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.setPaused(true)}
           onSkipIntro={() => engineRef.current?.skipIntro()}
-          onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
           onInteract={() => engineRef.current?.triggerInteract()}
           onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
           onChatFocusChange={(focused) => engineRef.current?.notifyChatFocus(focused)}
@@ -678,8 +662,6 @@ export default function App() {
             onToggleFlashlight={() => engineRef.current?.triggerToggleFlashlight()}
             onToggleCrouch={() => engineRef.current?.triggerToggleCrouch()}
             onToggleProne={() => engineRef.current?.triggerToggleProne()}
-            onBatAttack={() => engineRef.current?.triggerBatAttack()}
-            onAllyDistract={() => engineRef.current?.triggerAllyDistract()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onInteractHoldChange={(held) => engineRef.current?.setPrologueInteractHold(held)}
             onMeow={() => engineRef.current?.triggerMeow()}
@@ -762,16 +744,10 @@ export default function App() {
           />
         )}
 
-      {/* Title, Character Select, Pause, Game Over, and Prototype Complete Modals */}
+      {/* Portada, paneles y pausa */}
       {loadState.status === 'ready' && (
         <GameModals
           hud={hud}
-          onStartStory={() => engineRef.current?.openCharacterSelect()}
-          onSelectCat={(catId) => engineRef.current?.selectCat(catId)}
-          onCycleCat={(delta) => engineRef.current?.cycleCat(delta)}
-          onConfirmCharacterSelect={() => engineRef.current?.confirmCharacterAndStartStory()}
-          onStartForestDirect={(fromCp) => engineRef.current?.startLevel2Direct(fromCp)}
-          onStartOtherSideTest={() => void engineRef.current?.startOtherSideExploration()}
           onOpenMultiplayer={(zona) => {
             mpClient.clearError();
             setMpInitialMode('menu');
@@ -780,8 +756,6 @@ export default function App() {
             setMpLobbyOpen(true);
           }}
           onResume={() => engineRef.current?.setPaused(false)}
-          onRetryCheckpoint={() => engineRef.current?.retryFromCheckpoint()}
-          onReturnToTitle={() => engineRef.current?.returnToTitle()}
           onLeaveMultiplayerRoom={() => {
             engineRef.current?.cancelMultiplayerLoading();
             mpClient.leaveRoom();

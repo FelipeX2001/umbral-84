@@ -6,16 +6,12 @@ import { DifficultyId, PublicCajaMapa, PublicTornMapState, Zona } from '../share
 
 export type GameScreen =
   | 'title'
-  | 'character_select'
   | 'cinematic_pool'
   | 'playing'
-  | 'paused'
-  | 'gameover'
-  | 'prototype_complete';
+  | 'paused';
 
 export type LevelId =
   | 'level1_pool'
-  | 'level2_forest'
   | 'level2_other_side'
   | 'level3_town'
   | 'level4_lab';
@@ -34,8 +30,6 @@ export type EnemyAIState =
   | 'distracted'
   | 'attack'
   | 'defeated';
-
-export type AllyAIState = 'follow' | 'distract' | 'warn' | 'rescue_cinematic';
 
 export interface Vec2 {
   x: number;
@@ -216,8 +210,6 @@ export interface GameHudState {
   pista: string | null;
   playerCatId: CatModelId;
   playerName: string;
-  allyCatId: CatModelId;
-  allyName: string;
   health: number;
   maxHealth: number;
   stamina: number;
@@ -229,16 +221,6 @@ export interface GameHudState {
   maxBattery: number;
   flashlightOn: boolean;
   flashlightFocused: boolean;
-  hasBat: boolean;
-  batCooldownRatio: number;
-  allyDistractCooldown: number;
-  allyDistractMaxCooldown: number;
-  allyState: AllyAIState;
-  activeCheckpointLabel: string;
-  batteriesCollected: number;
-  totalBatteries: number;
-  enemiesStunnedCount: number;
-  portalDistance: number;
   dangerLevel: number; // 0 to 1
   damageFlash: number; // 0 to 1
   subtitle: SubtitleCue | null;
@@ -337,7 +319,5 @@ export interface InputState {
   lookDeltaY: number;
   flashlightTogglePressed: boolean;
   flashlightFocusHeld: boolean;
-  attackPressed: boolean;
-  distractPressed: boolean;
   interactPressed: boolean;
 }

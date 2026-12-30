@@ -59,15 +59,12 @@ import { CON_VERSION_LEJOS, VIENTO } from '../assets/forest3d/naturaleza';
 import { WorldCollision } from '../assets/forest3d/worldCollision';
 import { RetroSynthAudio } from '../audio/synthAudio';
 import { getQualityPreset } from '../quality';
-import { EnemySpawnConfig, Postura, QualityLevel } from '../types';
-import {
-  ActiveCheckpoint,
-  ActiveEnemyTrailInput,
-  ActivePickup,
-  PacingUpdateOutput,
-} from './level2Forest';
+import { EnemyArchetype, EnemySpawnConfig, Postura, QualityLevel, SubtitleCue } from '../types';
 import { CircleObstacle } from './terrain';
 import { CollisionWorldAdapter, WorldAdapter } from './worldAdapter';
+
+export interface ActiveEnemyTrailInput { archetype: EnemyArchetype; x: number; y: number; z: number; active: boolean; movingFast: boolean }
+export interface PacingUpdateOutput { cue: SubtitleCue | null; silenceActive: boolean }
 
 interface TornMapBoxEntry {
   zona: Zona;
@@ -361,8 +358,6 @@ function localBoxToWorldBox(
 export class Level2OtherSideScene {
   public readonly group = new THREE.Group();
   public readonly obstacles: CircleObstacle[] = [];
-  public readonly pickups: ActivePickup[] = [];
-  public readonly checkpoints: ActiveCheckpoint[] = [];
   public readonly enemySpawns: EnemySpawnConfig[] = [];
   public readonly playerStart = new THREE.Vector3(INICIO.x, INICIO.y, INICIO.z);
   public readonly playerStartYaw = INICIO.yaw;

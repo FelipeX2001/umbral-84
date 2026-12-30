@@ -67,7 +67,8 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
 
 export type RoomPhase = 'lobby' | 'loading' | 'intro' | 'prologo' | 'playing';
 export type ZonaPartida = 'bosque' | 'pueblo' | 'laboratorio';
-export type ZonaInicial = ZonaPartida;
+/** 'historia' es el recorrido completo con prólogo. Las demás entran directo a ese mapa. */
+export type ZonaInicial = ZonaPartida | 'historia';
 /**
  * false: al salir del pueblo la partida termina en victoria, como hasta ahora.
  * true: sigue al laboratorio. Cambiar SOLO cuando el cliente ya sepa cargar 'laboratorio_inicio'.
@@ -718,6 +719,10 @@ export function isPlayerRole(value: unknown): value is PlayerRole {
   return typeof value === 'string' && VALID_ROLES.has(value);
 }
 
+export function isZonaInicial(value: unknown): value is ZonaInicial {
+  return value === 'historia' || isZonaPartida(value);
+}
+
 export function isZonaPartida(value: unknown): value is ZonaPartida {
   return typeof value === 'string' && VALID_ZONAS_PARTIDA.has(value);
 }
@@ -1018,7 +1023,7 @@ export function parseClientMessage(
       const preferredRole = isPlayerRole(obj.preferredRole) ? obj.preferredRole : undefined;
       let zonaInicial: ZonaInicial | undefined;
       if (obj.zonaInicial !== undefined) {
-        if (!isZonaPartida(obj.zonaInicial)) {
+        if (!isZonaInicial(obj.zonaInicial)) {
           return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona inicial inválida.' };
         }
         zonaInicial = obj.zonaInicial;
@@ -1115,7 +1120,7 @@ export function parseClientMessage(
       return { ok: true, msg: { type: 'set_difficulty', difficulty: obj.difficulty } };
 
     case 'set_zona_inicial':
-      if (!isZonaPartida(obj.zona)) {
+      if (!isZonaInicial(obj.zona)) {
         return { ok: false, code: 'INVALID_MESSAGE', message: 'Zona inicial inválida.' };
       }
       return { ok: true, msg: { type: 'set_zona_inicial', zona: obj.zona } };
